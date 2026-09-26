@@ -1,0 +1,396 @@
+# models/organism.py
+# Single Source of Truth for Organism Blueprint & Dynamic Anatomy.
+# Strictly uses Python # comments throughout.
+import numpy as np
+import math
+import json
+import os
+
+# Gene Indices Mapping
+IDX_LEARN_RATE = 0
+IDX_DECAY      = 1
+IDX_CPG        = 2
+IDX_BASAL_METAB= 3
+IDX_ASTRO_COST = 4
+IDX_HEAL_MULT  = 5
+IDX_EXCITOTOX  = 6
+IDX_GABA_START = 7
+IDX_GABA_MULTI = 8
+IDX_APOPTOSIS  = 9
+IDX_ACT_THRESH = 10
+IDX_GLBL_INHIB = 11
+IDX_LAST_GASP1 = 12
+IDX_LAST_GASP2 = 13
+IDX_NEURO_PROB = 14
+IDX_NEURO_DEMD = 15
+IDX_FEAR_GABA  = 16
+IDX_HUNGERVETO = 17
+
+class OrganismBlueprint:
+    """Base blueprint for an Artificial Life entity."""
+    def __init__(self, json_path="species_quad_worm.json"):
+        # Support dict, raw JSON string, or file path
+        if isinstance(json_path, dict):
+            species_data = json_path
+        elif isinstance(json_path, str) and json_path.strip().startswith("{"):
+            species_data = json.loads(json_path)
+        else:
+            with open(json_path, 'r') as f:
+                species_data = json.load(f)
+
+        self.raw_json = species_data
+        self.num_domains = len(species_data.get("astrocyte_domains", []))
+        self.num_neurons = species_data.get("num_neurons", 64)
+        self.synapse_count = self.num_neurons * self.num_neurons
+        self.max_stomach = float(species_data.get("max_stomach", 1000.0))
+
+        # 1. Parse Anatomy Dynamically
+        anatomy = species_data.get("anatomy", {})
+        motors = anatomy.get("motors", {})
+        sensory = anatomy.get("sensory", {})
+        intero = anatomy.get("interoception", {})
+
+        self.motor_nodes = list(motors.values())
+        self.sensory_and_cpg_nodes = list(sensory.values()) + list(intero.values())
+
+        # Dynamic Reflex Sensors detection (Pain / Touch bypasses the brain)
+        detected_reflex = []
+        for name, idx in sensory.items():
+            if "PAIN" in name or "TOUCH" in name:
+                detected_reflex.append(idx)
+        for name, idx in intero.items():
+            if "PAIN" in name:
+                detected_reflex.append(idx)
+
+        # Allow explicit override from JSON if provided, otherwise preserve detected reflex sensors
+        self.reflex_sensors = species_data.get("reflex_sensors", detected_reflex)
+
+        # Thermal receptors
+        hot_nodes = [idx for name, idx in sensory.items() if "TEMP_HOT" in name]
+        cold_nodes = [idx for name, idx in sensory.items() if "TEMP_COLD" in name]
+        self.hot_sensor_indices = np.array(hot_nodes if hot_nodes else [-1], dtype=np.int64)
+        self.cold_sensor_indices = np.array(cold_nodes if cold_nodes else [-1], dtype=np.int64)
+
+        # Tactile & Whisker Sensors
+        tactile_nodes = []
+        tactile_angles = []
+        tactile_radii = []
+        morphology = species_data.get('morphology', {})
+        if 'sensors' in morphology:
+            for name, props in morphology['sensors'].items():
+                if props.get('modality') == 'tactile':
+                    node_id = sensory.get(name, -1)
+                    if node_id != -1:
+                        tactile_nodes.append(node_id)
+                        tactile_angles.append(math.radians(props.get('angle_deg', 0.0)))
+                        tactile_radii.append(props.get('radius_mult', 1.0))
+
+        self.tactile_sensor_nodes = np.array(tactile_nodes if tactile_nodes else [-1], dtype=np.int64)
+        self.tactile_sensor_angles = np.array(tactile_angles if tactile_angles else [0.0], dtype=np.float64)
+        self.tactile_sensor_radii = np.array(tactile_radii if tactile_radii else [1.0], dtype=np.float64)
+
+        # Strict Specific Organ Indices
+        self.idx_hunger_hypothalamus = intero.get("HUNGER_HYPOTHALAMUS", 2)
+        self.idx_sated = intero.get("SATED", 10)
+        self.idx_pain_int = intero.get("PAIN_INT", 14)
+        self.idx_stomach_cramp = intero.get("STOMACH_CRAMP", 18)
+        self.idx_amygdala_bla = intero.get("AMYGDALA_BLA", 4)
+        self.idx_amygdala_cea = intero.get("AMYGDALA_CEA", 5)
+        self.idx_cpg_pacemaker = intero.get("CPG_PACEMAKER", 42)
+        self.idx_scn = intero.get("SCN_CLOCK", 43)
+
+        self.idx_eye_l = sensory.get("EYE_L", 25)
+        self.idx_eye_r = sensory.get("EYE_R", 33)
+        self.idx_pain_l = sensory.get("PAIN_L", 9)
+        self.idx_pain_r = sensory.get("PAIN_R", 49)
+        self.idx_touch_l = sensory.get("TOUCH_L", 1)
+        self.idx_touch_r = sensory.get("TOUCH_R", 57)
+        self.idx_smell_food_l_1 = sensory.get("SMELL_FOOD_L_1", 0)
+        self.idx_smell_food_r_1 = sensory.get("SMELL_FOOD_R_1", 48)
+        self.idx_smell_food_l_2 = sensory.get("SMELL_FOOD_L_2", 1)
+        self.idx_smell_food_r_2 = sensory.get("SMELL_FOOD_R_2", 56)
+        self.idx_smell_bird_l_1 = sensory.get("SMELL_BIRD_L_1", 16)
+        self.idx_smell_bird_r_1 = sensory.get("SMELL_BIRD_R_1", 32)
+        self.idx_smell_bird_r_2 = sensory.get("SMELL_BIRD_R_2", 40)
+
+        # Dual Muscle outputs
+        self.idx_out_l_1 = motors.get("OUT_L_1", 23)
+        self.idx_out_l_2 = motors.get("OUT_L_2", 31)
+        self.idx_out_r_1 = motors.get("OUT_R_1", 39)
+        self.idx_out_r_2 = motors.get("OUT_R_2", 47)
+
+        # 2. Parse Morphological Actuators (Thrust, Vector Placements, Forces & Mouth Jaw)
+        actuators_cfg = morphology.get("actuators", {})
+        self.actuator_nodes = []
+        self.actuator_angles = []
+        self.actuator_forces = []
+        self.actuator_types = []  # 0 = Thruster, 1 = Bite / Mouth Jaw
+        self.idx_bite = -1
+        self.bite_motor_idx = -1
+        self.bite_force = 1.0
+
+        motor_groupings = species_data.get("motor_groupings", {})
+        self.motor_l = np.array(motor_groupings.get("LEFT", []), dtype=np.int32)
+        self.motor_r = np.array(motor_groupings.get("RIGHT", []), dtype=np.int32)
+
+        # Check explicit actuator configs in morphology
+        if actuators_cfg:
+            for act_name, cfg in actuators_cfg.items():
+                if act_name in motors:
+                    node_id = motors[act_name]
+                    ang = math.radians(float(cfg.get("angle_deg", cfg.get("angle", 0.0))))
+                    frc = float(cfg.get("force", cfg.get("degree_of_force", cfg.get("force_mult", 1.5))))
+                    t_str = str(cfg.get("type", "thruster")).lower()
+
+                    is_bite = ("bite" in t_str) or ("bite" in act_name.lower()) or ("mouth" in t_str)
+                    act_type = 1 if is_bite else 0
+
+                    if is_bite:
+                        self.idx_bite = node_id
+                        self.bite_force = frc
+
+                    self.actuator_nodes.append(node_id)
+                    self.actuator_angles.append(ang)
+                    self.actuator_forces.append(frc)
+                    self.actuator_types.append(act_type)
+
+        # Fallback for schemas without morphology.actuators (e.g. species_org_v1.json)
+        if not self.actuator_nodes:
+            for m_name, node_id in motors.items():
+                if "BITE" in m_name.upper() or "MOUTH" in m_name.upper():
+                    self.idx_bite = node_id
+                    self.bite_force = 1.0
+                    self.actuator_nodes.append(node_id)
+                    self.actuator_angles.append(0.0)
+                    self.actuator_forces.append(1.0)
+                    self.actuator_types.append(1)
+                elif node_id in self.motor_l:
+                    self.actuator_nodes.append(node_id)
+                    self.actuator_angles.append(math.radians(-145.0))
+                    self.actuator_forces.append(1.5)
+                    self.actuator_types.append(0)
+                elif node_id in self.motor_r:
+                    self.actuator_nodes.append(node_id)
+                    self.actuator_angles.append(math.radians(145.0))
+                    self.actuator_forces.append(1.5)
+                    self.actuator_types.append(0)
+
+        # Identify bite position inside motor_nodes array
+        if self.idx_bite != -1 and self.idx_bite in self.motor_nodes:
+            self.bite_motor_idx = self.motor_nodes.index(self.idx_bite)
+
+        # If motor_l / motor_r were empty, derive them from actuator angles
+        if len(self.motor_l) == 0 or len(self.motor_r) == 0:
+            derived_l = []
+            derived_r = []
+            for n_id, a_rad, a_typ in zip(self.actuator_nodes, self.actuator_angles, self.actuator_types):
+                if a_typ == 0:  # Thruster
+                    if a_rad < 0:
+                        derived_l.append(n_id)
+                    elif a_rad > 0:
+                        derived_r.append(n_id)
+            self.motor_l = np.array(derived_l, dtype=np.int32)
+            self.motor_r = np.array(derived_r, dtype=np.int32)
+
+        self.actuator_nodes = np.array(self.actuator_nodes, dtype=np.int32)
+        self.actuator_angles = np.array(self.actuator_angles, dtype=np.float64)
+        self.actuator_forces = np.array(self.actuator_forces, dtype=np.float64)
+        self.actuator_types = np.array(self.actuator_types, dtype=np.int32)
+
+        # 3. Astrocyte Domains & Flattening
+        self.astrocyte_domains = species_data.get("astrocyte_domains", [])
+        flat_list = []
+        offsets = [0]
+        for domain in self.astrocyte_domains:
+            flat_list.extend(domain)
+            offsets.append(len(flat_list))
+
+        self.flat_domains = np.array(flat_list, dtype=np.int32)
+        self.domain_offsets = np.array(offsets, dtype=np.int32)
+
+        # Motor domain mask
+        self.motor_domain_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        motor_set = set(self.motor_nodes)
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            for node in d_nodes:
+                if node in motor_set:
+                    self.motor_domain_mask[d] = True
+                    break
+
+        # 4. Wiring Economy & Distance Buffer
+        self.neuron_type = np.zeros(self.num_neurons, dtype=np.int32)
+        self.distance_buffer = np.zeros(self.num_neurons * self.num_neurons, dtype=np.float32)
+        grid_size = int(math.ceil(math.sqrt(self.num_neurons)))
+        self.r_max = 2.5 * (grid_size / 8.0)
+
+        seed = species_data.get("topology_seed", 42)
+        topology_rng = np.random.RandomState(seed)
+
+        special_nodes = set(self.sensory_and_cpg_nodes + self.motor_nodes)
+        for i in range(self.num_neurons):
+            if i in special_nodes or topology_rng.rand() < 0.15:
+                self.neuron_type[i] = 1
+            else:
+                self.neuron_type[i] = 0
+
+        for i in range(self.num_neurons):
+            c1, r1 = i // grid_size, i % grid_size
+            for j in range(self.num_neurons):
+                c2, r2 = j // grid_size, j % grid_size
+                self.distance_buffer[i * self.num_neurons + j] = math.sqrt((c1 - c2)**2 + (r1 - r2)**2)
+
+        # 5. Genomic Bounds
+        self._build_genome_bounds()
+        self.dna_length = self.synapse_count + len(self.physio_start)
+
+        # Physiological Constants
+        self.max_vesicle_pool = 1.0
+        self.vesicle_depletion_rate = 0.15
+        self.vesicle_recovery_rate = 0.5
+        self.max_astrocyte_gaba = 10.0
+        self.gaba_recovery_rate = 0.10
+        self.gaba_atp_tax = 0.10
+        self.calcium_spike = 0.8
+        self.calcium_decay = 0.85
+        self.trace_decay = 0.90
+        self.decay_rate = 0.0003
+
+        self.smell_falloff = 50.0
+        self.eat_distance = 15.0
+        self.bird_kill_distance = 20.0
+        self.bird_awareness = 100.0
+
+        self.coma_threshold = 100
+        self.seizure_threshold = 1.5
+        self.toxic_threshold = 10.0
+        self.sleep_threshold = 50.0
+
+        self.protected_nodes_mask = np.zeros(self.num_neurons, dtype=np.bool_)
+        for category, mappings in anatomy.items():
+            if isinstance(mappings, dict):
+                for _, node_val in mappings.items():
+                    if isinstance(node_val, int):
+                        self.protected_nodes_mask[node_val] = True
+
+        self.neuro_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        for d in species_data.get("neurogenesis_domains", []):
+            if d < len(self.neuro_domains_mask):
+                self.neuro_domains_mask[d] = True
+
+        # Dynamic Dale's Principle
+        self.node_signs = np.ones(self.num_neurons, dtype=np.float64)
+        for i in range(self.num_neurons):
+            if self.neuron_type[i] == 0 and topology_rng.rand() < 0.30:
+                self.node_signs[i] = -1.0
+
+        self.flat_anatomy_mask = self._generate_blood_brain_barrier()
+        self.syncytium_adjacency = self._build_syncytium_matrix()
+
+        # Morphology Geometry Parsing for Sensors
+        self.head_radius = morphology.get("head_radius", 12.0)
+        food_nodes, food_angles, food_radii = [], [], []
+        bird_nodes, bird_angles, bird_radii = [], [], []
+        bots_nodes, bots_angles, bots_radii = [], [], []
+
+        sensors = morphology.get("sensors", {})
+        for s_name, config in sensors.items():
+            if s_name in sensory:
+                n_idx = sensory[s_name]
+                a_rad = math.radians(config.get("angle_deg", 0.0))
+                r_mult = config.get("radius_mult", 1.0)
+                if "FOOD" in s_name:
+                    food_nodes.append(n_idx)
+                    food_angles.append(a_rad)
+                    food_radii.append(r_mult)
+                elif "BIRD" in s_name:
+                    bird_nodes.append(n_idx)
+                    bird_angles.append(a_rad)
+                    bird_radii.append(r_mult)
+                elif "BOTS" in s_name:
+                    bots_nodes.append(n_idx)
+                    bots_angles.append(a_rad)
+                    bots_radii.append(r_mult)
+
+        self.food_sensor_nodes = np.array(food_nodes, dtype=np.int32)
+        self.food_sensor_angles = np.array(food_angles, dtype=np.float64)
+        self.food_sensor_radii = np.array(food_radii, dtype=np.float64)
+
+        self.bird_sensor_nodes = np.array(bird_nodes, dtype=np.int32)
+        self.bird_sensor_angles = np.array(bird_angles, dtype=np.float64)
+        self.bird_sensor_radii = np.array(bird_radii, dtype=np.float64)
+
+        self.bots_sensor_nodes = np.array(bots_nodes, dtype=np.int32)
+        self.bots_sensor_angles = np.array(bots_angles, dtype=np.float64)
+        self.bots_sensor_radii = np.array(bots_radii, dtype=np.float64)
+
+    def _build_genome_bounds(self):
+        """Defines the 18-gene Unified Genome boundaries."""
+        self.physio_min = np.array([0.0001, 0.001, 0.01, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 0.1, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 0.05, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5], dtype=np.float64)
+
+    def _generate_blood_brain_barrier(self):
+        """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
+        mask = np.ones((self.num_neurons, self.num_neurons), dtype=np.float64)
+        mask[np.ix_(self.sensory_and_cpg_nodes, self.motor_nodes)] = 0.0
+        mask[np.ix_(self.reflex_sensors, self.motor_nodes)] = 1.0
+        mask[np.ix_(self.motor_nodes, self.sensory_and_cpg_nodes)] = 0.0
+        mask[:, self.sensory_and_cpg_nodes] = 0.0
+        np.fill_diagonal(mask, 0.0)
+        return mask.flatten()
+
+    def _build_syncytium_matrix(self):
+        """Constructs the gap junction network dynamically based on physical 2D grid adjacency."""
+        matrix = np.zeros((self.num_domains, self.num_domains), dtype=np.int32)
+        grid_size = int(math.ceil(math.sqrt(self.num_neurons)))
+        for d1 in range(self.num_domains):
+            nodes1 = self.astrocyte_domains[d1] if d1 < len(self.astrocyte_domains) else []
+            for d2 in range(d1 + 1, self.num_domains):
+                nodes2 = self.astrocyte_domains[d2] if d2 < len(self.astrocyte_domains) else []
+                connected = False
+                for n1 in nodes1:
+                    c1, r1 = n1 // grid_size, n1 % grid_size
+                    for n2 in nodes2:
+                        c2, r2 = n2 // grid_size, n2 % grid_size
+                        if abs(r1 - r2) + abs(c1 - c2) == 1:
+                            connected = True
+                            break
+                    if connected:
+                        break
+                if connected:
+                    matrix[d1, d2] = 1
+                    matrix[d2, d1] = 1
+        return matrix
+
+    def get_node_labels(self):
+        """Dynamically reverse-maps JSON anatomy for the UI and Graphviz."""
+        labels = {}
+        anatomy = self.raw_json.get("anatomy", {})
+        for category in ["sensory", "interoception", "motors"]:
+            for name, idx in anatomy.get(category, {}).items():
+                labels[idx] = name
+        return labels
+
+    def get_physio_labels(self):
+        """Returns descriptive human labels for the 18-gene physiological alleles."""
+        gene_names = [
+            "Hebbian Learning Rate",
+            "Dopamine Decay Tax",
+            "CPG Pacemaker",
+            "Basal Metabolism",
+            "Astrocyte Refill Cost",
+            "Heal Multiplier",
+            "Excitotox Damage",
+            "GABA Start Threshold",
+            "GABA Action Multiplier",
+            "Apoptosis Threshold",
+            "Activation Threshold",
+            "Global Inhibition (GABA)",
+            "Gasp Fuel Cost",
+            "Gasp Action Cost",
+            "Neurogenesis Prob",
+            "Neurogenesis Demand",
+            "GABA Fear Threshold",
+            "Hunger Fear Override"
+        ]
+        return gene_names

@@ -1,0 +1,203 @@
+# core/genetics.py
+import numpy as np
+
+# =====================================================================
+# --- 2. GENETICS (CREATION & MUTATION) ---
+# =====================================================================
+def generate_dna(blueprint, curriculum, target_tier=0):
+    """Spawns the Adam/Eve of a new bloodline, strictly enforcing Curriculum limits."""
+    # 1. FETAL SYNAPTIC OVERPRODUCTION (Enforcing Dale's Principle)
+    brain_matrix = np.random.uniform(0.01, 0.25, (blueprint.num_neurons, blueprint.num_neurons))
+    
+    # 2. ENFORCE DALE'S PRINCIPLE
+    # Use the immutable node signs from the blueprint
+    node_signs = blueprint.node_signs
+            
+    # Apply signs to the rows (Source Node -> Dest Node)
+    brain_matrix = brain_matrix * node_signs[:, np.newaxis]
+
+    # --- SENSORY & MOTOR SPARK PLUGS ---
+    for node_idx in blueprint.sensory_and_cpg_nodes:
+        # Re-apply with higher initial spark, strictly excitatory
+        brain_matrix[node_idx, :] = np.random.uniform(0.1, 0.5, blueprint.num_neurons)
+        
+    for m_node in blueprint.motor_nodes:  
+        # Incoming to motor nodes. Inherits the intrinsic sign of the source node
+        magnitudes = np.random.uniform(0.1, 0.40, blueprint.num_neurons)
+        brain_matrix[:, m_node] = magnitudes * node_signs
+        
+    # Enforce the Anatomy Stencil (Blood-Brain Barrier)
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
+    brain_matrix *= anatomy_2d
+
+    # ====================================================================
+    # ENFORCE SPATIAL WIRING LIMITS (GREY MATTER)
+    # Local Interneurons (Type 0) cannot grow axons beyond the R_Max cutoff
+    # ====================================================================
+    dist_2d = blueprint.distance_buffer.reshape((blueprint.num_neurons, blueprint.num_neurons))
+    is_local = (blueprint.neuron_type == 0).reshape(blueprint.num_neurons, 1)
+    spatial_invalid = is_local & (dist_2d > blueprint.r_max)
+    brain_matrix[spatial_invalid] = 0.0
+
+    # ========================================================
+    # 3. THE PHYLOGENETIC SILENCER (BIRTH MASK)
+    # ========================================================
+    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
+    tier_mask_2d = np.zeros((blueprint.num_neurons, blueprint.num_neurons))
+    if len(allowed_nodes) > 0:
+        tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
+            
+    brain_matrix *= tier_mask_2d
+
+    # Flatten to 1D DNA and append physiological genome
+    dna_synapses = brain_matrix.flatten()
+    new_dna = np.concatenate((dna_synapses, blueprint.physio_start))
+    
+    return new_dna
+
+
+def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum):
+    """Activates new nodes for the next curriculum tier while preserving old DNA."""
+    # 1. SPLIT SYNAPSES AND PARAMS
+    num_synapses = blueprint.num_neurons * blueprint.num_neurons
+    synapses_1d = dna[:num_synapses].copy()
+    physio_dna = dna[num_synapses:].copy()
+
+    brain_matrix = synapses_1d.reshape((blueprint.num_neurons, blueprint.num_neurons))
+
+    # 2. RANDOMIZE ONLY THE NEWLY UNLOCKED NODES
+    current_tier_obj = curriculum.get_tier(target_tier)
+    new_nodes = current_tier_obj.unlocked_nodes
+    existing_signs = blueprint.node_signs
+
+    for node in new_nodes:
+        my_sign = existing_signs[node]
+            
+        # Outgoing connections (Node -> Others)
+        # Give sensory & CPG nodes an excitatory spark plug magnitude
+        if node in blueprint.sensory_and_cpg_nodes:
+            brain_matrix[node, :] = np.random.uniform(0.1, 0.5, blueprint.num_neurons)
+        else:
+            brain_matrix[node, :] = np.random.uniform(0.01, 0.25, blueprint.num_neurons) * my_sign
+        
+        # Incoming connections (Others -> Node) - respects sender's sign
+        brain_matrix[:, node] = np.random.uniform(0.01, 0.25, blueprint.num_neurons) * existing_signs
+
+    # 3. ENFORCE ANATOMY STENCIL (Blood-Brain Barrier)
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
+    brain_matrix *= anatomy_2d
+
+    # 4. ENFORCE SPATIAL WIRING LIMITS (GREY MATTER) 
+    dist_2d = blueprint.distance_buffer.reshape((blueprint.num_neurons, blueprint.num_neurons))
+    is_local = (blueprint.neuron_type == 0).reshape(blueprint.num_neurons, 1)
+    spatial_invalid = is_local & (dist_2d > blueprint.r_max)
+    brain_matrix[spatial_invalid] = 0.0
+
+    # 5. ENFORCE TIER MASK (Phylogenetic Silencer)
+    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
+    tier_mask_2d = np.zeros((blueprint.num_neurons, blueprint.num_neurons))
+    if len(allowed_nodes) > 0:
+        tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
+
+    brain_matrix *= tier_mask_2d
+
+    # 6. RECOMBINE AND RETURN
+    return np.concatenate((brain_matrix.flatten(), physio_dna))
+
+
+def mutate_dna(dna, blueprint, curriculum, target_tier):
+    # 1. SPLIT: Separate Synapses from Physiology
+    num_synapses = blueprint.num_neurons * blueprint.num_neurons
+    synapses_1d = dna[:num_synapses].copy()
+    physio_dna = dna[num_synapses:].copy()
+    
+    # --- PHASE 1: CHAOS (Apply Mutations) ---
+    
+    # 1. EXTRACT INTRINSIC POLARITY (Dale's Principle)
+    signs_1d = np.repeat(blueprint.node_signs, blueprint.num_neurons)
+
+    # ====================================================================
+    # 2. PROPORTIONAL PHYLOGENETIC FREEZING
+    # ====================================================================
+    active_tier = curriculum.get_tier(target_tier)
+    plastic_nodes = active_tier.unlocked_nodes
+
+    # Create a boolean mask identifying synapses connected to NEW nodes
+    is_new_node_synapse = np.zeros(num_synapses, dtype=bool)
+    for node in plastic_nodes:
+        is_new_node_synapse[node * blueprint.num_neurons : (node + 1) * blueprint.num_neurons] = True # Outgoing
+        is_new_node_synapse[node :: blueprint.num_neurons] = True # Incoming
+    
+    # Define two separate mutation rates (Critical Period vs. Adult Plasticity)
+    mutation_rate = curriculum.get_active_mutation_rate(target_tier)
+    legacy_mutation_rate = mutation_rate * 0.05 # Old brain mutates at 5% speed
+    
+    # Generate random chance arrays for both regions
+    new_mask_rolls = np.random.rand(num_synapses) < mutation_rate
+    legacy_mask_rolls = np.random.rand(num_synapses) < legacy_mutation_rate
+    
+    final_mutation_mask = np.where(is_new_node_synapse, new_mask_rolls, legacy_mask_rolls)
+    
+    # Apply perturbations to selected synapses
+    num_mutations = np.sum(final_mutation_mask)
+    if num_mutations > 0:
+        synapses_1d[final_mutation_mask] += np.random.uniform(-0.15, 0.15, num_mutations)
+    
+    # ====================================================================
+    # 3. THE HARROWING (Fetal Axonal Retraction - Vectorized)
+    # Target only mutated synapses to prevent eroding unmutated circuitry
+    # ====================================================================
+    harrow_mask = (
+        final_mutation_mask & 
+        (np.abs(synapses_1d) > 0.0) & 
+        (np.abs(synapses_1d) < 0.1) & 
+        (np.random.rand(num_synapses) < 0.5)
+    )
+    synapses_1d[harrow_mask] = 0.0
+    
+    # ====================================================================
+    # 4. ENFORCE DALE'S PRINCIPLE (The Boundary Wall)
+    # ====================================================================
+    pos_mask = signs_1d > 0
+    neg_mask = signs_1d < 0
+    
+    synapses_1d[pos_mask] = np.clip(synapses_1d[pos_mask], 0.0, 2.0)
+    synapses_1d[neg_mask] = np.clip(synapses_1d[neg_mask], -2.0, 0.0)
+
+    # 5. MUTATE PHYSIOLOGY
+    metabolic_chance = mutation_rate * 2.0 
+    num_physio = len(physio_dna)
+    physio_mask = np.random.rand(num_physio) < metabolic_chance
+
+    gene_ranges = blueprint.physio_max - blueprint.physio_min
+    physio_dna += np.random.normal(0, 0.05, num_physio) * gene_ranges * physio_mask
+    
+    # Homeostatic pressure: applied ONLY to mutated genes
+    pull_strength = 0.05 
+    mid_point = (blueprint.physio_min + blueprint.physio_max) / 2.0
+    physio_dna -= (physio_dna - mid_point) * pull_strength * physio_mask
+    physio_dna = np.clip(physio_dna, blueprint.physio_min, blueprint.physio_max)
+
+    # --- PHASE 2: SANITIZATION (Apply Masks) ---
+    brain_matrix = synapses_1d.reshape((blueprint.num_neurons, blueprint.num_neurons))
+    
+    # A. Enforce Anatomy Stencil
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
+    brain_matrix *= anatomy_2d
+    
+    # B. Enforce Spatial Wiring Limits (Grey Matter)
+    dist_2d = blueprint.distance_buffer.reshape((blueprint.num_neurons, blueprint.num_neurons))
+    is_local = (blueprint.neuron_type == 0).reshape(blueprint.num_neurons, 1)
+    spatial_invalid = is_local & (dist_2d > blueprint.r_max)
+    brain_matrix[spatial_invalid] = 0.0
+    
+    # C. Enforce Tier Mask (Phylogenetic Silencer)
+    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
+    tier_mask_2d = np.zeros((blueprint.num_neurons, blueprint.num_neurons))
+    if len(allowed_nodes) > 0:
+        tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
+            
+    brain_matrix *= tier_mask_2d
+    
+    # 6. RECOMBINE AND RETURN
+    return np.concatenate((brain_matrix.flatten(), physio_dna))

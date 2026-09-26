@@ -1,0 +1,123 @@
+{
+    "species": "Org_v7_Symmetric",
+    "topology_seed": 42,
+    "num_neurons": 256,
+    "max_stomach": 6000.0,
+    "visual_color": [100, 255, 100],
+    "anatomy": {
+        "sensory": {
+            "EYE_L": 0,
+            "TOUCH_L": 8,
+            "TOUCH_M_L": 64,
+            "TEMP_HOT_L": 5,
+            "TEMP_COLD_L": 6,
+            "PAIN_L": 9,
+            
+            "SMELL_FOOD_L_1": 53,
+            "SMELL_FOOD_L_2": 54,
+            "SMELL_BIRD_L_1": 57,
+            "SMELL_BOTS_L": 76,
+
+            "EYE_R": 240,
+            "TOUCH_R": 248,
+            "TOUCH_M_R": 176,
+            "TEMP_HOT_R": 245,
+            "TEMP_COLD_R": 246,
+            "PAIN_R": 249,
+
+            "SMELL_FOOD_R_1": 197,
+            "SMELL_FOOD_R_2": 198,
+            "SMELL_BIRD_R_1": 201,
+            "SMELL_BOTS_R": 188
+        },
+        "interoception": {
+            "SCN_CLOCK": 130,
+            "CPG_PACEMAKER": 114,
+            "HUNGER_HYPOTHALAMUS": 131,
+            "SATED": 116,
+            "AMYGDALA_BLA": 120,
+            "AMYGDALA_CEA": 136,
+            "STOMACH_CRAMP": 133,
+            "PAIN_INT": 122
+        },
+        "motors": {
+            "OUT_L_1": 13,
+            "OUT_L_2": 15,
+            "OUT_BITE": 112,
+            "OUT_R_1": 253,
+            "OUT_R_2": 255
+        }
+    },
+    "astrocyte_domains": [
+        [0, 1, 16, 17, 32, 33, 48, 49],        
+        [64, 80, 96, 112, 128, 144, 160, 176],  
+        [192, 193, 208, 209, 224, 225, 240, 241],     
+        [2, 3, 4, 18, 19, 20, 34, 35, 36, 50, 51, 52],     
+        [65, 66, 67, 68, 81, 82, 83, 84, 97, 98, 99, 100],   
+        [113, 114, 129, 130],   
+        [145, 146, 147, 148, 161, 162, 163, 164, 177, 178, 179, 180],   
+        [194, 195, 196, 210, 211, 212, 226, 227, 228, 242, 243, 244],   
+        [5, 6, 21, 22, 37, 38],   
+        [53, 54, 55, 69, 70, 71],
+        [85, 86, 87, 101, 102, 103],   
+        [115, 116, 117, 118, 131, 132, 133, 134],   
+        [149, 150, 151, 165, 166, 167],
+        [181, 182, 183, 197, 198, 199],   
+        [213, 214, 229, 230, 245, 246],   
+        [119, 120, 121, 122, 135, 136, 137, 138], 
+        [7, 8, 23, 24, 39, 40],
+        [9, 10, 25, 26, 41, 42],
+        [56, 57, 58, 72, 73, 74],
+        [88, 89, 90, 104, 105, 106],
+        [152, 153, 154, 168, 169, 170],
+        [184, 185, 186, 200, 201, 202],
+        [215, 216, 231, 232, 247, 248],
+        [217, 218, 233, 234, 249, 250],
+        [11, 12, 13, 27, 28, 29, 43, 44, 45, 59, 60, 61],
+        [75, 76, 77, 91, 92, 93],
+        [107, 108, 109, 123, 124, 125],
+        [139, 140, 141, 155, 156, 157],
+        [171, 172, 173, 187, 188, 189],
+        [203, 204, 205, 219, 220, 221, 235, 236, 237, 251, 252, 253],
+        [14, 15, 30, 31, 46, 47, 62, 63],
+        [78, 79, 94, 95, 110, 111, 126, 127],
+        [142, 143, 158, 159, 174, 175, 190, 191],
+        [206, 207, 222, 223, 238, 239, 254, 255]
+    ],
+    "motor_groupings": {
+        "LEFT": [13, 15],
+        "RIGHT": [253, 255]
+    },
+    "reflex_sensors": [5, 8, 9, 64, 122, 176, 245, 248, 249],
+    "neurogenesis_domains": [3, 4, 5, 6, 7, 10, 11, 12, 13, 15],
+    "morphology": {
+        "head_radius": 12.0,
+        "sensors": {
+            "SMELL_FOOD_L_1": { "modality": "olfactory", "angle_deg": -10, "radius_mult": 1.0 },
+            "SMELL_FOOD_L_2": { "modality": "olfactory", "angle_deg": -30, "radius_mult": 0.8 },
+            "SMELL_FOOD_R_1": { "modality": "olfactory", "angle_deg": 10,  "radius_mult": 1.0 },
+            "SMELL_FOOD_R_2": { "modality": "olfactory", "angle_deg": 30,  "radius_mult": 0.8 },
+            "SMELL_BIRD_L_1": { "modality": "olfactory", "angle_deg": -30, "radius_mult": 1.0 },
+            "SMELL_BIRD_R_1": { "modality": "olfactory", "angle_deg": 30,  "radius_mult": 1.0 },
+            "SMELL_BOTS_L":   { "modality": "olfactory", "angle_deg": -30, "radius_mult": 1.0 },
+            "SMELL_BOTS_R":   { "modality": "olfactory", "angle_deg": 30,  "radius_mult": 1.0 },
+            "EYE_L":          { "modality": "visual",    "angle_deg": -15, "radius_mult": 1.0 },
+            "EYE_R":          { "modality": "visual",    "angle_deg": 15,  "radius_mult": 1.0 },
+            "TOUCH_L":        { "modality": "tactile",   "angle_deg": -90, "radius_mult": 1.1 },
+            "TOUCH_M_L":      { "modality": "tactile",   "angle_deg": -5,  "radius_mult": 1.1 },
+            "TOUCH_M_R":      { "modality": "tactile",   "angle_deg": 5,   "radius_mult": 1.1 },
+            "TOUCH_R":        { "modality": "tactile",   "angle_deg": 90,  "radius_mult": 1.1 },
+            "TEMP_COLD_L":    { "modality": "tempcold",  "angle_deg": -90, "radius_mult": 1.0 },
+            "TEMP_COLD_R":    { "modality": "tempcold",  "angle_deg": 90,  "radius_mult": 1.0 },
+            "TEMP_HOT_L":     { "modality": "temphot",   "angle_deg": -90, "radius_mult": 1.0 },
+            "TEMP_HOT_R":     { "modality": "temphot",   "angle_deg": 90,  "radius_mult": 1.0 }
+        },
+        "actuators": {
+            "OUT_L_1": { "body_segment": 1, "force_vector_deg": -90, "max_torque": 1.0 },
+            "OUT_L_2": { "body_segment": 3, "force_vector_deg": -90, "max_torque": 1.0 },
+            "OUT_BITE": { "type": "bite", "angle_deg": 0.0, "force": 1.0 },
+            "OUT_R_1": { "body_segment": 1, "force_vector_deg": 90,  "max_torque": 1.0 },
+            "OUT_R_2": { "body_segment": 3, "force_vector_deg": 90,  "max_torque": 1.0 }
+        }
+    }
+}

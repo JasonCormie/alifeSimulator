@@ -1,0 +1,166 @@
+==================================================
+🧬 DNA FORENSICS: champions/tier_4_best.npz
+==================================================
+🏆 Recorded Champion Score: 38611
+   -> Evaluated on Curriculum: Tier 4
+⚖️ --- SYNAPTIC WEIGHTS ---
+  Absolute Min: -1.2536
+  Absolute Max:  1.1556
+  Mean Weight:  -0.0222
+
+⚡ --- DALE'S PRINCIPLE AUDIT ---
+  Excitatory Synapses (Active): 236
+  Inhibitory Synapses (Active): 250
+
+  Excitatory Synapses (Active): 426
+  Inhibitory Synapses (Active): 60
+
+🛡️ --- ANATOMY MASK AUDIT ---
+  ✅ Blood-Brain Barrier Intact (0 direct sensory-to-motor links).
+  ✅ Upstream Flow Intact (0 motor-to-sensory feedback loops).
+  ✅ Node Self-Connections properly zeroed.
+✂️ --- ASTROCYTE PRUNING AUDIT ---
+  Active Synapses: 486 / 4096
+  Brain Sparsity:  88.1% pruned by Astrocytes
+
+
+🩸 --- METABOLIC GENES ---
+  Found 18 extended alleles:
+  -> Hebbian Learning Rate     : 0.0024
+  -> Dopamine Decay Tax        : 0.4712
+  -> CPG Pacemaker             : 0.0534
+  -> Basal Metabolism          : 0.1986
+  -> Astrocyte Refill Cost     : 0.0402
+  -> Heal Multiplier           : 25.5595
+  -> Excitotox Damage          : 0.0119
+  -> GABA Start Threshold      : 1.7015
+  -> GABA Action Multiplier    : 2.9522
+  -> Apoptosis Threshold       : 2.9677
+  -> Activation Threshold      : 0.4433
+  -> Global Inhibition (GABA)  : 0.2397
+  -> Gasp Fuel Cost            : 0.1056
+  -> Gasp Action Cost          : 0.0049
+  -> Neurogenesis Prob         : 0.0251
+  -> Neurogenesis Demand       : 2.7057
+  -> GABA Fear Threshold       : 0.7117
+  -> Hunger Fear Override      : 0.5060
+  -> Raw array: [2.44065367e-03 4.71208677e-01 5.34360869e-02 1.98560797e-01
+ 4.01827999e-02 2.55594625e+01 1.18646682e-02 1.70146320e+00
+ 2.95218686e+00 2.96767073e+00 4.43251695e-01 2.39661845e-01
+ 1.05556142e-01 4.94731234e-03 2.51099611e-02 2.70573185e+00
+ 7.11705396e-01 5.05972693e-01]
+
+🏛️ --- WIRING ECONOMY AUDIT ---
+  🔘 Grey Matter (Local) : 140 synapses (70 Exc / 70 Inh)
+  ⚪ White Matter (Hubs) : 346 synapses (166 Exc / 180 Inh)
+  Hub Ratio              : 71.2% Projection Wiring
+
+
+🧠 --- ACTIVE NEURAL PATHWAYS ---
+Displaying top 100 strongest synapses (out of 486 active):
+               OUT_R_2  --->  OUT_R_1              | Weight: -1.2536  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[38]  --->  Hidden[21]           | Weight:  1.1556  ⚡ EXCITATORY  [🔘 GREY ]
+        SMELL_FOOD_L_2  --->  Hidden[22]           | Weight: -0.9252  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[29]  --->  Hidden[46]           | Weight: -0.9218  🛑 INHIBITORY  [🔘 GREY ]
+            Hidden[22]  --->  OUT_L_1              | Weight:  0.8790  ⚡ EXCITATORY  [⚪ WHITE]
+               OUT_R_2  --->  OUT_L_2              | Weight: -0.8565  🛑 INHIBITORY  [⚪ WHITE]
+        SMELL_FOOD_R_2  --->  Hidden[20]           | Weight: -0.8462  🛑 INHIBITORY  [⚪ WHITE]
+        SMELL_FOOD_R_2  --->  Hidden[22]           | Weight: -0.8039  🛑 INHIBITORY  [⚪ WHITE]
+               OUT_R_2  --->  Hidden[37]           | Weight:  0.7711  ⚡ EXCITATORY  [⚪ WHITE]
+               OUT_L_1  --->  Hidden[29]           | Weight: -0.7650  🛑 INHIBITORY  [⚪ WHITE]
+        SMELL_FOOD_R_2  --->  Hidden[21]           | Weight:  0.7389  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[20]  --->  Hidden[30]           | Weight: -0.7244  🛑 INHIBITORY  [⚪ WHITE]
+               OUT_L_1  --->  Hidden[21]           | Weight: -0.6936  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[22]  --->  Hidden[37]           | Weight: -0.6377  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[21]  --->  OUT_L_1              | Weight:  0.6096  ⚡ EXCITATORY  [🔘 GREY ]
+            Hidden[29]  --->  Hidden[30]           | Weight: -0.5992  🛑 INHIBITORY  [🔘 GREY ]
+               OUT_R_1  --->  Hidden[20]           | Weight: -0.5636  🛑 INHIBITORY  [⚪ WHITE]
+        SMELL_FOOD_R_2  --->  Hidden[44]           | Weight: -0.5579  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[46]  --->  OUT_R_1              | Weight:  0.5532  ⚡ EXCITATORY  [🔘 GREY ]
+            Hidden[21]  --->  Hidden[30]           | Weight: -0.5444  🛑 INHIBITORY  [🔘 GREY ]
+        SMELL_FOOD_R_2  --->  Hidden[45]           | Weight: -0.5280  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[29]  --->  Hidden[38]           | Weight: -0.5117  🛑 INHIBITORY  [🔘 GREY ]
+            Hidden[38]  --->  Hidden[22]           | Weight: -0.5081  🛑 INHIBITORY  [🔘 GREY ]
+               OUT_R_1  --->  Hidden[35]           | Weight: -0.5079  🛑 INHIBITORY  [⚪ WHITE]
+        SMELL_FOOD_L_2  --->  Hidden[29]           | Weight:  0.5031  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[46]  --->  Hidden[53]           | Weight: -0.4997  🛑 INHIBITORY  [🔘 GREY ]
+               OUT_R_2  --->  Hidden[46]           | Weight:  0.4987  ⚡ EXCITATORY  [⚪ WHITE]
+               OUT_L_1  --->  Hidden[46]           | Weight: -0.4967  🛑 INHIBITORY  [⚪ WHITE]
+               OUT_L_1  --->  Hidden[45]           | Weight:  0.4857  ⚡ EXCITATORY  [⚪ WHITE]
+        SMELL_BIRD_L_1  --->  Hidden[4]            | Weight:  0.4754  ⚡ EXCITATORY  [⚪ WHITE]
+               OUT_R_1  --->  OUT_R_2              | Weight: -0.4752  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[46]  --->  Hidden[37]           | Weight: -0.4628  🛑 INHIBITORY  [🔘 GREY ]
+               OUT_R_1  --->  OUT_L_2              | Weight: -0.4590  🛑 INHIBITORY  [⚪ WHITE]
+              PAIN_INT  --->  Hidden[5]            | Weight:  0.4464  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[46]  --->  Hidden[29]           | Weight:  0.4395  ⚡ EXCITATORY  [🔘 GREY ]
+               OUT_L_1  --->  OUT_R_2              | Weight:  0.4324  ⚡ EXCITATORY  [⚪ WHITE]
+               OUT_L_1  --->  Hidden[30]           | Weight: -0.4206  🛑 INHIBITORY  [⚪ WHITE]
+        SMELL_FOOD_L_2  --->  Hidden[37]           | Weight: -0.4138  🛑 INHIBITORY  [⚪ WHITE]
+               OUT_L_1  --->  OUT_R_1              | Weight:  0.4053  ⚡ EXCITATORY  [⚪ WHITE]
+        SMELL_FOOD_L_1  --->  Hidden[37]           | Weight:  0.4039  ⚡ EXCITATORY  [⚪ WHITE]
+        SMELL_FOOD_L_2  --->  Hidden[45]           | Weight:  0.4038  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[45]  --->  Hidden[38]           | Weight:  0.4020  ⚡ EXCITATORY  [⚪ WHITE]
+               OUT_R_2  --->  Hidden[21]           | Weight: -0.3994  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[45]  --->  Hidden[37]           | Weight: -0.3966  🛑 INHIBITORY  [⚪ WHITE]
+          AMYGDALA_CEA  --->  Hidden[61]           | Weight: -0.3937  🛑 INHIBITORY  [⚪ WHITE]
+        SMELL_BIRD_R_1  --->  Hidden[4]            | Weight:  0.3905  ⚡ EXCITATORY  [⚪ WHITE]
+        SMELL_FOOD_R_1  --->  Hidden[29]           | Weight: -0.3895  🛑 INHIBITORY  [⚪ WHITE]
+         STOMACH_CRAMP  --->  Hidden[36]           | Weight:  0.3886  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[54]  --->  Hidden[61]           | Weight:  0.3869  ⚡ EXCITATORY  [🔘 GREY ]
+               OUT_L_1  --->  Hidden[44]           | Weight: -0.3762  🛑 INHIBITORY  [⚪ WHITE]
+               OUT_L_2  --->  Hidden[52]           | Weight:  0.3724  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[46]  --->  Hidden[44]           | Weight: -0.3695  🛑 INHIBITORY  [🔘 GREY ]
+            Hidden[38]  --->  Hidden[37]           | Weight:  0.3666  ⚡ EXCITATORY  [🔘 GREY ]
+            Hidden[45]  --->  Hidden[54]           | Weight: -0.3622  🛑 INHIBITORY  [⚪ WHITE]
+        SMELL_FOOD_L_2  --->  Hidden[21]           | Weight:  0.3619  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[46]  --->  Hidden[30]           | Weight:  0.3598  ⚡ EXCITATORY  [🔘 GREY ]
+            Hidden[12]  --->  Hidden[28]           | Weight: -0.3519  🛑 INHIBITORY  [🔘 GREY ]
+               OUT_L_1  --->  Hidden[22]           | Weight: -0.3477  🛑 INHIBITORY  [⚪ WHITE]
+          AMYGDALA_BLA  --->  Hidden[52]           | Weight:  0.3477  ⚡ EXCITATORY  [⚪ WHITE]
+         STOMACH_CRAMP  --->  OUT_L_2              | Weight:  0.3451  ⚡ EXCITATORY  [⚪ WHITE]
+               TOUCH_R  --->  Hidden[28]           | Weight: -0.3438  🛑 INHIBITORY  [⚪ WHITE]
+               OUT_L_2  --->  Hidden[60]           | Weight: -0.3435  🛑 INHIBITORY  [⚪ WHITE]
+             Hidden[4]  --->  Hidden[12]           | Weight:  0.3416  ⚡ EXCITATORY  [🔘 GREY ]
+               OUT_L_2  --->  Hidden[38]           | Weight:  0.3414  ⚡ EXCITATORY  [⚪ WHITE]
+               OUT_R_1  --->  OUT_L_1              | Weight:  0.3395  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[13]  --->  Hidden[21]           | Weight: -0.3375  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[45]  --->  Hidden[46]           | Weight: -0.3367  🛑 INHIBITORY  [⚪ WHITE]
+               TOUCH_L  --->  Hidden[30]           | Weight: -0.3349  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[28]  --->  Hidden[36]           | Weight: -0.3303  🛑 INHIBITORY  [🔘 GREY ]
+        SMELL_FOOD_L_1  --->  Hidden[12]           | Weight: -0.3293  🛑 INHIBITORY  [⚪ WHITE]
+         STOMACH_CRAMP  --->  Hidden[14]           | Weight: -0.3291  🛑 INHIBITORY  [⚪ WHITE]
+        SMELL_FOOD_L_2  --->  Hidden[13]           | Weight: -0.3269  🛑 INHIBITORY  [⚪ WHITE]
+               OUT_R_1  --->  Hidden[37]           | Weight: -0.3263  🛑 INHIBITORY  [⚪ WHITE]
+        SMELL_BIRD_L_1  --->  Hidden[37]           | Weight: -0.3249  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[29]  --->  Hidden[20]           | Weight: -0.3242  🛑 INHIBITORY  [🔘 GREY ]
+            Hidden[53]  --->  Hidden[46]           | Weight:  0.3203  ⚡ EXCITATORY  [🔘 GREY ]
+            Hidden[13]  --->  Hidden[22]           | Weight:  0.3199  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[44]  --->  Hidden[37]           | Weight: -0.3181  🛑 INHIBITORY  [🔘 GREY ]
+          AMYGDALA_BLA  --->  Hidden[4]            | Weight:  0.3178  ⚡ EXCITATORY  [⚪ WHITE]
+             Hidden[5]  --->  Hidden[14]           | Weight: -0.3176  🛑 INHIBITORY  [🔘 GREY ]
+               OUT_R_2  --->  Hidden[13]           | Weight: -0.3174  🛑 INHIBITORY  [⚪ WHITE]
+         CPG_PACEMAKER  --->  Hidden[38]           | Weight: -0.3168  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[29]  --->  Hidden[21]           | Weight: -0.3159  🛑 INHIBITORY  [🔘 GREY ]
+         CPG_PACEMAKER  --->  Hidden[46]           | Weight: -0.3152  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[37]  --->  Hidden[38]           | Weight: -0.3140  🛑 INHIBITORY  [🔘 GREY ]
+        SMELL_FOOD_L_2  --->  Hidden[46]           | Weight: -0.3122  🛑 INHIBITORY  [⚪ WHITE]
+               TOUCH_R  --->  Hidden[5]            | Weight: -0.3109  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[37]  --->  Hidden[44]           | Weight:  0.3099  ⚡ EXCITATORY  [🔘 GREY ]
+            Hidden[20]  --->  Hidden[21]           | Weight: -0.3082  🛑 INHIBITORY  [⚪ WHITE]
+               OUT_R_2  --->  Hidden[28]           | Weight:  0.3064  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[14]  --->  Hidden[30]           | Weight: -0.3049  🛑 INHIBITORY  [🔘 GREY ]
+            Hidden[28]  --->  Hidden[13]           | Weight: -0.3040  🛑 INHIBITORY  [🔘 GREY ]
+                 SATED  --->  Hidden[54]           | Weight:  0.3023  ⚡ EXCITATORY  [⚪ WHITE]
+        SMELL_BIRD_L_1  --->  Hidden[5]            | Weight:  0.3005  ⚡ EXCITATORY  [⚪ WHITE]
+          AMYGDALA_BLA  --->  Hidden[44]           | Weight:  0.2982  ⚡ EXCITATORY  [⚪ WHITE]
+            Hidden[44]  --->  Hidden[29]           | Weight: -0.2972  🛑 INHIBITORY  [🔘 GREY ]
+        SMELL_BIRD_L_1  --->  Hidden[13]           | Weight: -0.2956  🛑 INHIBITORY  [⚪ WHITE]
+            Hidden[12]  --->  Hidden[20]           | Weight:  0.2900  ⚡ EXCITATORY  [🔘 GREY ]
+            Hidden[35]  --->  Hidden[36]           | Weight:  0.2867  ⚡ EXCITATORY  [🔘 GREY ]
+            Hidden[38]  --->  Hidden[54]           | Weight: -0.2865  🛑 INHIBITORY  [🔘 GREY ]
+
+📊 --- WEIGHTS STATS ---
+  Mean Weight:  0.0068
+  Std Dev:      0.4179
+  Sparsity:     87.75% of brain is pruned.
+==================================================

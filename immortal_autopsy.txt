@@ -1,0 +1,131 @@
+=== IMMORTAL WORM METABOLIC AUTOPSY ===
+DNA Array Length: 4099
+--------------------------------------------------
+
+[Frame 000001]
+  Stomach: 499.92 / 500.00
+  Health (Min/Max): 0.999700 / 1.000000
+  Dead Nodes: 0 / 64
+  Motor Healths: [0.9997 0.9997 0.9997 0.9997]
+
+[Frame 005000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 0.976300
+  Dead Nodes: 43 / 64
+  Motor Healths: [0.     0.     0.     0.9763]
+
+[Frame 010000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 59 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 015000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 59 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 020000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 025000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 030000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 035000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 040000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 045000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 050000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 055000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 060000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 065000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 070000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 075000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 080000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 085000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 090000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 095000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+[Frame 100000]
+  Stomach: 0.00 / 500.00
+  Health (Min/Max): 0.000000 / 1.000000
+  Dead Nodes: 36 / 64
+  Motor Healths: [0. 0. 0. 1.]
+
+>>> 🏆 WORM SURVIVED 100,000 FRAMES. IMMORTALITY CONFIRMED.

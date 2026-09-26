@@ -1,0 +1,116 @@
+{
+    "species": "Org_v3",
+    "num_neurons": 80,
+    "max_stomach": 1500.0,
+    "visual_color": [100, 255, 100],
+    "anatomy": {
+        "sensory": {
+            "SMELL_FOOD_L_1": 16,
+            "SMELL_FOOD_L_2": 17,
+            "SMELL_FOOD_R_1": 40,
+            "SMELL_FOOD_R_2": 41,
+            "SMELL_BIRD_L_1": 24,
+            "SMELL_BIRD_R_1": 32,
+            "SMELL_BOT_L": 1,
+            "SMELL_BOT_R": 57,
+            "TOUCH_L": 2,
+            "TOUCH_R": 58,
+            "TOUCH_M_L": 25,
+            "TOUCH_M_R": 33,
+	        "PAIN_L": 3,
+	        "PAIN_R": 59,
+	        "EYE_L": 0,
+	        "EYE_R": 56,
+	        "TEMP_HOT_L": 10,
+	        "TEMP_COLD_L": 11,
+	        "TEMP_HOT_R": 50, 
+	        "TEMP_COLD_R": 51
+
+        },
+        "interoception": {
+            "HUNGER_HYPOTHALAMUS": 18,
+	        "SATED": 26,
+            "PAIN_INT": 35,
+            "STOMACH_CRAMP": 34,				
+            "AMYGDALA_BLA": 19,
+            "AMYGDALA_CEA": 27,
+            "CPG_PACEMAKER": 42,
+            "SCN_CLOCK": 43
+        },
+        "motors": {
+            "OUT_L_1": 6,
+            "OUT_L_2": 7,
+            "OUT_R_1": 62,
+            "OUT_R_2": 63,
+            "OUT_BITE":15
+		}
+    },
+
+    "astrocyte_domains": [
+        [0, 1, 8, 9],                                 
+        [16, 17, 24, 25],                             
+        [32, 33, 40, 41],                             
+        [48, 49, 56, 57],        
+
+        
+        [2, 3, 10, 11],
+        [50, 51, 58, 59],
+
+        [18,26,34,42],
+        [19,27,35,43],
+        
+
+
+        [4, 12, 20, 28],
+        [5,13, 21, 29],
+        [36, 44, 52, 60],
+        [37,45, 53, 61],
+
+
+        [22,23, 30, 31],
+        [38,39, 46, 47],
+     
+     
+        [6,14], [54, 62],[7,15], [55, 63]
+        
+
+    ],
+    "motor_groupings": {
+        "LEFT": [6, 7],
+        "RIGHT": [62, 63]
+    },
+    "reflex_sensors": [3, 59, 11, 34],
+    "protected_nodes": [16,17,40,41,24,32,2,58,3,59,0,56,18,26,11,34,4,5,42,6,7,62,63],
+    "neurogenesis_domains": [8,9,10,11,12,13],
+    
+    "morphology": {
+        "head_radius": 12.0,
+        "sensors": {
+            "SMELL_FOOD_L_1": { "modality": "olfactory", "angle_deg": -10, "radius_mult": 1.0 },
+            "SMELL_FOOD_L_2": { "modality": "olfactory", "angle_deg": -30, "radius_mult": 0.8 },
+            "SMELL_FOOD_R_1": { "modality": "olfactory", "angle_deg": 10,  "radius_mult": 1.0 },
+            "SMELL_FOOD_R_2": { "modality": "olfactory", "angle_deg": 30,  "radius_mult": 0.8 },
+            "SMELL_BIRD_L_1":   { "modality": "olfactory", "angle_deg": -30, "radius_mult": 1.0 },
+            "SMELL_BIRD_R_2":   { "modality": "olfactory", "angle_deg": 30,  "radius_mult": 1.0 },
+            "EYE_L":          { "modality": "visual",    "angle_deg": -15, "radius_mult": 1.0 },
+            "EYE_R":          { "modality": "visual",    "angle_deg": 15,  "radius_mult": 1.0 },
+            "TOUCH_L":        { "modality": "tactile",   "angle_deg": -90, "radius_mult": 1.1 },
+            "TOUCH_M_L":        { "modality": "tactile",   "angle_deg": -5, "radius_mult": 1.1 },
+            "TOUCH_M_R":        { "modality": "tactile",   "angle_deg": 5, "radius_mult": 1.1 },
+            "TOUCH_R":        { "modality": "tactile",   "angle_deg": 90,  "radius_mult": 1.1 },
+            "TEMP_COLD_L":        { "modality": "tempcold",   "angle_deg": -90, "radius_mult": 1.0 },
+            "TEMP_COLD_R":        { "modality": "tempcold",   "angle_deg": 90,  "radius_mult": 1.0 },
+            "TEMP_HOT_L":        { "modality": "temphot",   "angle_deg": -90, "radius_mult": 1.0 },
+            "TEMP_HOT_R":        { "modality": "temphot",   "angle_deg": 90,  "radius_mult": 1.0 },
+            "SMELL_BOT_L": { "modality": "olfactory", "angle_deg": -30, "radius_mult": 1.0 },
+            "SMELL_BOT_R": { "modality": "olfactory", "angle_deg": 30, "radius_mult": 1.0 }
+        },
+        "actuators": {
+            "OUT_L_1": { "body_segment": 1, "force_vector_deg": -90, "max_torque": 1.0 },
+            "OUT_L_2": { "body_segment": 3, "force_vector_deg": -90, "max_torque": 1.0 },
+            "OUT_R_1": { "body_segment": 1, "force_vector_deg": 90,  "max_torque": 1.0 },
+            "OUT_R_2": { "body_segment": 3, "force_vector_deg": 90,  "max_torque": 1.0 }
+        }
+    }
+}
+

@@ -1,0 +1,637 @@
+import numpy as np
+import random
+import math
+import os
+from numba import njit
+from numba.typed import List
+
+from models.environment import EnvironmentBlueprint 
+from models.organism import *
+from core.physics_engine import (
+    physics_step, 
+    step_predators, 
+    step_bots, 
+    calculate_ambient_temp, 
+    calculate_thermal_sensors
+)
+from core.physiology_engine import brain_step, syncytium_step, compile_sparse_matrices_numba
+from core.genetics import mutate_dna
+
+# =====================================================================
+# --- LOCAL EGG DATA STRUCTURE (Zero-GIL Biological Entity) ---
+# =====================================================================
+class LocalEgg:
+    def __init__(self, egg_id, x, y, dna, max_timer=300):
+        self.egg_id = egg_id
+        self.x = float(x)
+        self.y = float(y)
+        self.dna = dna
+        self.max_timer = int(max_timer)
+        self.timer = int(max_timer)
+        self.health = 50.0
+        self.hatched = False
+        self.destroyed = False
+
+    @property
+    def progress(self):
+        return max(0.0, min(1.0, 1.0 - (self.timer / self.max_timer)))
+
+# =====================================================================
+# --- 3. THE NUMBA PHYSICS ENGINE (THE "ENGINE ROOM") ---
+# =====================================================================
+@njit(fastmath=True, nogil=True)
+def fast_physics_step(
+    # --- 1. Context & Environment ---
+    fast_mode, frames_lived,
+    birds_active, birds_x, birds_y,
+    birds_vx, birds_vy, birds_state, birds_timer, 
+    bots_active, bots_x, bots_y, bots_vx, bots_vy, 
+    bots_state, bots_timer, bots_health, bots_speed,
+
+    # --- 2. Physical State ---
+    motor_l, motor_r, motor_l_indices, motor_r_indices, motor_nodes,
+    worm_x, worm_y, worm_angle, stomach, worm_health, neuron_health,
+    foods_x, foods_y, max_stomach, spawn_x, spawn_y, last_worm_x, last_worm_y,
+    head_radius, foods_active,
+        
+    # Food Morphology Arrays
+    food_sensor_nodes, food_sensor_angles, food_sensor_radii,
+ 
+    # Bird Morphology Arrays
+    bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii,
+    
+    # Bots Morphology Arrays
+    bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
+    
+    # Temperature Arrays
+    hot_sensor_indices, cold_sensor_indices,
+
+    # --- 3. Brain Dynamic State ---
+    activations, weights, inputs, calcium, vesicles, traces, node_traces,
+    astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+    allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+    refractory_timers, node_to_domain, signals, node_signs, neuron_fatigue, synaptic_tags,
+    csr_indices, csr_indptr, csc_indices, csc_indptr,
+
+    # --- 4. Logging ---
+    neurogenesis_events,
+
+    # --- 5. Blueprint Constants ---
+    num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
+    gaba_atp_tax, calcium_spike, calcium_decay,
+    vesicle_depletion_rate, vesicle_recovery_rate,
+    num_domains, trace_decay, decay_rate,
+    flat_domains, domain_offsets, max_vesicle_pool,
+
+    # --- 6. Phylogenetic Masks ---
+    flat_anatomy_mask, flat_tier_mask,
+
+    # --- 7. Environment Constants ---
+    env_width, env_height, max_life_frames, speed_array, sun_intensity,
+
+    # --- 8. Engine Parameters ---
+    physio_dna, env_params, 
+    protected_nodes_mask, neuro_domains_mask,
+    idx_hunger_hypothalamus, idx_amygdala_bla, idx_amygdala_cea, idx_sated,
+    adenosine_pool, metabolic_waste, idx_pain_int,
+    idx_eye_l, idx_eye_r, vlpo_state, idx_cpg_pacemaker, idx_stomach_cramp,
+    idx_touch_l, idx_touch_r, idx_pain_l, idx_pain_r,
+    idx_smell_food_l_1, idx_smell_food_l_2, idx_smell_food_r_1, idx_smell_food_r_2,
+    idx_smell_bird_l_1, idx_smell_bird_r_2, motor_domain_mask,
+    p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, p_cpg_period, 
+    neuron_type, distance_buffer, r_max,
+    circadian_phase, idx_scn, 
+    # Tactile
+    tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
+    
+    # Active Bite Mechanics
+    bite_power, has_bite_actuator, idx_bite, bite_force
+):
+    active_mask = np.ones(1, dtype=np.bool_)
+    p_bird_kill = env_params[2]
+    p_bird_aware = env_params[3]
+    
+    cycle_speed = env_params[4]
+    time_of_day = frames_lived * cycle_speed
+    sun_intensity = max(0.0, math.sin(time_of_day))
+    base_temp = env_params[6]
+    temp_amplitude = env_params[7]
+    ambient_temp = calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude)
+    
+    circadian_phase[0] = (time_of_day % (2.0 * math.pi)) / (2.0 * math.pi)
+    
+    bird_attacking = step_predators(
+        birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
+        worm_x, worm_y, last_worm_x, last_worm_y, worm_health, active_mask,
+        bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
+        env_width, env_height, 
+        p_bird_kill, p_bird_aware, speed_array, sun_intensity
+    )            
+    
+    step_bots(
+        bots_active, bots_x, bots_y, bots_vx, bots_vy, 
+        bots_state, bots_timer, bots_health, bots_speed,
+        foods_x, foods_y, foods_active, 
+        birds_x, birds_y, birds_active,
+        env_width, env_height, ambient_temp, env_params[1]
+    )
+
+    (
+        is_dead, death_reason_code, meal_triggered,
+        touch_l, touch_r, pain_l, pain_r, _unused_bird_attacking,
+        eye_l_activation, eye_r_activation, sun_x, sun_y, sun_intensity, inputs
+    ) = physics_step(
+        fast_mode, frames_lived,
+        motor_l, motor_r,
+        worm_x, worm_y, worm_angle, stomach, max_stomach, worm_health,
+        foods_x, foods_y, foods_active,
+        birds_active, birds_x, birds_y,
+        birds_vx, birds_vy, birds_state, birds_timer,
+        bots_active, bots_x, bots_y,
+        env_width, env_height, max_life_frames,
+        env_params, speed_array, sun_intensity,
+        inputs,
+        head_radius,
+        food_sensor_nodes, food_sensor_angles, food_sensor_radii,
+        bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii,
+        bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
+        hot_sensor_indices, cold_sensor_indices, ambient_temp,
+        tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
+        bite_power, has_bite_actuator
+    )
+
+    inputs[idx_eye_l] = eye_l_activation
+    inputs[idx_eye_r] = eye_r_activation
+
+    if p_cpg_period > 0:
+        inputs[idx_cpg_pacemaker] = math.sin(frames_lived * (2.0 * math.pi / float(p_cpg_period)))
+    else:
+        inputs[idx_cpg_pacemaker] = 0.0
+
+    stomach_ratio = (stomach[0] / max_stomach) * 100.0
+    inputs[idx_hunger_hypothalamus] = 1.0 if stomach_ratio < 20.0 else 0.0
+    inputs[idx_sated] = 1.0 if stomach_ratio > 80.0 else 0.0
+    inputs[idx_stomach_cramp] = 1.0 if stomach_ratio < 5.0 else 0.0
+        
+    inputs[idx_touch_l] = 1.0 if touch_l else 0.0
+    inputs[idx_touch_r] = 1.0 if touch_r else 0.0
+    inputs[idx_pain_l] = 1.0 if pain_l else 0.0
+    inputs[idx_pain_r] = 1.0 if pain_r else 0.0
+
+    if bird_attacking:
+        inputs[idx_pain_int] = 1.0
+        dopamine[:] = np.maximum(0.0, dopamine - 2.0)
+        for h in range(num_neurons):
+            if neuron_health[h] > 0.0:
+                neuron_health[h] = max(0.0, neuron_health[h] - 0.30)
+    else:
+        inputs[idx_pain_int] = 0.0
+
+    if meal_triggered:
+        orexin_level = max(0.0, 1.0 - (stomach[0] / max_stomach))
+        desperation_multiplier = 1.0 + (orexin_level * 2.0)
+        dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
+
+    brain_dead = brain_step(
+        fast_mode, frames_lived,
+        activations, weights, inputs, neuron_health,
+        calcium, vesicles, traces, node_traces,
+        astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin, 
+        stomach, max_stomach,
+        allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+        refractory_timers, node_to_domain,
+        signals, node_signs,
+        adenosine_pool, metabolic_waste,
+        neuron_fatigue, synaptic_tags,
+        csr_indices, csr_indptr, csc_indices, csc_indptr,
+        neuron_type, distance_buffer, r_max,
+        neurogenesis_events,
+        num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
+        gaba_atp_tax, calcium_spike, calcium_decay,
+        vesicle_depletion_rate, vesicle_recovery_rate,
+        num_domains, trace_decay, decay_rate,
+        flat_domains, domain_offsets, max_vesicle_pool,
+        physio_dna, 
+        flat_anatomy_mask, flat_tier_mask,
+        protected_nodes_mask, neuro_domains_mask,
+        idx_hunger_hypothalamus, idx_amygdala_bla, idx_amygdala_cea, idx_sated, 
+        idx_eye_l, idx_eye_r,
+        vlpo_state, idx_pain_l, idx_pain_r, idx_pain_int, 
+        motor_domain_mask,
+        p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, 
+        circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices
+    )
+
+    if vlpo_state[0] == 1:
+        if worm_health[0] < 100.0:
+            worm_health[0] = min(100.0, worm_health[0] + 0.05)
+            stomach[0] = max(0.0, stomach[0] - 0.1)
+
+    total_muscle_exertion = 0.0
+    for idx in range(len(motor_nodes)):
+        m_node = motor_nodes[idx]
+        total_muscle_exertion += abs(activations[m_node])
+
+    MUSCLE_ATP_COST = 0.5 
+    stomach[0] = max(0.0, stomach[0] - (total_muscle_exertion * MUSCLE_ATP_COST))
+
+    is_paralyzed = True
+    for m in motor_l_indices:
+        if neuron_health[m] > 0.0:
+            is_paralyzed = False
+            break
+    if is_paralyzed:
+        for m in motor_r_indices:
+            if neuron_health[m] > 0.0:
+                is_paralyzed = False
+                break
+
+    if worm_health[0] <= 0.0:
+        is_dead = True
+        death_reason_code = 5
+    elif is_paralyzed:
+        is_dead = True
+        death_reason_code = 1
+    elif stomach[0] <= 0.0:
+        motor_fuel = 0.0
+        motor_activity = 0.0
+        for m in motor_l_indices:
+            motor_fuel += vesicles[m]
+            motor_activity += node_traces[m]
+        for m in motor_r_indices:
+            motor_fuel += vesicles[m]
+            motor_activity += node_traces[m]
+            
+        if motor_fuel < physio_dna[12] or motor_activity < physio_dna[13]:
+            is_dead = True
+            death_reason_code = 2
+    elif brain_dead:
+        is_dead = True
+        death_reason_code = 4
+
+    if frames_lived == 150:
+        dist_from_spawn = math.sqrt((worm_x[0] - spawn_x[0])**2 + (worm_y[0] - spawn_y[0])**2)
+        if dist_from_spawn < 5.0:
+            is_dead = True
+            death_reason_code = 3  
+
+    next_motor_l = 0.0
+    for m in motor_l_indices:
+        damping = max(0.0, 1.0 - (serotonin[node_to_domain[m]] * 0.5))
+        next_motor_l += activations[m] * damping
+
+    next_motor_r = 0.0
+    for m in motor_r_indices:
+        damping = max(0.0, 1.0 - (serotonin[node_to_domain[m]] * 0.5))
+        next_motor_r += activations[m] * damping
+
+    next_bite_power = 0.0
+    if has_bite_actuator:
+        next_bite_power = activations[idx_bite] * bite_force
+    else:
+        next_bite_power = 1.0
+
+    return (
+        is_dead, death_reason_code, meal_triggered, 
+        touch_l, touch_r, pain_l, pain_r, bird_attacking, 
+        next_motor_l, next_motor_r, next_bite_power,
+        eye_l_activation, eye_r_activation, sun_x, sun_y, sun_intensity, inputs
+    )
+
+# =====================================================================
+# --- 4. THE ENVIRONMENT WRAPPER (THE FACADE) ---
+# =====================================================================
+class WormEnvironment:
+    def __init__(self, dna, blueprint, curriculum, starting_yolk, env_blueprint, curriculum_tier=0):
+        self.blueprint = blueprint
+        self.curriculum = curriculum
+        self.curriculum_tier = curriculum_tier
+        self.env = env_blueprint
+        self.dna = np.copy(dna)
+        self.activations = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
+        self.weights = np.abs(self.dna[:blueprint.synapse_count]).copy()
+        self.inputs = np.zeros(self.blueprint.num_neurons, dtype=np.float64)      
+        self.node_traces = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
+        self.metabolic_waste = np.zeros(self.blueprint.num_neurons, dtype=np.float64)  
+        self.resurrected_domains = np.zeros(self.blueprint.num_neurons, dtype=np.int32)
+        self.physio_dna = self.dna[self.blueprint.synapse_count:].copy()
+        self.env_params = self.env.env_params
+        self.worm_decay = self.physio_dna[1]
+        self.worm_cpg = max(1, int(self.physio_dna[2]))
+        self.starting_yolk = starting_yolk
+        self.neuron_fatigue = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
+        self.synaptic_tags = np.zeros(self.blueprint.num_neurons * self.blueprint.num_neurons, dtype=np.float64)
+        self.circadian_phase = np.zeros(1, dtype=np.float64)
+
+        self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
+
+        # Biochemical Astrocyte Domains
+        nd = self.blueprint.num_domains
+        self.num_domains = nd
+        self.max_stomach = blueprint.max_stomach
+        self.max_astrocyte_gaba = blueprint.max_astrocyte_gaba
+        self.max_vesicle_pool = blueprint.max_vesicle_pool
+        
+        self.astrocyte_gaba = np.full(nd, self.max_astrocyte_gaba, dtype=np.float64)
+        self.ambient_gaba = np.zeros(nd, dtype=np.float64)
+        self.adenosine_pool = np.zeros(nd, dtype=np.float64)
+        self.dopamine = np.zeros(nd, dtype=np.float64)
+        self.serotonin = np.zeros(nd, dtype=np.float64)
+        self.norepinephrine = np.zeros(nd, dtype=np.float64)
+        self.acetylcholine = np.ones(nd, dtype=np.float64)
+        
+        # Endocrine and Somatic State
+        self.stomach = np.array([self.starting_yolk], dtype=np.float64)
+        self.melatonin = np.zeros(1, dtype=np.float64)
+        self.vlpo_state = np.zeros(1, dtype=np.int32)
+        self.coma_counter = np.zeros(1, dtype=np.int64)
+        self.worm_health = np.array([100.0], dtype=np.float32)
+
+        anatomy = blueprint.raw_json.get("anatomy", {}).get("sensory", {})
+        self.idx_eye_l = anatomy.get("EYE_L", 0)
+        self.idx_eye_r = anatomy.get("EYE_R", 0)
+
+        self.sun_x = 0.0
+        self.sun_y = 0.0
+        self.sun_intensity = 1.0
+        self.ambient_temp = 20.0
+
+        active_tier = self.curriculum.get_tier(self.curriculum_tier)
+        self.spawn_radius = active_tier.spawn_radius
+
+        num_b = self.env.num_birds
+        self.birds_active = np.zeros(num_b, dtype=np.bool_)
+        self.birds_x = np.zeros(num_b, dtype=np.float32)
+        self.birds_y = np.zeros(num_b, dtype=np.float32)
+        self.birds_vx = np.zeros(num_b, dtype=np.float32)
+        self.birds_vy = np.zeros(num_b, dtype=np.float32)
+        self.birds_state = np.zeros(num_b, dtype=np.uint32)
+        self.birds_timer = np.zeros(num_b, dtype=np.int32)
+
+        if active_tier.spawn_predators:
+            self.birds_active[:] = True
+            for b in range(num_b):
+                edge = random.randint(0, 3)
+                if edge == 0:
+                    self.birds_x[b] = random.uniform(0, self.env.width)
+                    self.birds_y[b] = 0.0
+                elif edge == 1:
+                    self.birds_x[b] = random.uniform(0, self.env.width)
+                    self.birds_y[b] = self.env.height
+                elif edge == 2:
+                    self.birds_x[b] = 0.0
+                    self.birds_y[b] = random.uniform(0, self.env.height)
+                else:
+                    self.birds_x[b] = self.env.width
+                    self.birds_y[b] = random.uniform(0, self.env.height)
+
+        self.allowed_node_mask = np.zeros(blueprint.num_neurons, dtype=np.bool_)
+        allowed_nodes = self.curriculum.get_all_unlocked_nodes_up_to(self.curriculum_tier)
+        self.allowed_node_mask[allowed_nodes] = True
+        
+        tier_mask_2d = np.outer(self.allowed_node_mask, self.allowed_node_mask)
+        self.flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
+
+        self.traces = np.zeros(blueprint.num_neurons, dtype=np.float64)
+        self.neuron_health = np.ones(self.blueprint.num_neurons, dtype=np.float64)
+        for i in range(blueprint.num_neurons):
+            if not self.allowed_node_mask[i]:
+                self.neuron_health[i] = 0.0
+
+        self.refractory_timers = np.random.randint(0, 5, size=blueprint.num_neurons).astype(np.float64)
+        self.vesicles = np.full(blueprint.num_neurons, self.max_vesicle_pool, dtype=np.float64)
+        self.calcium = np.zeros(blueprint.num_neurons, dtype=np.float64)
+
+        self.node_to_domain = np.zeros(blueprint.num_neurons, dtype=np.int32)
+        for d, domain in enumerate(self.blueprint.astrocyte_domains):
+            for node in domain:
+                self.node_to_domain[node] = d
+
+        self.signals = np.zeros(blueprint.num_neurons, dtype=np.float64)
+        self.raw_activation = np.zeros(blueprint.num_neurons, dtype=np.float64)
+        self.resurrected_nodes = np.zeros(blueprint.num_neurons, dtype=np.bool_)
+
+        self.spawn_x = np.array([self.env.width / 2.0], dtype=np.float64)
+        self.spawn_y = np.array([self.env.height / 2.0], dtype=np.float64)
+        self.worm_x = self.spawn_x.copy()
+        self.worm_y = self.spawn_y.copy()
+        self.worm_angle = np.array([0.0], dtype=np.float64)
+        self.last_worm_x = np.array([self.worm_x[0]], dtype=np.float64)
+        self.last_worm_y = np.array([self.worm_y[0]], dtype=np.float64)
+        self.speed_array = np.zeros(1, dtype=np.float64)
+        self.motor_l = 0.0
+        self.motor_r = 0.0
+
+        # Active Bite Actuator Mapping
+        self.idx_bite = getattr(self.blueprint, 'idx_bite', -1)
+        self.bite_force = getattr(self.blueprint, 'bite_force', 1.0)
+        self.has_bite_actuator = (self.idx_bite >= 0)
+        self.bite_power = 0.0
+
+        self.foods_active = np.zeros(self.env.num_foods, dtype=np.bool_)
+        self.foods_x = np.random.uniform(50.0, self.env.width - 50.0, self.env.num_foods).astype(np.float64)
+        self.foods_y = np.random.uniform(50.0, self.env.height - 50.0, self.env.num_foods).astype(np.float64)
+        self.foods_active[:] = True
+        
+        if self.spawn_radius:
+            for i in range(self.env.num_foods):
+                angle = random.uniform(0, 2 * math.pi)
+                dist = random.uniform(20.0, self.spawn_radius)
+                self.foods_x[i] = max(15.0, min(self.env.width - 15.0, self.worm_x[0] + math.cos(angle) * dist))
+                self.foods_y[i] = max(15.0, min(self.env.height - 15.0, self.worm_y[0] + math.sin(angle) * dist))
+
+        self.num_bots = 5
+        self.bots_active = np.ones(self.num_bots, dtype=np.bool_)
+        self.bots_x = np.random.uniform(50.0, self.env.width - 50.0, self.num_bots).astype(np.float64)
+        self.bots_y = np.random.uniform(50.0, self.env.height - 50.0, self.num_bots).astype(np.float64)
+        self.bots_vx = np.zeros(self.num_bots, dtype=np.float64)
+        self.bots_vy = np.zeros(self.num_bots, dtype=np.float64)
+        self.bots_state = np.zeros(self.num_bots, dtype=np.int32)
+        self.bots_timer = np.zeros(self.num_bots, dtype=np.int32)
+        self.bots_health = np.full(self.num_bots, 100.0, dtype=np.float64)
+        self.bots_speed = np.zeros(self.num_bots, dtype=np.float64)
+
+        self.frames_lived = 0
+        self.is_dead = False
+        self.death_reason = ""
+        self.death_reason_code = 0
+        self.neurogenesis_events = List()
+        self.neurogenesis_events.append((0, 0, 0))
+        self.neurogenesis_events.clear()
+
+        # =================================================================
+        # CORE BIOLOGICAL REPRODUCTION REGISTRY (The Nest)
+        # =================================================================
+        self.eggs = []               # List of active LocalEgg entities
+        self.hatched_pool = []       # Viable hatched offspring ready for adoption
+        self.egg_cooldown = 300      # Juvenile maturation period: refractory delay before first oviposition
+        self.next_egg_id = 1
+        self.eggs_laid_total = 0
+        self.eggs_hatched_total = 0
+
+        # Zero-Allocation Sparse Buffers
+        max_synapses = blueprint.num_neurons * blueprint.num_neurons
+        self.csr_indices = np.zeros(max_synapses, dtype=np.int32)
+        self.csr_indptr = np.zeros(blueprint.num_neurons + 1, dtype=np.int32)
+        self.csc_indices = np.zeros(max_synapses, dtype=np.int32)
+        self.csc_indptr = np.zeros(blueprint.num_neurons + 1, dtype=np.int32)
+
+        self.compile_sparse_matrices()
+
+    def compile_sparse_matrices(self):
+        compile_sparse_matrices_numba(
+            self.weights, 
+            self.blueprint.num_neurons, 
+            self.csr_indices, 
+            self.csr_indptr, 
+            self.csc_indices, 
+            self.csc_indptr
+        )
+
+    @property
+    def active_neuron_health_mean(self):
+        if np.any(self.allowed_node_mask):
+            return float(np.mean(self.neuron_health[self.allowed_node_mask]))
+        return float(np.mean(self.neuron_health))
+
+    def step(self, fast_mode=True):
+        if self.is_dead: 
+            return self.is_dead, self.death_reason, False, False
+
+        if len(self.neurogenesis_events) > 0:
+            self.compile_sparse_matrices()
+
+        previous_hp = self.worm_health[0]
+
+        (
+            self.is_dead, self.death_reason_code, meal_triggered,
+            touch_l, touch_r, pain_l, pain_r, bird_attacking, 
+            self.motor_l, self.motor_r, self.bite_power,
+            eye_l_activation, eye_r_activation, self.sun_x, self.sun_y, self.sun_intensity, self.inputs
+        ) = fast_physics_step(
+            fast_mode, self.frames_lived, 
+            self.birds_active, self.birds_x, self.birds_y,
+            self.birds_vx, self.birds_vy, self.birds_state, self.birds_timer, 
+            self.bots_active, self.bots_x, self.bots_y, self.bots_vx, self.bots_vy, 
+            self.bots_state, self.bots_timer, self.bots_health, self.bots_speed,
+            self.motor_l, self.motor_r, 
+            self.blueprint.motor_l, self.blueprint.motor_r, self.motor_nodes,
+            self.worm_x, self.worm_y, self.worm_angle, self.stomach, self.worm_health, self.neuron_health,
+            self.foods_x, self.foods_y, self.max_stomach, self.spawn_x, self.spawn_y, self.last_worm_x, self.last_worm_y,
+            self.blueprint.head_radius, self.foods_active,
+            self.blueprint.food_sensor_nodes, self.blueprint.food_sensor_angles, self.blueprint.food_sensor_radii,
+            self.blueprint.bird_sensor_nodes, self.blueprint.bird_sensor_angles, self.blueprint.bird_sensor_radii,
+            self.blueprint.bots_sensor_nodes, self.blueprint.bots_sensor_angles, self.blueprint.bots_sensor_radii,
+            self.blueprint.hot_sensor_indices, self.blueprint.cold_sensor_indices,
+            self.activations, self.weights, self.inputs, self.calcium, self.vesicles, 
+            self.traces, self.node_traces, self.astrocyte_gaba, self.ambient_gaba, self.dopamine, 
+            self.serotonin, self.norepinephrine, self.acetylcholine, self.melatonin,
+            self.allowed_node_mask, self.resurrected_nodes, self.resurrected_domains, self.coma_counter, 
+            self.refractory_timers, self.node_to_domain, self.signals, self.blueprint.node_signs, 
+            self.neuron_fatigue, self.synaptic_tags,
+            self.csr_indices, self.csr_indptr, self.csc_indices, self.csc_indptr,
+            self.neurogenesis_events,
+            self.blueprint.num_neurons, self.max_astrocyte_gaba, self.blueprint.gaba_recovery_rate, 
+            self.blueprint.gaba_atp_tax, self.blueprint.calcium_spike, self.blueprint.calcium_decay, 
+            self.blueprint.vesicle_depletion_rate, self.blueprint.vesicle_recovery_rate, 
+            self.num_domains, self.blueprint.trace_decay, self.blueprint.decay_rate, 
+            self.blueprint.flat_domains, self.blueprint.domain_offsets, self.blueprint.max_vesicle_pool, 
+            self.blueprint.flat_anatomy_mask, self.flat_tier_mask,
+            self.env.width, self.env.height, self.env.max_life_frames, self.speed_array, self.sun_intensity,
+            self.physio_dna, self.env_params,  
+            self.blueprint.protected_nodes_mask, self.blueprint.neuro_domains_mask,
+            self.blueprint.idx_hunger_hypothalamus, self.blueprint.idx_amygdala_bla, self.blueprint.idx_amygdala_cea, self.blueprint.idx_sated,
+            self.adenosine_pool, self.metabolic_waste, self.blueprint.idx_pain_int,
+            self.blueprint.idx_eye_l, self.blueprint.idx_eye_r, self.vlpo_state, self.blueprint.idx_cpg_pacemaker, self.blueprint.idx_stomach_cramp,
+            self.blueprint.idx_touch_l, self.blueprint.idx_touch_r, self.blueprint.idx_pain_l, self.blueprint.idx_pain_r,
+            self.blueprint.idx_smell_food_l_1, self.blueprint.idx_smell_food_l_2, self.blueprint.idx_smell_food_r_1, self.blueprint.idx_smell_food_r_2,
+            self.blueprint.idx_smell_bird_l_1, self.blueprint.idx_smell_bird_r_1, self.blueprint.motor_domain_mask,
+            self.blueprint.coma_threshold, self.blueprint.seizure_threshold, self.blueprint.toxic_threshold, self.blueprint.sleep_threshold, 
+            self.worm_cpg, self.blueprint.neuron_type, self.blueprint.distance_buffer, self.blueprint.r_max, 
+            self.circadian_phase, self.blueprint.idx_scn, 
+            self.blueprint.tactile_sensor_nodes, self.blueprint.tactile_sensor_angles, self.blueprint.tactile_sensor_radii,
+            self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force
+        )
+        
+        if self.frames_lived % 6 == 0:
+            syncytium_step(
+                self.num_domains, self.blueprint.syncytium_adjacency,
+                self.dopamine, self.serotonin, self.norepinephrine, self.acetylcholine,
+                self.ambient_gaba, self.adenosine_pool,
+                self.stomach, self.max_stomach, self.vlpo_state,
+                6  
+            )
+
+        # ====================================================================
+        # IN-SITU NATURAL SELECTION: THE EGG LAYING MECHANISM
+        # ====================================================================
+        if self.egg_cooldown > 0:
+            self.egg_cooldown -= 1
+
+        # Somatic surplus threshold: 70% of max stomach capacity
+        SURPLUS_THRESHOLD = 0.70 * self.max_stomach
+        REPRODUCTIVE_TAX = 0.35 * self.max_stomach
+
+        if self.stomach[0] >= SURPLUS_THRESHOLD and self.egg_cooldown <= 0:
+            self.stomach[0] -= REPRODUCTIVE_TAX
+            self.egg_cooldown = 250  # Enforce resting period between clutches
+
+            offspring_dna = mutate_dna(self.dna, self.blueprint, self.curriculum, self.curriculum_tier)
+            new_egg = LocalEgg(self.next_egg_id, self.worm_x[0], self.worm_y[0], offspring_dna, max_timer=300)
+            self.next_egg_id += 1
+            self.eggs.append(new_egg)
+            self.eggs_laid_total += 1
+
+        # Update Incubating Eggs and Avian Predation
+        for egg in self.eggs:
+            if egg.hatched or egg.destroyed:
+                continue
+
+            egg.timer -= 1
+
+            # Predators attack vulnerable, unattended nests
+            for b in range(self.env.num_birds):
+                if self.birds_active[b]:
+                    dist_to_egg = math.hypot(self.birds_x[b] - egg.x, self.birds_y[b] - egg.y)
+                    if dist_to_egg < 25.0:
+                        egg.health -= 2.5
+                        if egg.health <= 0.0:
+                            egg.destroyed = True
+                            break
+
+            # Maturation & Hatching Event
+            if egg.timer <= 0 and not egg.destroyed and not egg.hatched:
+                egg.hatched = True
+                self.eggs_hatched_total += 1
+                self.hatched_pool.append(egg)
+
+        # Purge destroyed eggs to free memory
+        self.eggs = [e for e in self.eggs if not e.destroyed]
+
+        damage_taken = previous_hp - self.worm_health[0]
+        if damage_taken > 0:
+            pain_signal = min(1.0, damage_taken / 10.0)
+            self.inputs[self.blueprint.idx_pain_int] = pain_signal
+            self.serotonin[:] = np.minimum(2.0, self.serotonin + pain_signal)
+            self.norepinephrine[:] = np.minimum(2.0, self.norepinephrine + (pain_signal * 2.0))
+            self.stomach[0] = max(0.0, self.stomach[0] - 4.0)
+        else:
+            self.inputs[self.blueprint.idx_pain_int] = 0.0
+
+        if self.is_dead:
+            if self.death_reason_code == 0: self.death_reason = "Immortality Achieved"
+            elif self.death_reason_code == 1: self.death_reason = "Paralyzed"
+            elif self.death_reason_code == 2: self.death_reason = "Starved"
+            elif self.death_reason_code == 3: self.death_reason = "Executed for the sin of sloth"
+            elif self.death_reason_code == 4: self.death_reason = "Brain Dead"
+            elif self.death_reason_code == 5: self.death_reason = "The mind was strong, but the body was weak"
+            else: self.death_reason = "Unknown Matrix Glitch"
+
+        self.neurogenesis_events.clear()
+        if not fast_mode:
+            revived = np.where(self.resurrected_nodes)[0]
+            for idx in revived:
+                self.neurogenesis_events.append((int(idx), int(self.resurrected_domains[idx])))
+
+        self.frames_lived += 1
+        return self.is_dead, self.death_reason, meal_triggered, bird_attacking
