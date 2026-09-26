@@ -1,5 +1,4 @@
 import numpy as np
-import sys
 import os
 import argparse
 import json
@@ -28,7 +27,7 @@ def load_species_labels(filepath):
         anatomy = data.get("anatomy", {})
         
         # Loop through sensory, interoception, and motor dictionaries
-        for region, nodes in anatomy.items():
+        for nodes in anatomy.values():
             for node_name, node_idx in nodes.items():
                 dynamic_labels[node_idx] = node_name
                 
@@ -125,9 +124,7 @@ def inspect(tier_id):
         print(f"  -> Raw DNA Negative    : {drift_neg}")
         print(f"  -> Sign Overrides      : {rebellious_synapses} (Synapses mutated against their node type)")
 
-
-        anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
-    # 4. Enforce the Anatomy Mask
+        # 4. Enforce the Anatomy Mask
         print("\n🛡️ --- ANATOMY MASK AUDIT ---")
         illegal_sensory_to_motor = 0
         illegal_motor_to_sensory = 0

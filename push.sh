@@ -2,11 +2,11 @@
 echo "**************"
 echo "* Remove old *"
 echo "**************"
-ssh jason@192.168.1.198 'rm -r /home/jason/projects/alife'
+ssh jason@192.168.1.197 'rm -r /home/jason/projects/alife'
 echo "************"
 echo "* Copy new *"
 echo "************"
-scp -r /home/jason/projects/alife jason@192.168.1.198:/home/jason/projects/
+scp -r /home/jason/projects/alife jason@192.168.1.197:/home/jason/projects/
 echo "*********"
 echo "* Reset *"
 echo "*********"

@@ -66,7 +66,8 @@ class UniversalEvolutionEngine:
 
                 # 3. Evaluate blindly (Black Box triathlon across parallel processes)
                 batch_scores = list(pool.map(self.evaluate_fn, population_dna))
-                
+                batch_size = len(batch_scores) 
+
                 lineage_total += sum(batch_scores)
                 lineage_count += len(batch_scores)
                 
@@ -85,7 +86,7 @@ class UniversalEvolutionEngine:
                     absolute_best_dna = batch_best_dna.copy()
                     doom_counter = 0
                 else:
-                    doom_counter += 1
+                    doom_counter += batch_size
 
                 # Check Local Target Improvement (New Champion)
                 if batch_best_score > local_target_score:
@@ -132,7 +133,7 @@ class UniversalEvolutionEngine:
                     if local_target_score > 300 and batch_best_score < (local_target_score * 0.25):
                         local_stagnation_counter += max(2, current_local_patience / 100)
                     else:
-                        local_stagnation_counter += 1
+                        local_stagnation_counter += batch_size
                 
                     print(f"Gen {generation} (Age {lineage_age}) | Best: {batch_best_score} (Target {local_target_score}) | Stag: {local_stagnation_counter:.2f}/{current_local_patience} | Doom: {doom_counter}/{self.max_doom_patience} | Era Avg: {current_avg}")
                 
@@ -268,8 +269,8 @@ class UniversalEvolutionEngine:
                             })
                             lineage_total = lineage_count = lineage_age = 0
 
-                generation += 1
-                lineage_age += 1
+                generation += batch_size
+                lineage_age += batch_size
 
         except KeyboardInterrupt:
             print("\n🛑 SHUTDOWN SIGNAL RECEIVED. Gracefully closing workers...")
