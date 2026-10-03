@@ -295,3 +295,52 @@ To achieve $O(K)$ computation (where $K$ is active synapses) while maintaining t
 Because the Numba fast-loop cannot dynamically resize C-arrays mid-simulation, we rely on **Tombstoning**.
 *   **Death (Pruning & LTD):** When Astrocytes amputate a synapse or STDP depresses it to $0.0$, we do not delete it from the CSR arrays. We simply leave it as a $0.0$ value. The CPU evaluates the single `if weight != 0.0:` check, ignores it, and moves on.
 *   **Birth (Adult Neurogenesis):** When new synapses are born, they do not exist in the Treasure Map yet. In `simulator.py`, if the `neurogenesis_events` list has items, the Python wrapper briefly halts physics and calls `compile_sparse_matrices()`. This instantly rebuilds the arrays, mapping the newly born synapses and permanently purging all the dead $0.0$ tombstones.
+
+#### **Part 9: Active Biomechanics & The Maturation Gate**
+##### **9.1 The Rule of Active Ingestion (Bite Mechanics)**
+Passive "bumper-car" feeding has been deprecated for advanced organisms.
+*   **The Actuator Requirement:** If an organism's morphology contains an `OUT_BITE` actuator (Type 1), food is **no longer consumed on contact**. 
+*   **Neural Coordination:** The organism must actively fire its jaw muscle (`bite_power > 0.08`) while facing the food pellet within the $\pm 60^\circ$ frontal arc. 
+*   **Evolutionary Impact:** This forces the Genetic Algorithm to evolve precise temporal coordination between visual/olfactory tracking and motor timing.
+
+##### **9.2 The Execution Order Mandate (Sensory vs. Consumption)**
+*   **Rule:** Tactile and whisker physics (`calculate_tactile_signals`) MUST execute **before** food consumption in the physical sub-step.
+*   **Reasoning:** If food is ingested and respawned before tactile signals are calculated, the organism's whiskers will fail to register the physical collision, preventing Hebbian learning from associating tactile feedback with a reward. 
+
+##### **9.3 Juvenile Maturation & Oviposition Gating**
+Organisms can no longer "spawn-spam" eggs simply by inheriting large initial yolk reserves.
+*   **The Juvenile Gate:** An organism must survive a minimum of 300 frames (the juvenile phase) before its reproductive system activates.
+*   **The Reproductive Tax:** Upon reaching $\ge 70\%$ of its genetic `max_stomach` capacity, oviposition consumes a massive $35\%$ of the max stomach, plunging the organism into high Orexin (hunger/panic) states.
+*   **Egg Incubation:** Eggs exist as physical, vulnerable entities in the ecosystem for 250 frames. They can be cannibalized by avian predators, creating evolutionary pressure for nest placement and territorial defense.
+
+#### **Part 10: Retinotopic Vision & Spatial Senses (Milestone 4)**
+##### **10.1 3D Analytical Raycasting (Zero-Allocation)**
+Traditional rendering libraries are strictly forbidden due to the Global Interpreter Lock (GIL). 
+*   **The Engine:** `calculate_retinotopic_vision()` is a pure-math, Numba-compiled 3D raycaster. It calculates analytical ray-plane intersections (ground, glass walls) and ray-sphere intersections (food, predators).
+*   **Data Structure:** Visual fields (e.g., $8 \times 8$ retinas) are mapped to contiguous 1D blocks of neurons (e.g., Nodes 0-63).
+*   **Performance:** Unhindered by Python objects, the engine can cast hundreds of stereoscopic rays per organism per frame in under 0.05 milliseconds.
+
+##### **10.2 The Microservice Partitioning Paradigm**
+To bypass the single-core frequency wall when scaling brains from 64 nodes to 1,024+ nodes, the engine utilizes OS-level Inter-Process Communication (IPC).
+*   **Anatomical Fracturing:** The `microservice_partitions` schema explicitly defines boundaries (e.g., Visual Cortex, Cognitive Core, Motor Hub).
+*   **Parallel Execution:** These partitions spin up as completely isolated Python processes on separate physical CPU cores. 
+*   **The Optic Chiasm (Ring Buffers):** To enforce Dale's Principle and the Blood-Brain Barrier, the Visual Cortex cannot write to the Motor Hub. Voltages are serialized and passed across narrow UDP/ZMQ ports acting as biological white-matter axonal tracts.
+
+#### **Part 11: MMO Networking & Telemetry**
+##### **11.1 Schema-Agnostic UDP Protocols**
+Legacy variable-length arrays and arbitrary truncations have been eradicated.
+*   **32-Bit DNA Payloads:** The protocol now uses 32-bit unsigned integers (`I` format) for DNA payload lengths. This permanently resolves the 16-bit overflow crash (`H` format max 65,535) that occurs when transmitting genomes larger than 256 nodes.
+*   **Exact Actuator Streaming:** Client intent packets no longer squash motors into aggregate L/R scalars. Clients stream the exact `NumMotors` length array of floats, enabling the server to simulate complex morphology (e.g., 5-motor layouts including jaws and asymmetrical thrusters).
+
+##### **11.2 Server/Client Sub-Frame Synchronization**
+*   **The Lag Fallacy:** MMO servers cannot simply update worm positions once per network tick (e.g., 10 Hz) while predators update 60 times a second. 
+*   **Sub-Frame Integration:** The `server.py` physics loop runs a `for sub in range(frames):` internal loop to identically match the 60 Hz kinematic integration of `headless.py`. This guarantees organisms move at the exact speeds they evolved to handle.
+*   **Dynamic Stomach Scaling:** The server parses the client's `max_stomach` directly from their JSON handshake. This ensures massive 1,024-node organisms are not artificially capped at 2,000 ATP, allowing them to naturally hit their 70% oviposition thresholds.
+
+#### **Part 12: Headless Evolution Refinements**
+##### **12.1 The Empty-Stack Trap & Branch Severing**
+*   **Branch Severing:** If an evolutionary lineage stagnates and rolls back so many times that its halved patience timer drops below 100 frames, the branch is permanently severed (Pruned).
+*   **Foundation Protection:** If the `ancestry_stack` empties completely, the engine prevents a soft-lock by dropping into a recovery block. It resets the stagnation counter, punctures the current scoring hurdle by 20%, and re-seeds the root ancestor to give the lineage breathing room to adapt.
+
+##### **12.2 Harmonic Diminishing Returns**
+*   **Egg Scoring:** Matured eggs award massive fitness scores (+20,000) to incentivize reproduction over mere survival. However, to prevent runaway local optima (e.g., finding an infinite food glitch and dropping 100 eggs), scoring is governed by a harmonic sequence ($\lfloor 20,000 / i \rfloor$). The first egg is worth 20k, the second 10k, the third 6.6k, ensuring organisms must continually optimize for both longevity and fecundity.
