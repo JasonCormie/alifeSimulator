@@ -423,10 +423,23 @@ def brain_step(
                             weights[w_idx] = 0.0
                         elif neuron_type[i] == 1:
                             wire_length = distance_buffer[w_idx]
-                            distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.25 * wire_length)
+                            
+                            # Fast multiplication avoiding pow() / ** in compiled Numba
+                            wire_len_sq = wire_length * wire_length
+                            
+                            # Quadratic metabolic drain:
+                            # d = 4  -> 1.0 + 0.015 * 16   = 1.24x multiplier
+                            # d = 10 -> 1.0 + 0.015 * 100  = 2.50x multiplier
+                            # d = 20 -> 1.0 + 0.015 * 400  = 7.00x multiplier
+                            # d = 30 -> 1.0 + 0.015 * 900  = 14.50x multiplier
+                            # d = 40 -> 1.0 + 0.015 * 1600 = 25.00x multiplier
+                            
+                            distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * wire_len_sq)
                             stomach[0] = max(0.0, stomach[0] - distance_tax)
                             
-                            required_demand = 0.02 * (1.0 + 0.1 * wire_length)
+                            # Activity requirement scales super-linearly with distance:
+                            # Long highways require strong, synchronous co-activation to resist pruning
+                            required_demand = 0.02 * (1.0 + 0.005 * wire_len_sq)
                             coactivity = (node_traces[i] + node_traces[j]) / 2.0
                             if coactivity < required_demand:
                                 weights[w_idx] *= 0.995
@@ -497,14 +510,14 @@ def brain_step(
     
     sum_hot, valid_hot = 0.0, 0
     for idx in hot_sensor_indices:
-        if idx >= 0:
+        if 0 <= idx < len(inputs):
             sum_hot += inputs[idx]
             valid_hot += 1
     avg_hot = sum_hot / max(1, valid_hot)
 
     sum_cold, valid_cold = 0.0, 0
     for idx in cold_sensor_indices:
-        if idx >= 0:
+        if 0 <= idx < len(inputs):
             sum_cold += inputs[idx]
             valid_cold += 1
     avg_cold = sum_cold / max(1, valid_cold)
@@ -521,7 +534,7 @@ def brain_step(
     active_domains_count = 0
     for d in range(num_domains):
         start = domain_offsets[d]
-        end = domain_offsets[d+1] if d + 1 < num_domains else num_neurons
+        end = domain_offsets[d+1] if d + 1 < len(domain_offsets) else len(flat_domains)
         d_active = False
         for idx in range(start, end):
             if allowed_node_mask[flat_domains[idx]]:
@@ -628,6 +641,7 @@ def brain_step(
 
         acetylcholine[d] = min(1.0, acetylcholine[d])
 
+
     # ====================================================================
     # 10. GLYMPHATIC METABOLIC CLEARANCE (Pulsed by Slow Waves)
     # ====================================================================
@@ -638,10 +652,10 @@ def brain_step(
             adenosine_pool[d] = max(0.0, adenosine_pool[d] - (1.0 + norepinephrine[d] * 2.0))
         
         start = domain_offsets[d]
-        end = domain_offsets[d+1] if d + 1 < num_domains else num_neurons
+        end = domain_offsets[d+1] if d + 1 < len(domain_offsets) else len(flat_domains)
         for idx in range(start, end):
             i = flat_domains[idx]
-            metabolic_waste[i] *= wash_multiplier  
+            metabolic_waste[i] *= wash_multiplier 
 
     # ====================================================================
     # 11. STATE COMMIT & MOTOR ATONIA

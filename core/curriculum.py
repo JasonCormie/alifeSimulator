@@ -1,3 +1,6 @@
+import random
+import zlib
+
 class CurriculumTier:
     """Defines the rules, unlocks, and difficulty for a specific evolutionary stage."""
     def __init__(
@@ -35,38 +38,69 @@ class Curriculum:
         self.blueprint = blueprint
         self.base_mutation_rate = base_mutation_rate
         self.tiers = {}
+        self.domain_hidden_pools = {}
+        self._build_domain_hidden_pools()
         self._build_default_curriculum()
-        
-    def _resolve_nodes(self, node_names):
-        """
-        Converts a list of string names into their actual JSON node indices.
-        Supports fallback alias resolution (e.g. SMELL_BIRD_R_1 vs SMELL_BIRD_R_2).
-        """
-        resolved = []
-        name_to_id = {}
-        
-        # 1. Try resolving via blueprint helper if available
-        if hasattr(self.blueprint, "get_node_labels"):
-            labels = self.blueprint.get_node_labels()
-            name_to_id = {v: k for k, v in labels.items()}
-        elif hasattr(self.blueprint, "raw_json"):
-            anatomy = self.blueprint.raw_json.get("anatomy", {})
-            for section in ["sensory", "motor", "interoception", "actuators"]:
-                for k, v in anatomy.get(section, {}).items():
-                    name_to_id[k] = v
 
+    def _resolve_nodes(self, node_names):
+        """Converts string names into actual JSON node indices."""
+        resolved = []
+        labels = self.blueprint.get_node_labels()
+        name_to_id = {v: k for k, v in labels.items()}
         for name in node_names:
             if name in name_to_id:
-                resolved.append(name_to_id[name])
-            elif name == "SMELL_BIRD_R_1" and "SMELL_BIRD_R_2" in name_to_id:
-                # Automatic alias fallback for morphological nostril naming
-                resolved.append(name_to_id["SMELL_BIRD_R_2"])
-            elif name == "SMELL_BIRD_R_2" and "SMELL_BIRD_R_1" in name_to_id:
-                resolved.append(name_to_id["SMELL_BIRD_R_1"])
+                idx = name_to_id[name]
+                if "EYE" in name:
+                    resolved.extend(range(idx, idx + 64))
+                else:
+                    resolved.append(idx)
             else:
-                print(f"⚠️ Warning: Curriculum requested node '{name}', but it doesn't exist in blueprint.")
-                
-        return resolved       
+                print(f"⚠️ Warning: Node '{name}' not found in blueprint.")
+        return resolved
+
+    def _build_domain_hidden_pools(self):
+        """
+        Extracts and deterministically shuffles the hidden interneurons 
+        for every named astrocyte domain independently.
+        """
+        all_special = set(self.blueprint.sensory_and_cpg_nodes + self.blueprint.motor_nodes)
+        
+        for name, nodes in self.blueprint.named_domains.items():
+            # Filter out sensory and motor endpoints located within this domain
+            pool = [n for n in nodes if n not in all_special]
+            # crc32 is 100% deterministic across all Python runs
+            seed_val = 42 + (zlib.crc32(name.encode('utf-8')) % 100000)
+            rng = random.Random(seed_val)
+            rng.shuffle(pool)
+            self.domain_hidden_pools[name] = pool
+            
+    def _get_hidden_slice(self, domain_names, start_ratio, end_ratio):
+        """
+        Extracts an incremental slice of hidden interneurons from one or more domains.
+        Using (start_ratio, end_ratio) ensures each tier unlocks a distinct delta of nodes,
+        preserving phylogenetic freezing in genetics.py.
+        """
+        if isinstance(domain_names, str):
+            domain_names = [domain_names]
+
+        selected = []
+        for d_name in domain_names:
+            if d_name not in self.domain_hidden_pools:
+                print(f"⚠️ Warning: Domain '{d_name}' not found in blueprint.")
+                continue
+            pool = self.domain_hidden_pools[d_name]
+            start_idx = int(len(pool) * start_ratio)
+            end_idx = int(len(pool) * end_ratio)
+            selected.extend(pool[start_idx:end_idx])
+            
+        return selected        
+        
+    def _resolve_domains(self, domain_names):
+        """Extracts all node indices from a list of named astrocyte domains."""
+        resolved = []
+        for name in domain_names:
+            resolved.extend(self.blueprint.get_domain_nodes(name))
+        return resolved  
 
     def _sanitize_nodes(self, nodes, previously_unlocked):
         """
@@ -82,161 +116,140 @@ class Curriculum:
         return clean
 
     def _build_default_curriculum(self):
-        """Constructs the standard Neuro-Glial progression with strict phylogenetic isolation."""
-        seen_nodes = set()
+        """Constructs progression with dedicated sensory cortex reservation."""
+        
+        
 
         # Tier 0: The Forager (Basic smell tracking, small radius)
-        t0_named = self._resolve_nodes([
-            "SMELL_FOOD_L_1", "SMELL_FOOD_L_2", "SMELL_FOOD_R_1", "SMELL_FOOD_R_2",
-            "OUT_L_1", "OUT_L_2", "OUT_R_1", "OUT_R_2", "OUT_BITE", 
-            "TOUCH_M_L", "TOUCH_M_R"
-        ])
-        t0_hidden = [
-            128, 80, 160, 66, 178, 69, 70, 181, 182, 62, 43, 206, 219, 
-            95, 175, 35, 211, 124, 140, 103, 106, 151, 154
-        ]
-        t0_nodes = self._sanitize_nodes(t0_named + t0_hidden, seen_nodes)
-        seen_nodes.update(t0_nodes)
-
         self.tiers[0] = CurriculumTier(
             tier_id=0,
             name="PHASE 0: FORAGER",
             score_threshold=500,
             mutation_multiplier=1.0,
             spawn_radius=150,
-            unlocked_nodes=t0_nodes,
+            unlocked_nodes=self._resolve_nodes(["SMELL_FOOD_L_1", "SMELL_FOOD_L_2", "SMELL_FOOD_R_1", "SMELL_FOOD_R_2", "OUT_L_1", "OUT_L_2", "OUT_R_1", "OUT_R_2", "OUT_BITE", "TOUCH_M_L", "TOUCH_M_R" ]) 
+             + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.00, 0.10),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=14000,
             base_patience=400,
-            hero_threshold=10000,
+            hero_threshold=20000,
             starting_yolk=1000.0
         )
         
         # Tier 1: Oscillators (The CPG & Circadian Pacemaker)
-        t1_named = self._resolve_nodes([
-            "CPG_PACEMAKER", "SCN_CLOCK", 
-            "TEMP_HOT_R", "TEMP_COLD_R", "TEMP_HOT_L", "TEMP_COLD_L"
-        ])
-        t1_hidden = [
-            113, 129, 83, 163, 36, 212, 87, 167, 21, 22, 229, 230, 
-            105, 153, 126, 142, 109, 157
-        ]
-        t1_nodes = self._sanitize_nodes(t1_named + t1_hidden, seen_nodes)
-        seen_nodes.update(t1_nodes)
-
         self.tiers[1] = CurriculumTier(
             tier_id=1,
             name="PHASE 1: GAIT OPTIMIZATION",
             score_threshold=1000,
             mutation_multiplier=0.75,
             spawn_radius=300, 
-            unlocked_nodes=t1_nodes,
+            unlocked_nodes=self._resolve_nodes(["CPG_PACEMAKER", "SCN_CLOCK", "TEMP_HOT_R", "TEMP_COLD_R", "TEMP_HOT_L", "TEMP_COLD_L"]) 
+             + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.10, 0.20)
+             + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.00, 0.10),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=18000,
             base_patience=400,
-            hero_threshold=10000,
-            starting_yolk=2000.0
+            hero_threshold=20000,
+            starting_yolk=1500.0
         )
-
-        # Tier 2: Spatial Boundaries (Touch + Pain)
-        t2_named = self._resolve_nodes(["TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"])
-        t2_hidden = [
-            7, 10, 24, 25, 27, 29, 78, 190, 247, 250, 232, 233, 235, 237, 3, 243
-        ]
-        t2_nodes = self._sanitize_nodes(t2_named + t2_hidden, seen_nodes)
-        seen_nodes.update(t2_nodes)
-
+    
+        # Tier 2: Spatial Boundaries (Touch + Pain + Sight)
         self.tiers[2] = CurriculumTier(
             tier_id=2,
             name="PHASE 2: BUMPER CARS",
             score_threshold=1500,
             mutation_multiplier=0.70,
             spawn_radius=400,
-            unlocked_nodes=t2_nodes,
+            unlocked_nodes=self._resolve_nodes(["EYE_L","EYE_R","TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"]) 
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.00, 0.50)
+            + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.20, 0.40)
+            + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.10, 0.20),
+            
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=20000,
             base_patience=400,
-            hero_threshold=10000,
-            starting_yolk=4000.0
+            hero_threshold=20000,
+            starting_yolk=2000.0
         )
 
         # Tier 3: Metabolic Awareness (Hunger & Satiety)
-        t3_named = self._resolve_nodes([
-            "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT"
-        ])
-        t3_hidden = [
-            31, 239, 12, 252, 127, 143, 96, 144, 115, 132, 117, 134, 49, 193, 226, 
-            18, 99, 100, 101, 89, 169, 147, 148, 149
-        ]
-        t3_nodes = self._sanitize_nodes(t3_named + t3_hidden, seen_nodes)
-        seen_nodes.update(t3_nodes)
-
         self.tiers[3] = CurriculumTier(
             tier_id=3,
             name="PHASE 3: RESOURCE MANAGEMENT",
             score_threshold=2000,
             mutation_multiplier=0.60,
             spawn_radius=None, 
-            unlocked_nodes=t3_nodes,
+            unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT" ]) 
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.50, 0.60)
+            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.40, 0.60)
+            + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.20, 0.40),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=22000,
             base_patience=400,
-            hero_threshold=10000,
-            starting_yolk=6000.0
+            hero_threshold=20000,
+            starting_yolk=2000.0
         )
         
         # Tier 4: Dynamic Threats (Bird Smell + Amygdala)
-        t4_named = self._resolve_nodes([
-            "AMYGDALA_BLA", "AMYGDALA_CEA", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"
-        ])
-        t4_hidden = [
-            118, 119, 121, 135, 137, 138, 97, 145, 65, 177, 32, 208, 2, 242, 19, 
-            227, 214, 38, 86, 198, 60, 204, 123, 125, 139, 141, 111, 159, 73, 
-            56, 58, 185, 200, 202
-        ]
-        t4_nodes = self._sanitize_nodes(t4_named + t4_hidden, seen_nodes)
-        seen_nodes.update(t4_nodes)
-
         self.tiers[4] = CurriculumTier(
             tier_id=4,
             name="PHASE 4: THE PREY",
             score_threshold=3000,
             mutation_multiplier=0.50,
             spawn_radius=600, 
-            unlocked_nodes=t4_nodes,
+            unlocked_nodes=self._resolve_nodes(["AMYGDALA_BLA", "AMYGDALA_CEA", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"]) 
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.60, 0.70)
+            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.60, 0.70)
+            + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.40, 0.60),
             spawn_predators=True,
             num_birds=10,
             stagnation_patience=24000,
             base_patience=400,
-            hero_threshold=10000,
-            starting_yolk=4000.0
+            hero_threshold=20000,
+            starting_yolk=2000.0
         )
-
+		
         # Tier 5: Proto-Social Ecosystem
-        t5_named = self._resolve_nodes(["SMELL_BOTS_L", "SMELL_BOTS_R"])
-        t5_hidden = [16, 23, 48, 55]
-        t5_nodes = self._sanitize_nodes(t5_named + t5_hidden, seen_nodes)
-        seen_nodes.update(t5_nodes)
-
         self.tiers[5] = CurriculumTier(
             tier_id=5,
             name="PHASE 5: FRIENDS",
             score_threshold=7000,
             mutation_multiplier=0.325,
             spawn_radius=None, 
-            unlocked_nodes=t5_nodes,
+            unlocked_nodes=self._resolve_nodes(["SMELL_BOTS_L", "SMELL_BOTS_R"]) 
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.70, 0.80)
+            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.70, 0.80)
+            + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.60, 0.70),
             spawn_predators=True,
             num_birds=10,
             stagnation_patience=26000,
             base_patience=400,
-            hero_threshold=10000,
-            starting_yolk=4000.0
+            hero_threshold=20000,
+            starting_yolk=2000.0
         )
+    '''
+        # Tier 6: Sight
+        t6_named = list(range(0,64)) + list(range(256,320))  # Left eye, right eye
 
+        self.tiers[6] = CurriculumTier(
+            tier_id=6,
+            name="PHASE 6: SIGHT",
+            score_threshold=7000,
+            mutation_multiplier=0.25,
+            spawn_radius=None, 
+            unlocked_nodes=t6_named,
+            spawn_predators=True,
+            num_birds=10,
+            stagnation_patience=30000,
+            base_patience=400,
+            hero_threshold=20000,
+            starting_yolk=6000.0
+        )
+    '''
     def get_tier(self, tier_id):
         """Returns the specific CurriculumTier object."""
         if tier_id not in self.tiers:

@@ -30,6 +30,13 @@ def generate_dna(blueprint, curriculum, target_tier=0):
     anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
     brain_matrix *= anatomy_2d
 
+    # ---> NEW: THE RETINA SHIELD <---
+    # Protect the full 8x8 stereoscopic grids from backward connections (hallucinations)
+    if hasattr(blueprint, 'idx_eye_l'):
+        brain_matrix[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
+    if hasattr(blueprint, 'idx_eye_r'):
+        brain_matrix[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
+
     # ====================================================================
     # ENFORCE SPATIAL WIRING LIMITS (GREY MATTER)
     # Local Interneurons (Type 0) cannot grow axons beyond the R_Max cutoff
@@ -58,50 +65,56 @@ def generate_dna(blueprint, curriculum, target_tier=0):
 
 def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum):
     """Activates new nodes for the next curriculum tier while preserving old DNA."""
-    # 1. SPLIT SYNAPSES AND PARAMS
     num_synapses = blueprint.num_neurons * blueprint.num_neurons
     synapses_1d = dna[:num_synapses].copy()
     physio_dna = dna[num_synapses:].copy()
 
     brain_matrix = synapses_1d.reshape((blueprint.num_neurons, blueprint.num_neurons))
 
-    # 2. RANDOMIZE ONLY THE NEWLY UNLOCKED NODES
-    current_tier_obj = curriculum.get_tier(target_tier)
-    new_nodes = current_tier_obj.unlocked_nodes
+    # 1. Deduce STRICT delta nodes (never re-randomize existing ancestor circuits)
+    all_current = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
+    all_previous = set(curriculum.get_all_unlocked_nodes_up_to(target_tier - 1)) if target_tier > 0 else set()
+    new_nodes = list(all_current - all_previous)
+
     existing_signs = blueprint.node_signs
 
+    # 2. Randomize ONLY the newly awakened delta nodes
     for node in new_nodes:
         my_sign = existing_signs[node]
-            
+        
         # Outgoing connections (Node -> Others)
-        # Give sensory & CPG nodes an excitatory spark plug magnitude
         if node in blueprint.sensory_and_cpg_nodes:
             brain_matrix[node, :] = np.random.uniform(0.1, 0.5, blueprint.num_neurons)
         else:
             brain_matrix[node, :] = np.random.uniform(0.01, 0.25, blueprint.num_neurons) * my_sign
         
-        # Incoming connections (Others -> Node) - respects sender's sign
+        # Incoming connections (Others -> Node)
         brain_matrix[:, node] = np.random.uniform(0.01, 0.25, blueprint.num_neurons) * existing_signs
 
-    # 3. ENFORCE ANATOMY STENCIL (Blood-Brain Barrier)
+    # 3. Enforce Anatomy Stencil (Blood-Brain Barrier)
     anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
     brain_matrix *= anatomy_2d
 
-    # 4. ENFORCE SPATIAL WIRING LIMITS (GREY MATTER) 
+    # 4. Retina Shield
+    if hasattr(blueprint, 'idx_eye_l'):
+        brain_matrix[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
+    if hasattr(blueprint, 'idx_eye_r'):
+        brain_matrix[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
+
+    # 5. Enforce Spatial Wiring Limits (Grey Matter)
     dist_2d = blueprint.distance_buffer.reshape((blueprint.num_neurons, blueprint.num_neurons))
     is_local = (blueprint.neuron_type == 0).reshape(blueprint.num_neurons, 1)
     spatial_invalid = is_local & (dist_2d > blueprint.r_max)
     brain_matrix[spatial_invalid] = 0.0
 
-    # 5. ENFORCE TIER MASK (Phylogenetic Silencer)
-    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
+    # 6. Enforce Tier Mask (Phylogenetic Silencer)
+    allowed_nodes = list(all_current)
     tier_mask_2d = np.zeros((blueprint.num_neurons, blueprint.num_neurons))
     if len(allowed_nodes) > 0:
         tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
 
     brain_matrix *= tier_mask_2d
 
-    # 6. RECOMBINE AND RETURN
     return np.concatenate((brain_matrix.flatten(), physio_dna))
 
 
@@ -184,6 +197,12 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     # A. Enforce Anatomy Stencil
     anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
     brain_matrix *= anatomy_2d
+
+    # ---> NEW: THE RETINA SHIELD <---
+    if hasattr(blueprint, 'idx_eye_l'):
+        brain_matrix[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
+    if hasattr(blueprint, 'idx_eye_r'):
+        brain_matrix[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
     
     # B. Enforce Spatial Wiring Limits (Grey Matter)
     dist_2d = blueprint.distance_buffer.reshape((blueprint.num_neurons, blueprint.num_neurons))

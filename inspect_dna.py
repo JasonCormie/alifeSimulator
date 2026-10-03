@@ -33,19 +33,14 @@ def load_species_labels(filepath):
                 
     return dynamic_labels
 
-# Build the ground-truth dictionary from the JSON
-labels = load_species_labels(args.species)
-
 # ==========================================================
 # 3. LOAD BIOLOGICAL BLUEPRINT GLOBALS
 # ==========================================================
 # (If your OrganismBlueprint class has been updated to accept a filepath, 
 #  you can pass args.species here. Otherwise, leave it as is.)
 blueprint = OrganismBlueprint(args.species)
-NUM_NEURONS = blueprint.num_neurons
 SENSORY_AND_CPG_NODES = blueprint.sensory_and_cpg_nodes
 MOTOR_NODES = blueprint.motor_nodes
-NODE_SIGNS = blueprint.node_signs
 REFLEX_SENSORS = blueprint.reflex_sensors
 
 # ==========================================================

@@ -160,8 +160,8 @@ def fast_physics_step(
         bite_power, has_bite_actuator
     )
 
-    inputs[idx_eye_l] = eye_l_activation
-    inputs[idx_eye_r] = eye_r_activation
+    #inputs[idx_eye_l] = eye_l_activation
+    #inputs[idx_eye_r] = eye_r_activation
 
     if p_cpg_period > 0:
         inputs[idx_cpg_pacemaker] = math.sin(frames_lived * (2.0 * math.pi / float(p_cpg_period)))

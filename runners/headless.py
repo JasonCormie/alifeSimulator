@@ -176,6 +176,6 @@ if __name__ == '__main__':
         base_patience=active_tier.base_patience,
         max_doom_patience=active_tier.stagnation_patience,
         hero_threshold=active_tier.hero_threshold,
-        score_threshold=curriculum.get_tier(2).score_threshold
+        score_threshold=curriculum.get_tier(TARGET_TIER).score_threshold
     )
     engine.run()

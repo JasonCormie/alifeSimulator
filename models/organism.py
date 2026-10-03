@@ -51,7 +51,14 @@ class OrganismBlueprint:
         intero = anatomy.get("interoception", {})
 
         self.motor_nodes = list(motors.values())
-        self.sensory_and_cpg_nodes = list(sensory.values()) + list(intero.values())
+        # ---> DYNAMIC RETINA EXPANSION <---
+        self.sensory_and_cpg_nodes = list(intero.values())
+        for name, idx in sensory.items():
+            if "EYE" in name:
+                # Auto-expand into a full 64-node stereoscopic array
+                self.sensory_and_cpg_nodes.extend(range(idx, idx + 64))
+            else:
+                self.sensory_and_cpg_nodes.append(idx)
 
         # Dynamic Reflex Sensors detection (Pain / Touch bypasses the brain)
         detected_reflex = []
@@ -197,8 +204,22 @@ class OrganismBlueprint:
         self.actuator_forces = np.array(self.actuator_forces, dtype=np.float64)
         self.actuator_types = np.array(self.actuator_types, dtype=np.int32)
 
-        # 3. Astrocyte Domains & Flattening
-        self.astrocyte_domains = species_data.get("astrocyte_domains", [])
+        # 3. Load Astrocytes & Flatten for Numba
+        raw_domains = species_data.get("astrocyte_domains", {})
+
+        if isinstance(raw_domains, dict):
+            self.named_domains = raw_domains
+            self.domain_labels = list(raw_domains.keys())
+            self.astrocyte_domains = list(raw_domains.values())
+        else:
+            # Backward compatibility for legacy list-of-lists
+            self.named_domains = {f"DOMAIN_{i}": raw_domains[i] for i in range(len(raw_domains))}
+            self.domain_labels = [f"DOMAIN_{i}" for i in range(len(raw_domains))]
+            self.astrocyte_domains = list(raw_domains)
+
+        self.num_domains = len(self.astrocyte_domains)
+
+        # Contiguous C-buffers for Numba remain completely unchanged
         flat_list = []
         offsets = [0]
         for domain in self.astrocyte_domains:
@@ -221,7 +242,7 @@ class OrganismBlueprint:
         self.neuron_type = np.zeros(self.num_neurons, dtype=np.int32)
         self.distance_buffer = np.zeros(self.num_neurons * self.num_neurons, dtype=np.float32)
         grid_size = int(math.ceil(math.sqrt(self.num_neurons)))
-        self.r_max = 2.5 * (grid_size / 8.0)
+        self.r_max = 3.2	
 
         seed = species_data.get("topology_seed", 42)
         topology_rng = np.random.RandomState(seed)
@@ -265,11 +286,17 @@ class OrganismBlueprint:
         self.toxic_threshold = 10.0
         self.sleep_threshold = 50.0
 
+        # Build Masks
         self.protected_nodes_mask = np.zeros(self.num_neurons, dtype=np.bool_)
-        for category, mappings in anatomy.items():
-            if isinstance(mappings, dict):
-                for _, node_val in mappings.items():
-                    if isinstance(node_val, int):
+        # Iterate through sensory, interoception, motor, etc.
+        for category, mappings in species_data.get("anatomy", {}).items():
+            for node_name, node_val in mappings.items():
+                # Ensure we only grab direct integer indices
+                if isinstance(node_val, int): 
+                    if "EYE" in node_name:
+                        # Protect the entire array from Apoptosis
+                        self.protected_nodes_mask[node_val : node_val + 64] = True
+                    else:
                         self.protected_nodes_mask[node_val] = True
 
         self.neuro_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
@@ -323,6 +350,14 @@ class OrganismBlueprint:
         self.bots_sensor_angles = np.array(bots_angles, dtype=np.float64)
         self.bots_sensor_radii = np.array(bots_radii, dtype=np.float64)
 
+    def get_domain_nodes(self, domain_name):
+        """Returns node indices belonging to a named astrocyte domain."""
+        idx = self.domain_name_to_idx.get(domain_name)
+        if idx is not None:
+            return self.astrocyte_domains[idx]
+        print(f"⚠️ Warning: Domain '{domain_name}' not found in blueprint.")
+        return []
+
     def _build_genome_bounds(self):
         """Defines the 18-gene Unified Genome boundaries."""
         self.physio_min = np.array([0.0001, 0.001, 0.01, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25], dtype=np.float64)
@@ -343,6 +378,7 @@ class OrganismBlueprint:
         """Constructs the gap junction network dynamically based on physical 2D grid adjacency."""
         matrix = np.zeros((self.num_domains, self.num_domains), dtype=np.int32)
         grid_size = int(math.ceil(math.sqrt(self.num_neurons)))
+
         for d1 in range(self.num_domains):
             nodes1 = self.astrocyte_domains[d1] if d1 < len(self.astrocyte_domains) else []
             for d2 in range(d1 + 1, self.num_domains):

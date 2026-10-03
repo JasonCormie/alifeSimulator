@@ -18,6 +18,10 @@ from systems.telemetry import TelemetryLogger
 CHAMPIONS_DIR = "champions"
 DEBUG_FILE = "worm_debug_log.txt"
 ENABLE_DEEP_LOGGING = False
+# Toggle state for heatmap visualization:
+# False = Full Brain Activation & Calcium Grid
+# True  = Mini Stereoscopic Vision Retinotopic Calcium Map (2x 8x8 Grids)
+SHOW_VISION_HEATMAP = False
 
 parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-5).")
@@ -86,7 +90,9 @@ last_health = float(np.mean(env.neuron_health))
 
 # STREAMING_CHUNK:Defining dynamic astrocyte color palette... 
 domain_colors = {}
-astrocyte_domains = blueprint.raw_json.get("astrocyte_domains", [])
+# Safely guarantee a list of node lists regardless of JSON format
+raw_domains = blueprint.raw_json.get("astrocyte_domains", [])
+astrocyte_domains = list(raw_domains.values()) if isinstance(raw_domains, dict) else blueprint.astrocyte_domains
 num_domains = len(astrocyte_domains)
 
 for d in range(num_domains):
@@ -100,6 +106,12 @@ for d in range(num_domains):
     else:
         domain_colors[d] = (31, 31, 31)
 
+if ENABLE_DEEP_LOGGING:
+    with open(DEBUG_FILE, "w") as f:
+        f.write("=== WORM METABOLIC & SYNAPTIC DEBUG LOG ===\n")
+        f.write(f"Tracking Generation {generation}...\n\n")
+
+
 # PyGame Setup
 pygame.init()
 screen = pygame.display.set_mode((int(env_blueprint.width * 2), int(env_blueprint.height)))
@@ -109,6 +121,8 @@ pygame.display.set_caption("Neuro-Glial Worm: Complete Forensic Brain Architectu
 clock = pygame.time.Clock()
 font = pygame.font.SysFont(None, 24)
 lbl_font = pygame.font.SysFont(None, 20)
+
+
 
 # STREAMING_CHUNK:Defining synapse drawing routines... 
 def draw_directional_synapse(surface, color, start_pos, end_pos, thickness):
@@ -137,7 +151,7 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
     pad = min(20, spacing_x // 3)
     grid_size = int(math.sqrt(blueprint.num_neurons))
     domain_rects = {}
-    astrocyte_domains = blueprint.raw_json.get("astrocyte_domains", [])
+    astrocyte_domains = blueprint.astrocyte_domains
     
     for d in range(blueprint.num_domains):
         nodes = astrocyte_domains[d] if d < len(astrocyte_domains) else []
@@ -198,13 +212,13 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
                 if is_open:
                     if env.vlpo_state[0] == 1:
                         color = (100, 200, 255)
-                        width = 15
+                        width = 10
                     else:
                         color = (150, 150, 160)
-                        width = max(3, int(10 * (100 / spacing_x)))
+                        width = max(3, int(5 * (100 / spacing_x)))
                 else:
                     color = (255, 50, 50)
-                    width = max(1, int(5 * (100 / spacing_x)))
+                    width = max(1, int(3 * (100 / spacing_x)))
                     
                 pygame.draw.line(surface, color, start_pt, end_pt, width)
 
@@ -241,25 +255,144 @@ def draw_telemetry_pods(surface, env, blueprint, offset_x, offset_y, grid_spacin
                 b_rect = pygame.Rect(pod_x + (i * (bar_w + 1)), pod_y + (max_h - h), bar_w, h)
                 pygame.draw.rect(surface, chem_colors[i], b_rect)
 
-# STREAMING_CHUNK:Defining activation heatmap renderer... 
+def draw_vision_heatmap(surface, activations, calcium, start_x, start_y):
+    """
+    Renders a mini stereoscopic vision calcium & activation map displaying the two
+    8x8 retinotopic eyes side-by-side:
+      - Left Eye:  64 nodes starting at index 0   (indices 0..63)
+      - Right Eye: 64 nodes starting at index 256 (indices 256..319)
+    Each node indicates instantaneous action potentials (inner fill) and intracellular
+    calcium concentration (glowing cyan border).
+    """
+    global SHOW_VISION_HEATMAP
+
+    cell_size = 10
+    margin = 2
+    grid_dim = 8
+    eye_pixel_span = grid_dim * (cell_size + margin) - margin
+    eye_gap = 18
+
+    # Safe index bounds (gracefully handles both 1024-neuron and smaller species)
+    left_start_idx = 0
+    right_start_idx = 256 if len(activations) >= 320 else 0
+
+    # Ensure font availability for HUD labels
+    if pygame.font.get_init():
+        hud_font = pygame.font.SysFont("monospace", 10, bold=True)
+    else:
+        hud_font = None
+
+    total_w = (eye_pixel_span * 2) + eye_gap + 16
+    total_h = eye_pixel_span + 36
+    panel_rect = pygame.Rect(start_x - 8, start_y - 22, total_w, total_h)
+    
+    # Semi-transparent dark background card
+    panel_surf = pygame.Surface((panel_rect.width, panel_rect.height), pygame.SRCALPHA)
+    panel_surf.fill((14, 18, 26, 210))
+    surface.blit(panel_surf, panel_rect.topleft)
+    pygame.draw.rect(surface, (50, 65, 85), panel_rect, width=1, border_radius=4)
+
+    # Header title
+    if hud_font:
+        title_surf = hud_font.render("STEREO RETINOTOPIC VISION [V]", True, (170, 215, 255))
+        surface.blit(title_surf, (start_x - 2, start_y - 18))
+
+        lbl_l = hud_font.render("L EYE (8x8)", True, (140, 230, 180))
+        lbl_r = hud_font.render("R EYE (8x8)", True, (140, 230, 180))
+        surface.blit(lbl_l, (start_x, start_y - 4))
+        surface.blit(lbl_r, (start_x + eye_pixel_span + eye_gap, start_y - 4))
+
+    eye_configs = [
+        ("left", left_start_idx, start_x),
+        ("right", right_start_idx, start_x + eye_pixel_span + eye_gap)
+    ]
+
+    grid_y_offset = start_y + 10
+
+    for eye_name, start_idx, origin_x in eye_configs:
+        for row in range(grid_dim):
+            for col in range(grid_dim):
+                node_idx = start_idx + (row * grid_dim + col)
+                
+                # ---> REVERSED HORIZONTAL AXIS <---
+                # Subtracting 'col' from (grid_dim - 1) flips the X-coordinate rendering
+                visual_col = (grid_dim - 1) - col
+                
+                cell_x = origin_x + visual_col * (cell_size + margin)
+                cell_y = grid_y_offset + row * (cell_size + margin)
+
+                # 1. Action Potential Fill (Green Firing)
+                if node_idx < len(activations) and activations[node_idx] > 0.5:
+                    fill_color = (220, 255, 220)
+                else:
+                    fill_color = (18, 22, 28)
+                pygame.draw.rect(surface, fill_color, (cell_x, cell_y, cell_size, cell_size))
+
+                # 2. Calcium / Working Memory Concentration Border
+                c_val = calcium[node_idx] if node_idx < len(calcium) else 0.0
+                calc_intensity = min(1.0, max(0.0, c_val / 1.5))
+
+                if calc_intensity > 0.05:
+                    r = int(10 * calc_intensity)
+                    g = int(220 * calc_intensity)
+                    b = int(255 * calc_intensity)
+                    border_color = (r, g, b)
+                    pygame.draw.rect(surface, border_color, (cell_x, cell_y, cell_size, cell_size), width=max(1, cell_size // 4))
+                else:
+                    pygame.draw.rect(surface, (36, 44, 54), (cell_x, cell_y, cell_size, cell_size), width=1)
+
 def draw_activation_heatmap(surface, activations, calcium, start_x, start_y):
+    """
+    Renders an activation & calcium heatmap.
+    Toggles between:
+      - Full Brain Neural Grid (sqrt(N) x sqrt(N))
+      - Mini Stereoscopic Vision Retinotopic Map (2x 8x8 grids: Left & Right Eyes)
+    """
+    global SHOW_VISION_HEATMAP
+
+    # Route to Stereoscopic Vision Map when toggled
+    if SHOW_VISION_HEATMAP:
+        draw_vision_heatmap(surface, activations, calcium, start_x, start_y)
+        return
+
     node_size = max(8, min(16, 160 // int(math.sqrt(blueprint.num_neurons))))
     margin = max(1, node_size // 4)
     grid_width = int(math.sqrt(blueprint.num_neurons))
-    
+
+    # Optional mode label header
+    if pygame.font.get_init():
+        hud_font = pygame.font.SysFont("monospace", 10, bold=True)
+        mode_surf = hud_font.render("FULL BRAIN Ca2+ [V]", True, (160, 185, 210))
+        surface.blit(mode_surf, (start_x, start_y - 14))
+
     for i in range(len(activations)):
         col = i // grid_width
         row = i % grid_width
+        
         x = start_x + col * (node_size + margin)
         y = start_y + row * (node_size + margin)
         
-        fill_color = (220, 255, 220) if activations[i] > 0.5 else (20, 20, 20)
+        # 1. THE FILL (Action Potentials)
+        if activations[i] > 0.5:
+            fill_color = (220, 255, 220) # Bright Firing Flash
+        else:
+            fill_color = (20, 20, 20)    # Silent
+            
         pygame.draw.rect(surface, fill_color, (x, y, node_size, node_size))
         
-        calc_intensity = min(1.0, calcium[i] / 1.5)
+        # 2. THE BORDER (Calcium / Working Memory)
+        calc_intensity = min(1.0, calcium[i] / 1.5) 
+        
         if calc_intensity > 0.05:
-            border_color = (0, int(calc_intensity * 255), int(calc_intensity * 255))
-            pygame.draw.rect(surface, border_color, (x, y, node_size, node_size), width=max(1, node_size // 8))
+            r = 0
+            g = int(calc_intensity * 255)
+            b = int(calc_intensity * 255)
+            border_color = (r, g, b)
+            
+            # Draw the glowing memory border
+            pygame.draw.rect(surface, border_color, (x, y, node_size, node_size), width=max(1, node_size//8))
+            
+        # Draw a very faint default grid line if there is no calcium
         else:
             pygame.draw.rect(surface, (40, 40, 40), (x, y, node_size, node_size), width=1)
 
@@ -382,7 +515,10 @@ while running:
             running = False
         elif event.type == pygame.KEYDOWN and event.key == pygame.K_f:
             fast_mode = not fast_mode
-
+        elif event.type == pygame.KEYDOWN and event.key in (pygame.K_v, pygame.K_c):
+            SHOW_VISION_HEATMAP = not SHOW_VISION_HEATMAP
+            mode_str = "Stereoscopic Vision (2x 8x8 Grids)" if SHOW_VISION_HEATMAP else "Full Brain Calcium Map"
+            print(f"👁️ Visualizer Display Mode Toggled -> {mode_str}")
     is_dead, death_reason, meal_triggered, bird_attacking = env.step(fast_mode=fast_mode)
     dyn_mutation = curriculum.get_active_mutation_rate(TARGET_TIER) 
 
@@ -400,6 +536,91 @@ while running:
     if current_health < last_health - 0.1: 
         bird_attack_count += 1
     last_health = current_health
+
+    if ENABLE_DEEP_LOGGING:
+        with open(DEBUG_FILE, "a") as f:
+            if env.frames_lived == 1:
+                f.write(f"========================================\n")
+                f.write(f"🐛 SPAWNING GENERATION {generation}\n")
+                f.write(f"========================================\n")
+
+            if env.frames_lived % 10 == 0:
+                f.write(f"[Gen {generation} | Frame {env.frames_lived:04d}] --- DEEP STATE DUMP ---\n")
+                
+                active_inputs = np.where(env.inputs > 0)[0]               
+                foods_str = ", ".join([f"{fx:.1f}" for fx in env.foods_x])
+                
+                
+                # ---> NEW: Extract Chemical States <---
+                da = np.mean(env.dopamine)
+                se = np.mean(env.serotonin)
+                ne = np.mean(env.norepinephrine)
+                ach = np.mean(env.acetylcholine)
+                mel = np.mean(env.melatonin)
+                sleep_pressure = np.mean(env.adenosine_pool)
+                # Determine Sleep State
+                is_asleep_bool = env.vlpo_state[0] == 1
+                is_asleep_str = "YES" if is_asleep_bool else "NO"
+        
+                if is_asleep_bool:
+                 # ---> FIX: Read the ACh Latch to accurately determine REM state!
+                    rem_state = "REM" if ach > 0.5 else "NREM"
+                else:
+                    rem_state = "AWAKE"
+                
+
+                 # Format Astro Demands safely
+                astro_demands_list = [f"{d:.2f}" for d in env.ambient_gaba]
+                astro_demands_str = "[" + ", ".join(astro_demands_list) + "]"
+                log_str = f"""
+[Gen {generation} | Frame {env.frames_lived:04d}] --- DEEP STATE DUMP ---
+  Inputs Fired : {active_inputs.tolist()}
+  Position     : Worm_X={env.worm_x[0]:.1f} | Foods_X={env.foods_x[:5]}...
+  Stomach      : {env.stomach[0]:.2f} / {env.max_stomach:.2f}
+  Vesicles     : Avg {np.mean(env.vesicles):.2f} / {env.max_vesicle_pool:.2f} / 1.00 | Min: {np.min(env.vesicles):.2f}
+  Calcium (STP): Avg {np.mean(env.calcium):.3f} | Max: {np.max(env.calcium):.3f} | Max: {np.max(env.calcium):.3f}   <-- Working Memory
+  Activations  : {np.sum(env.activations > 0.5)}/{blueprint.num_neurons} nodes firing | Max Signal: {np.max(env.activations):.4f}
+  Traces       : Mean: {np.mean(env.traces):.4f} | Max: {np.max(env.traces):.4f}
+  Sleep Tags   : Mean: {np.mean(env.synaptic_tags):.4f} | Max: {np.max(env.synaptic_tags):.4f}
+  Health       : Min: {np.min(env.neuron_health):.4f} | Max: {np.max(env.neuron_health):.4f} | Dead: {np.sum(env.neuron_health <= 0)}/{blueprint.num_neurons}
+  Astro Demands: [f"{astro_demands_str}" for dom in blueprint.astrocyte_domains]
+  Weights      : Min: {np.min(env.weights):.4f} | Max: {np.max(env.weights):.4f} | Mean: {np.mean(env.weights):.4f}"
+
+  --- SENSOR DEBUG ---
+
+                  value              health
+  smell_food_l_1: {env.inputs[16]}   {env.neuron_health[16]}
+  smell_food_l_2: {env.inputs[17]}   {env.neuron_health[17]}
+  smell_food_r_1: {env.inputs[40]}   {env.neuron_health[40]}
+  smell_food_r_2: {env.inputs[41]}   {env.neuron_health[41]}
+  
+  🧪 --- CHEMICAL COMPASS ---
+  State        : Asleep: {is_asleep_str} | Phase: {rem_state}
+  Adenosine    : {sleep_pressure:.2f} (Sleep Pressure)
+  Melatonin    : {mel:.3f} (Darkness)
+  Acetylcholine: {ach:.3f} (Focus/Learning)
+  Dopamine     : {da:.3f} (Reward/LTP)
+  Serotonin    : {se:.3f} (Patience/LTD)
+  Norepinephrine:{ne:.3f} (Panic/Vasomotion)
+"""
+                f.write(log_str)
+                f.write("-" * 50 + "\n")
+                formatted_params = [f"[{i}]:{val:.4f}" for i, val in enumerate(env.physio_dna)]
+                f.write(", ".join(formatted_params) + "\n")
+                f.write("-" * 50 + "\n")
+
+            if meal_triggered:
+                decay_val = env.physio_dna[IDX_DECAY]
+                lr_val = env.physio_dna[IDX_LEARN_RATE]
+                f.write(f"[Frame {env.frames_lived}] 🟢 MEAL TRIGGERED! Stomach -> {env.max_stomach:.1f} | Applied Tax: {decay_val:.4f} | LR: {lr_val:.4f}\n")
+
+            if len(env.neurogenesis_events) > 0:
+                f.write(f"[Frame {env.frames_lived}] ⚡ NEUROGENESIS: {len(env.neurogenesis_events)} pathways structurally reinforced.\n")
+
+            if is_dead:
+                f.write(f"[Frame {env.frames_lived}] 💀 DEATH: {death_reason}\n\n")
+
+
 
     if is_dead:
         max_distance_traveled = max(abs(max_x - spawn_x), abs(min_x - spawn_x), abs(max_y - spawn_y), abs(min_y - spawn_y))

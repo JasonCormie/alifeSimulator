@@ -2,6 +2,7 @@ import numpy as np
 import math
 import random
 from numba import njit
+from core.vision_engine import calculate_retinotopic_vision
 
 
 # =======================================================
@@ -622,6 +623,13 @@ def physics_step(
 
     ambient_temp = calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude)
     calculate_thermal_sensors(ambient_temp, inputs, hot_sensor_indices, cold_sensor_indices) 
+
+    # Left Eye (64 nodes starting at index 0, looking 30 degrees left)
+    calculate_retinotopic_vision(worm_x[0], worm_y[0], worm_angle[0], -30.0, 60.0, 8, 8, 0, foods_x, foods_y, foods_active, 5.0, birds_x, birds_y, birds_active, 8.0, env_width, env_height, inputs)
+
+    # Right Eye (64 nodes starting at index 256, looking 30 degrees right)
+    calculate_retinotopic_vision(worm_x[0], worm_y[0], worm_angle[0], 30.0, 60.0, 8, 8, 256, foods_x, foods_y, foods_active, 5.0, birds_x, birds_y, birds_active, 8.0, env_width, env_height, inputs
+)
 
 
     return (

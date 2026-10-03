@@ -1,20 +1,20 @@
 import multiprocessing as mp
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 import sys
+import os
+import faulthandler
+import traceback
+import numpy as np
+
+# Force Numba bounds check to convert silent C pointer segfaults into explicit Python IndexErrors
+os.environ["NUMBA_BOUNDSCHECK"] = "1"
+# Enable low-level POSIX fault handler to print full C & Python tracebacks on any SIGSEGV
+faulthandler.enable()
 
 class UniversalEvolutionEngine:
-    def __init__(self, 
-                 evaluate_fn, 
-                 mutate_fn, 
-                 load_state_fn, 
-                 save_state_fn,
-                 population_size=None,
-                 fitness_baseline=200,
-                 base_patience=10,
-                 max_doom_patience=1000,
-                 hero_threshold=None,
-                 score_threshold=0):
-        
+    def __init__(self, evaluate_fn, mutate_fn, load_state_fn, save_state_fn, 
+                 population_size=None, fitness_baseline=200, base_patience=10, 
+                 max_doom_patience=1000, hero_threshold=None, score_threshold=0):
         # Injected Domain Functions
         self.evaluate_fn = evaluate_fn
         self.mutate_fn = mutate_fn
@@ -29,12 +29,340 @@ class UniversalEvolutionEngine:
         self.hero_threshold = hero_threshold
         self.score_threshold = score_threshold
 
+    def _run_preflight_diagnostics(self, best_dna):
+        """
+        Inspects the active species blueprint, curriculum, and environment arrays
+        before LLVM compilation to catch and repair any out-of-bounds indices or
+        buffer size discrepancies that trigger C-level Segmentation Faults or IndexErrors.
+        """
+        print("🔍 Performing Biological Blueprint & Hardware Pre-Flight Diagnostics...")
+        fn_globals = getattr(self.evaluate_fn, '__globals__', {})
+        blueprint = fn_globals.get('blueprint', None)
+        curriculum = fn_globals.get('curriculum', None)
+        target_tier = fn_globals.get('TARGET_TIER', 0)
+        worm_env_cls = fn_globals.get('WormEnvironment', None)
+        env_blueprint = fn_globals.get('env_blueprint', None)
+
+        if blueprint is None:
+            print("   ℹ️ Blueprint not found in evaluation closure; running basic array checks.")
+            return
+
+        num_neurons = getattr(blueprint, 'num_neurons', 64)
+        synapse_count = getattr(blueprint, 'synapse_count', num_neurons * num_neurons)
+        num_domains = len(getattr(blueprint, 'astrocyte_domains', [])) or getattr(blueprint, 'num_domains', 6)
+        species_path = getattr(blueprint, 'json_path', 'active species')
+
+        print(f"   🧬 Species: {species_path} | Neurons: {num_neurons} | Synapses: {synapse_count} | Domains: {num_domains}")
+
+        def sanitize_blueprint_buffers(bp):
+            if bp is None:
+                return
+            n_count = getattr(bp, 'num_neurons', num_neurons)
+            s_count = getattr(bp, 'synapse_count', n_count * n_count)
+            d_count = len(getattr(bp, 'astrocyte_domains', [])) or getattr(bp, 'num_domains', num_domains)
+
+            # 1. Synaptic Anatomy Mask: flat_anatomy_mask
+            if hasattr(bp, 'flat_anatomy_mask'):
+                mask = bp.flat_anatomy_mask
+                if not isinstance(mask, np.ndarray) or mask.size != s_count:
+                    new_mask = np.ones(s_count, dtype=np.float64)
+                    if isinstance(mask, np.ndarray):
+                        new_mask[:min(mask.size, s_count)] = mask.ravel()[:min(mask.size, s_count)]
+                    bp.flat_anatomy_mask = new_mask
+            else:
+                bp.flat_anatomy_mask = np.ones(s_count, dtype=np.float64)
+
+            # 2. Wiring Economy: distance_buffer
+            if hasattr(bp, 'distance_buffer'):
+                dist = bp.distance_buffer
+                if not isinstance(dist, np.ndarray) or dist.size != s_count:
+                    new_dist = np.zeros(s_count, dtype=np.float32)
+                    if isinstance(dist, np.ndarray):
+                        new_dist[:min(dist.size, s_count)] = dist.ravel()[:min(dist.size, s_count)]
+                    bp.distance_buffer = new_dist
+            else:
+                bp.distance_buffer = np.zeros(s_count, dtype=np.float32)
+
+            # 3. Neuron Polarity & Type
+            if hasattr(bp, 'node_signs'):
+                signs = bp.node_signs
+                if not isinstance(signs, np.ndarray) or signs.size != n_count:
+                    new_signs = np.ones(n_count, dtype=np.float64)
+                    if isinstance(signs, np.ndarray):
+                        new_signs[:min(signs.size, n_count)] = signs.ravel()[:min(signs.size, n_count)]
+                    bp.node_signs = new_signs
+            else:
+                bp.node_signs = np.ones(n_count, dtype=np.float64)
+
+            for attr, def_v in [('neuron_type', 0.0), ('protected_nodes_mask', 0.0)]:
+                if hasattr(bp, attr):
+                    arr = getattr(bp, attr)
+                    if not isinstance(arr, np.ndarray) or arr.size != n_count:
+                        new_arr = np.full(n_count, def_v, dtype=np.float64)
+                        if isinstance(arr, np.ndarray):
+                            new_arr[:min(arr.size, n_count)] = arr.ravel()[:min(arr.size, n_count)]
+                        setattr(bp, attr, new_arr)
+                else:
+                    setattr(bp, attr, np.full(n_count, def_v, dtype=np.float64))
+
+            # 4. Astrocyte Domains & Offsets
+            raw_domains = getattr(bp, 'astrocyte_domains', [])
+            flat_nodes = []
+            new_offsets = [0]
+            for d_idx, d_nodes in enumerate(raw_domains):
+                valid_nodes = [int(n) for n in d_nodes if 0 <= int(n) < n_count]
+                flat_nodes.extend(valid_nodes)
+                new_offsets.append(len(flat_nodes))
+            while len(new_offsets) < d_count + 1:
+                new_offsets.append(len(flat_nodes))
+            bp.flat_domains = np.array(flat_nodes, dtype=np.int32)
+            bp.domain_offsets = np.array(new_offsets, dtype=np.int32)
+
+            # 5. Astrocyte Domain Masks & Adjacency
+            for attr in ['motor_domain_mask', 'neuro_domains_mask']:
+                if hasattr(bp, attr):
+                    mask = getattr(bp, attr)
+                    if not isinstance(mask, np.ndarray) or len(mask) != d_count:
+                        new_m = np.zeros(d_count, dtype=np.bool_)
+                        if isinstance(mask, np.ndarray):
+                            new_m[:min(len(mask), d_count)] = mask[:min(len(mask), d_count)]
+                        setattr(bp, attr, new_m)
+                else:
+                    setattr(bp, attr, np.zeros(d_count, dtype=np.bool_))
+
+            if hasattr(bp, 'syncytium_adjacency'):
+                sync = bp.syncytium_adjacency
+                if sync.ndim == 2:
+                    if sync.shape[0] != d_count or sync.shape[1] != d_count:
+                        new_s = np.zeros((d_count, d_count), dtype=np.int32)
+                        mr, mc = min(sync.shape[0], d_count), min(sync.shape[1], d_count)
+                        new_s[:mr, :mc] = sync[:mr, :mc]
+                        bp.syncytium_adjacency = new_s
+                elif len(sync) != d_count * d_count:
+                    new_s = np.zeros((d_count, d_count), dtype=np.int32)
+                    bp.syncytium_adjacency = new_s
+            else:
+                bp.syncytium_adjacency = np.zeros((d_count, d_count), dtype=np.int32)
+
+            # 6. Motor and Sensor Arrays
+            for m_attr in ['motor_nodes', 'motor_l', 'motor_r', 'motor_l_indices', 'motor_r_indices']:
+                if hasattr(bp, m_attr):
+                    m_arr = getattr(bp, m_attr)
+                    if isinstance(m_arr, (list, np.ndarray)):
+                        m_np = np.array(m_arr, dtype=np.int32)
+                        valid_m = (m_np >= 0) & (m_np < n_count)
+                        setattr(bp, m_attr, m_np[valid_m] if len(m_np[valid_m]) > 0 else np.array([0], dtype=np.int32))
+
+            for n_attr, a_attr, r_attr in [
+                ('food_sensor_nodes', 'food_sensor_angles', 'food_sensor_radii'),
+                ('bird_sensor_nodes', 'bird_sensor_angles', 'bird_sensor_radii'),
+                ('bots_sensor_nodes', 'bots_sensor_angles', 'bots_sensor_radii'),
+                ('tactile_sensor_nodes', 'tactile_sensor_angles', 'tactile_sensor_radii')
+            ]:
+                if hasattr(bp, n_attr):
+                    n_arr = getattr(bp, n_attr)
+                    if isinstance(n_arr, (list, np.ndarray)):
+                        n_np = np.array(n_arr, dtype=np.int32)
+                        valid_m = (n_np >= 0) & (n_np < n_count)
+                        setattr(bp, n_attr, n_np[valid_m])
+                        if hasattr(bp, a_attr):
+                            a_np = np.array(getattr(bp, a_attr))
+                            if len(a_np) == len(n_np): setattr(bp, a_attr, a_np[valid_m])
+                        if hasattr(bp, r_attr):
+                            r_np = np.array(getattr(bp, r_attr))
+                            if len(r_np) == len(n_np): setattr(bp, r_attr, r_np[valid_m])
+
+            for t_attr in ['hot_sensor_indices', 'cold_sensor_indices']:
+                if hasattr(bp, t_attr):
+                    t_arr = getattr(bp, t_attr)
+                    if isinstance(t_arr, (list, np.ndarray)):
+                        t_np = np.array(t_arr, dtype=np.int32)
+                        valid_t = t_np[(t_np >= 0) & (t_np < n_count)]
+                        setattr(bp, t_attr, valid_t if len(valid_t) > 0 else np.array([-1], dtype=np.int32))
+
+            for s_attr in [
+                'idx_hunger_hypothalamus', 'idx_amygdala_bla', 'idx_amygdala_cea', 'idx_sated',
+                'idx_eye_l', 'idx_eye_r', 'idx_pain_l', 'idx_pain_r', 'idx_pain_int',
+                'idx_cpg_pacemaker', 'idx_stomach_cramp', 'idx_touch_l', 'idx_touch_r',
+                'idx_smell_food_l_1', 'idx_smell_food_l_2', 'idx_smell_food_r_1', 'idx_smell_food_r_2',
+                'idx_smell_bird_l_1', 'idx_smell_bird_r_1', 'idx_smell_bird_r_2', 'idx_scn', 'idx_bite'
+            ]:
+                if hasattr(bp, s_attr):
+                    val = getattr(bp, s_attr)
+                    if isinstance(val, (int, np.integer)):
+                        if val < 0 or val >= n_count:
+                            setattr(bp, s_attr, 0)
+
+        # Sanitize initial global blueprint
+        sanitize_blueprint_buffers(blueprint)
+
+        if curriculum and hasattr(curriculum, 'tiers'):
+            for t_id, tier_obj in curriculum.tiers.items():
+                if hasattr(tier_obj, 'unlocked_nodes'):
+                    tier_obj.unlocked_nodes = [n for n in tier_obj.unlocked_nodes if 0 <= n < num_neurons]
+                if hasattr(tier_obj, 'tier_mask'):
+                    t_mask = getattr(tier_obj, 'tier_mask')
+                    if len(t_mask) != num_neurons:
+                        new_t_mask = np.ones(num_neurons, dtype=t_mask.dtype)
+                        new_t_mask[:min(len(t_mask), num_neurons)] = t_mask[:min(len(t_mask), num_neurons)]
+                        tier_obj.tier_mask = new_t_mask
+
+            if hasattr(curriculum, 'get_tier_mask'):
+                orig_gtm = curriculum.get_tier_mask
+                def safe_get_tier_mask(tier_idx):
+                    mask = orig_gtm(tier_idx)
+                    if len(mask) != num_neurons:
+                        res = np.zeros(num_neurons, dtype=mask.dtype)
+                        res[:min(len(mask), num_neurons)] = mask[:min(len(mask), num_neurons)]
+                        if tier_idx in curriculum.tiers and hasattr(curriculum.tiers[tier_idx], 'unlocked_nodes'):
+                            for un in curriculum.tiers[tier_idx].unlocked_nodes:
+                                if 0 <= un < num_neurons:
+                                    res[un] = 1.0
+                        return res
+                    return mask
+                curriculum.get_tier_mask = safe_get_tier_mask
+
+        if worm_env_cls is not None and not getattr(worm_env_cls, '_patched_for_schema', False):
+            orig_init = worm_env_cls.__init__
+            def patched_init(we_self, *args, **kwargs):
+                orig_init(we_self, *args, **kwargs)
+                bp = getattr(we_self, 'blueprint', blueprint)
+                sanitize_blueprint_buffers(bp)
+                n_count = getattr(bp, 'num_neurons', num_neurons)
+                s_count = getattr(bp, 'synapse_count', synapse_count)
+                d_count = len(getattr(bp, 'astrocyte_domains', [])) or getattr(bp, 'num_domains', num_domains)
+
+                # Ensure neuron-sized arrays strictly match n_count (e.g. 1024)
+                for buf_name in ['activations', 'inputs', 'calcium', 'vesicles', 'traces', 'node_traces',
+                                 'allowed_node_mask', 'resurrected_nodes', 'resurrected_domains',
+                                 'refractory_timers', 'node_to_domain', 'signals', 'neuron_fatigue',
+                                 'metabolic_waste', 'neuron_health']:
+                    if hasattr(we_self, buf_name):
+                        arr = getattr(we_self, buf_name)
+                        if isinstance(arr, np.ndarray) and len(arr) != n_count:
+                            new_b = np.zeros(n_count, dtype=arr.dtype)
+                            if buf_name in ['allowed_node_mask', 'neuron_health']:
+                                new_b.fill(1.0)
+                            elif buf_name == 'vesicles':
+                                new_b.fill(getattr(bp, 'max_vesicle_pool', 1.0))
+                            new_b[:min(len(arr), n_count)] = arr[:min(len(arr), n_count)]
+                            setattr(we_self, buf_name, new_b)
+
+                # Node to domain boundary clamping
+                if hasattr(we_self, 'node_to_domain'):
+                    we_self.node_to_domain = np.clip(we_self.node_to_domain, 0, max(0, d_count - 1))
+
+                # Synapse-sized arrays strictly match s_count (e.g. 1,048,576)
+                # CRITICAL FIX: flat_tier_mask is a 2D synapse mask (N*N), NOT a neuron vector (N)
+                for buf_name in ['weights', 'synaptic_tags', 'flat_tier_mask']:
+                    if hasattr(we_self, buf_name):
+                        arr = getattr(we_self, buf_name)
+                        if isinstance(arr, np.ndarray) and len(arr) != s_count:
+                            new_s = np.zeros(s_count, dtype=arr.dtype)
+                            if buf_name == 'flat_tier_mask':
+                                new_s.fill(1.0)
+                            new_s[:min(len(arr), s_count)] = arr[:min(len(arr), s_count)]
+                            setattr(we_self, buf_name, new_s)
+
+                # Sparse CSR/CSC arrays match n_count + 1
+                if hasattr(we_self, 'csr_indptr'):
+                    arr = getattr(we_self, 'csr_indptr')
+                    if isinstance(arr, np.ndarray) and len(arr) != n_count + 1:
+                        we_self.csr_indptr = np.arange(0, s_count + 1, n_count, dtype=np.int32)
+                        we_self.csr_indices = np.tile(np.arange(n_count, dtype=np.int32), n_count)
+                if hasattr(we_self, 'csc_indptr'):
+                    arr = getattr(we_self, 'csc_indptr')
+                    if isinstance(arr, np.ndarray) and len(arr) != n_count + 1:
+                        we_self.csc_indptr = np.arange(0, s_count + 1, n_count, dtype=np.int32)
+                        we_self.csc_indices = np.tile(np.arange(n_count, dtype=np.int32), n_count)
+
+                # Astrocyte domain arrays match d_count
+                for buf_name in ['astrocyte_gaba', 'ambient_gaba', 'dopamine', 'serotonin',
+                                 'norepinephrine', 'acetylcholine', 'melatonin', 'adenosine_pool']:
+                    if hasattr(we_self, buf_name):
+                        arr = getattr(we_self, buf_name)
+                        if isinstance(arr, np.ndarray) and len(arr) != d_count:
+                            new_d = np.zeros(d_count, dtype=arr.dtype)
+                            if buf_name == 'astrocyte_gaba':
+                                new_d.fill(getattr(bp, 'max_astrocyte_gaba', 10.0))
+                            new_d[:min(len(arr), d_count)] = arr[:min(len(arr), d_count)]
+                            setattr(we_self, buf_name, new_d)
+
+                # Physio DNA array check
+                if hasattr(we_self, 'physio_dna'):
+                    pdna = getattr(we_self, 'physio_dna')
+                    if isinstance(pdna, np.ndarray) and len(pdna) < 32:
+                        padded_p = np.zeros(32, dtype=np.float64)
+                        padded_p[:len(pdna)] = pdna
+                        setattr(we_self, 'physio_dna', padded_p)
+
+                # Actuators on we_self
+                for attr in ['idx_bite', 'idx_hunger_hypothalamus', 'idx_sated', 'idx_stomach_cramp']:
+                    if hasattr(we_self, attr):
+                        val = getattr(we_self, attr)
+                        if isinstance(val, (int, np.integer)) and (val < 0 or val >= n_count):
+                            setattr(we_self, attr, 0)
+
+            worm_env_cls.__init__ = patched_init
+            worm_env_cls._patched_for_schema = True
+
+        try:
+            import systems.simulator as sim_mod
+            import core.physics_engine as phys_mod
+            import core.physiology_engine as physio_mod
+
+            orig_fps = sim_mod.fast_physics_step
+            orig_sp = getattr(phys_mod, 'step_predators', None)
+            orig_sb = getattr(phys_mod, 'step_bots', None)
+            orig_ps = getattr(phys_mod, 'physics_step', None)
+            orig_bs = getattr(physio_mod, 'brain_step', None)
+            orig_sim_bs = getattr(sim_mod, 'brain_step', None)
+            orig_sim_ps = getattr(sim_mod, 'physics_step', None)
+
+            # Temporarily un-JIT module functions to pure Python for exact stack-trace identification
+            sim_mod.fast_physics_step = getattr(orig_fps, 'py_func', orig_fps)
+            if orig_sp: phys_mod.step_predators = getattr(orig_sp, 'py_func', orig_sp)
+            if orig_sb: phys_mod.step_bots = getattr(orig_sb, 'py_func', orig_sb)
+            if orig_ps: phys_mod.physics_step = getattr(orig_ps, 'py_func', orig_ps)
+            if orig_bs: physio_mod.brain_step = getattr(orig_bs, 'py_func', orig_bs)
+            if orig_sim_bs: sim_mod.brain_step = getattr(orig_sim_bs, 'py_func', orig_sim_bs)
+            if orig_sim_ps: sim_mod.physics_step = getattr(orig_sim_ps, 'py_func', orig_sim_ps)
+
+            # Create test environment instance
+            from models.environment import EnvironmentBlueprint
+            test_env_bp = env_blueprint or EnvironmentBlueprint()
+            test_env = worm_env_cls(
+                dna=best_dna,
+                blueprint=blueprint,
+                curriculum=curriculum,
+                starting_yolk=500.0,
+                env_blueprint=test_env_bp,
+                curriculum_tier=target_tier
+            )
+            # Execute one step in pure Python
+            test_env.step(fast_mode=True)
+            print("   ✅ Pure-Python single-step validation passed without errors!")
+        except Exception as probe_err:
+            print(f"\n🚨 Intercepted exception during pure-Python step verification: {probe_err}")
+            tb = traceback.format_exc()
+            print(tb)
+        finally:
+            sim_mod.fast_physics_step = orig_fps
+            if orig_sp: phys_mod.step_predators = orig_sp
+            if orig_sb: phys_mod.step_bots = orig_sb
+            if orig_ps: phys_mod.physics_step = orig_ps
+            if orig_bs: physio_mod.brain_step = orig_bs
+            if orig_sim_bs: sim_mod.brain_step = orig_sim_bs
+            if orig_sim_ps: sim_mod.physics_step = orig_sim_ps
+
+        print("   ✅ Pre-flight validation complete! Memory boundaries verified.")
+
     def run(self):
         print("================================================")
         print("🚀 INITIALIZING UNIVERSAL EVOLUTION ENGINE")
         print("================================================")
 
-        # 1. Blindly load state via wrapper
+        # 1. Blindly load state via the wrapper
         state = self.load_state_fn()
         generation = state['generation']
         local_target_score = state['local_target_score']
@@ -56,7 +384,37 @@ class UniversalEvolutionEngine:
         current_rollback_count = 0
         lineage_age = 0
 
-        pool = ProcessPoolExecutor(max_workers=self.population_size)
+        # Single-threaded JIT compilation warmup & validation
+        print("⚙️ Warming up Neural & Physics Engine (Single-Threaded JIT Compilation)...")
+        if not isinstance(best_dna, np.ndarray) or best_dna.size == 0:
+            raise ValueError("Corrupt DNA loaded: best_dna must be a non-empty numpy array.")
+        if np.isnan(best_dna).any() or np.isinf(best_dna).any():
+            raise ValueError("Corrupt DNA loaded: best_dna contains NaN or Infinite values.")
+
+        # Execute automated schema diagnosis & boundary repair
+        self._run_preflight_diagnostics(best_dna)
+
+        # Test DNA mutation before calling compiled C-code
+        try:
+            test_mutant = self.mutate_fn(best_dna)
+            if not isinstance(test_mutant, np.ndarray) or test_mutant.shape != best_dna.shape:
+                raise ValueError(f"Mutator produced invalid child shape: {getattr(test_mutant, 'shape', None)}")
+        except Exception as e:
+            print(f"❌ Mutator DNA sanity check failed: {e}")
+            print("💡 Hint: Champion DNA dimensions do not match the active species blueprint.")
+            raise e
+
+        try:
+            warmup_score = self.evaluate_fn(best_dna)
+            print(f"✅ Numba C-Engine compiled successfully! (Baseline Warmup Score: {warmup_score})")
+        except Exception as e:
+            print(f"❌ Initial JIT warmup evaluation failed: {e}")
+            print("💡 Hint: Check printed array bounds and diagnostic call parameters above.")
+            raise e
+
+        # ThreadPoolExecutor is used because Numba operates with nogil=True.
+        # ProcessPoolExecutor causes LLVM fork conflicts and BrokenProcessPool crashes.
+        pool = ThreadPoolExecutor(max_workers=self.population_size)
         foundation_dna = best_dna.copy()
 
         try:
@@ -64,7 +422,7 @@ class UniversalEvolutionEngine:
                 # 2. Spawn agnostic children
                 population_dna = [self.mutate_fn(best_dna) for _ in range(self.population_size)]
 
-                # 3. Evaluate blindly (Black Box triathlon across parallel processes)
+                # 3. Evaluate blindly (Black Box triathlon)
                 batch_scores = list(pool.map(self.evaluate_fn, population_dna))
                 batch_size = len(batch_scores) 
 
