@@ -16,6 +16,7 @@ FILES=(
     "core/genetics.py"
     "core/physics_engine.py"
     "core/physiology_engine.py"
+    "core/vision_engine.py"
     "models/organism.py"
     "models/environment.py"
     "runners/headed.py"
@@ -24,6 +25,7 @@ FILES=(
     "systems/simulator.py"
     "systems/telemetry.py"
     "systems/state_manager.py"
+    "systems/mmo_protocol.py"
 )
 
 # Loop through each file in the list

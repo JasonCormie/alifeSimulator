@@ -1,4 +1,0 @@
-Order, LR, Decay, CPG, BasalMetab, AstroCost, HealMult, Excitotox, GABA_Start, GABA_Mult, Apoptosis, ActThresh, GlobalInhib, GaspFuel, GaspAct, NeuroProb, NeuroDemand, feargaba, hungerfear
-physio_min, 0.0, 0.001, 1.0, 0.01, 0.001, 1.0, 0.01, 0.5, 0.5, 1.5, 0.1, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25
-physio_max, 1.0, 1.0, 60.0, 0.50, 0.100, 50.0, 0.50, 3.0, 5.0, 5.0, 2.0, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75
-physio_start, 0.05, 0.99, 15.0, 0.05, 0.01, 15.0, 0.05, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5
