@@ -104,8 +104,11 @@ def brain_step(
     # ---> SPARSE MATRICES (The Treasure Maps) <---
     csr_indices, csr_indptr, csc_indices, csc_indptr,
     
-    # ---> WIRING ECONOMY ARRAYS <---
+    # ---> WIRING ECONOMY & BIOPHYSICS ARRAYS <---
     neuron_type, distance_buffer, r_max,
+    node_biophysics_type, 
+    vesicular_zinc,
+
     # --- LOGGING ---
     neurogenesis_events,
 
@@ -157,6 +160,20 @@ def brain_step(
     is_rem = (vlpo_state[0] == 2)
     
     # ====================================================================
+    # ONTOGENETIC LIFE STAGES (0-150: Embryonic, 150-300: Juvenile, 300+: Adult)
+    # ====================================================================
+    is_embryonic = (frames_lived < 150)
+    is_juvenile = (frames_lived >= 150 and frames_lived < 300)
+    is_adult = (frames_lived >= 300)
+
+    # Subunit kinetic interpolation for Juvenile transition (0.0 = NR2B, 1.0 = NR2A)
+    nr2a_maturation = 0.0
+    if is_juvenile:
+        nr2a_maturation = (frames_lived - 150.0) / 150.0
+    elif is_adult:
+        nr2a_maturation = 1.0
+    
+    # ====================================================================
     # 0. REFRACTORY TIMERS & GLOBAL INHIBITION
     # ====================================================================
     for i in range(num_neurons):
@@ -206,12 +223,13 @@ def brain_step(
             ambient_gaba[d] = 0.0
         inputs[idx_amygdala_cea] = 1.0
 
-    # ====================================================================
+# ====================================================================
     # 2. SHORT-TERM PLASTICITY & POTENTIATION (STP/STD)
     # ====================================================================
     signals.fill(0.0) 
     for i in range(num_neurons):
         d = node_to_domain[i]
+        b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
             
         if activations[i] == 0.0 and acetylcholine[d] > 0.4 and is_rem:
             has_tag = False
@@ -229,8 +247,28 @@ def brain_step(
         if stomach[0] > 0.0:
             vesicles[i] = min(max_vesicle_pool, vesicles[i] + vesicle_recovery_rate)
 
-        if activations[i] > 0.0:
-            calcium[i] += calcium_spike
+        # CELL-SPECIFIC CALCIUM INFLUX & VESICULAR ZINC
+        if b_type == 3:
+            if activations[i] > 0.0:
+                # Co-release zinc upon spiking; depletes vesicle reserves
+                released_zinc = vesicular_zinc[i] * 0.25
+                vesicular_zinc[i] -= released_zinc
+
+                # Postsynaptic NMDAR gain is non-competitively clamped by local zinc.
+                # Mature GluN2A (nr2a_maturation -> 1.0) is sensitive to zinc clamping,
+                # whereas immature abGCs rich in GluN2B remain uninhibited for critical-period learning.
+                zn_clamp = 1.0 / (1.0 + (released_zinc * 3.0 * nr2a_maturation))
+                calcium[i] += (calcium_spike * 0.40) * zn_clamp
+            else:
+                # Slow vesicular zinc restocking from metabolic reserves
+                vesicular_zinc[i] = min(1.0, vesicular_zinc[i] + 0.01)
+        elif activations[i] > 0.0:
+            if b_type == 1:
+                # Analog Photoreceptors: Low continuous calcium turnover
+                calcium[i] += calcium_spike * 0.20
+            else:
+                calcium[i] += calcium_spike
+
         calcium[i] *= calcium_decay 
 
         if activations[i] > 0.0:
@@ -274,12 +312,18 @@ def brain_step(
         inputs[idx_pain_l] = 0.0
         inputs[idx_pain_r] = 0.0
 
-    # ====================================================================
+# ====================================================================
     # 3. FORWARD PASS (Matrix Multiplication & Spiking Threshold)
     # ====================================================================
     for i in range(num_neurons):
-        if not allowed_node_mask[i] or refractory_timers[i] > 0 or neuron_health[i] <= 0.0:
+        b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
+
+        # Analog Photoreceptors (b_type == 1) do not have a refractory lockout period
+        if b_type != 1 and refractory_timers[i] > 0:
             continue
+        if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
+            continue
+
         d = node_to_domain[i]
         
         noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier        
@@ -293,38 +337,96 @@ def brain_step(
             if allowed_node_mask[j] and neuron_health[j] > 0.0:
                 weight_idx = j * num_neurons + i
                 w = weights[weight_idx]
-                if w != 0.0: # Tombstone check
+                if w != 0.0:  # Tombstone check
                     signal_in += signals[j] * w
 
-        # Astrocyte GABA Brake
+        # Astrocyte GABA Brake / Depolarizing Growth Switch
+        gaba_applied = 0.0
         if calcium[i] > p_gaba_start:
             gaba_needed = (calcium[i] - p_gaba_start) * p_gaba_mult
             gaba_applied = min(astrocyte_gaba[d], gaba_needed)
             astrocyte_gaba[d] -= gaba_applied
+
+        if is_embryonic:
+            # NKCC1 > KCC2: GABA acts as a depolarizing trophic growth signal
+            signal_in += (gaba_applied * 0.5) + (ambient_gaba[d] * 0.5)
+        else:
+            # KCC2 Mature: GABA acts as canonical hyperpolarizing inhibition
             signal_in -= gaba_applied
-            
-        signal_in -= ambient_gaba[d]
+            signal_in -= ambient_gaba[d]
         
         # Basal wear & excitotoxicity
         metabolic_waste[i] += (p_basal_metab * 0.005)
         if calcium[i] > p_apoptosis_calc:
             metabolic_waste[i] += p_excitotox_dmg 
 
-        if signal_in > (p_act_thresh + neuron_fatigue[i]):
-            next_activations[i] = 1.0
-            refractory_timers[i] = 2.0 
-            neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
+        # ================================================================
+        # CELL-SPECIFIC ACTIVATION & THRESHOLD TRANSFER FUNCTIONS
+        # ================================================================
+        if b_type == 1:
+            # --- ANALOG PHOTORECEPTOR / RETINA ---
+            # Continuous graded potential output (0.0 to 1.0) without binary spike threshold
+            next_activations[i] = max(0.0, min(1.0, signal_in))
+            refractory_timers[i] = 0.0
 
-            if not is_asleep:
-                adenosine_pool[d] += 0.05
+        elif b_type == 3:
+            # --- DENTATE GYRUS GRANULE CELL ---
+            # Juvenile/Immature GCs exhibit lower thresholds for critical-period learning
+            dg_scale = 1.2 if is_juvenile else (1.0 if is_embryonic else 1.6)
+            dg_threshold = (p_act_thresh * dg_scale) + neuron_fatigue[i]
+            if signal_in > dg_threshold:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 2.0 if is_juvenile else 3.0
+                neuron_fatigue[i] = min(0.5, neuron_fatigue[i] + 0.08)
+                if not is_asleep:
+                    adenosine_pool[d] += 0.05
+            else:
+                next_activations[i] = 0.0
+
+        elif b_type == 4:
+            # --- HILAR MOSSY CELL ---
+            # Exponential dynamic threshold adapting quickly to input bombardment
+            mc_threshold = (p_act_thresh * 1.1) + neuron_fatigue[i]
+            if signal_in > mc_threshold:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 1.0
+                neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.12)  # Rapid adaptive fatigue
+                if not is_asleep:
+                    adenosine_pool[d] += 0.05
+            else:
+                next_activations[i] = 0.0
+
+        elif b_type == 5:
+            # --- CPG BURST OSCILLATOR ---
+            # Dynamic bursting threshold with rapid onset and slow recovery
+            cpg_thresh = p_act_thresh + (neuron_fatigue[i] * 1.5)
+            if signal_in > cpg_thresh:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 1.0
+                neuron_fatigue[i] = min(0.8, neuron_fatigue[i] + 0.20)  # High fatigue accumulation
+            else:
+                next_activations[i] = 0.0
+
         else:
-            next_activations[i] = 0.0
-
+            # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0 or 2) ---
+            if signal_in > (p_act_thresh + neuron_fatigue[i]):
+                next_activations[i] = 1.0
+                refractory_timers[i] = 2.0 
+                neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
+                if not is_asleep:
+                    adenosine_pool[d] += 0.05
+            else:
+                next_activations[i] = 0.0
+                
     # ====================================================================
     # 4. SYNAPTIC TAGGING & NEO-HEBBIAN CAPTURE (3-FACTOR PLASTICITY)
     # ====================================================================
     for i in range(num_neurons):
         neuron_health[i] = max(0.0, min(1.0, neuron_health[i]))
+
+    # NR2B (slow decay, wide coincidence) -> NR2A (fast decay, high precision)
+    base_tag_retention = 0.9999 - (0.0004 * nr2a_maturation)
+    effective_lr_mult = 1.5 - (0.5 * nr2a_maturation)
 
     for i in range(num_neurons):
         if neuron_health[i] <= 0.0 or not allowed_node_mask[i]:
@@ -344,10 +446,10 @@ def brain_step(
             
             if w != 0.0:
                 if node_traces[i] > 0.1 and node_traces[j] > 0.1 and calcium[j] > (p_gaba_start * 0.5):
-                    synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + 0.05)
+                    synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * effective_lr_mult))
 
                 if synaptic_tags[w_idx] > 0.01:
-                    effective_lr = (worm_lr * 0.05) * acetylcholine[d]
+                    effective_lr = (worm_lr * 0.05) * acetylcholine[d] * effective_lr_mult
                     
                     if dopamine[d] > 0.05:
                         ltp = dopamine[d] * synaptic_tags[w_idx] * effective_lr
@@ -367,12 +469,18 @@ def brain_step(
                         else: w -= rem_ltp
                         synaptic_tags[w_idx] *= 0.9
 
+                # THE HARROWING: Accelerated embryonic pruning of inactive synapses
+                elif is_embryonic and node_traces[i] < 0.02 and node_traces[j] < 0.02:
+                    w *= 0.992  # Aggressively strip inactive embryonic connections
+                    if abs(w) < 0.005:
+                        w = 0.0
+
                 elif frames_lived > 100 and node_traces[i] > 0.1 and node_traces[j] < 0.01:
                     penalty = 0.0005 * dopamine[d]
                     if w > 0.0: w = max(0.0, w - penalty)
                     else: w = min(0.0, w + penalty)
                         
-                synaptic_tags[w_idx] *= 0.99975
+                synaptic_tags[w_idx] *= base_tag_retention
                         
             w *= flat_anatomy_mask[w_idx]
             weights[w_idx] = max(-2.0, min(2.0, w))

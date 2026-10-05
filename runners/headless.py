@@ -82,8 +82,8 @@ def evaluate_wrapper(dna):
             if bird_attacking:
                 bird_attack_count += 1
                 
-            MIN_MATURATION_AGE = 1000
-            # Oviposition: Lay egg when somatic energy reaches 70% threshold
+            MIN_MATURATION_AGE = 300  # Unlocked upon reaching Stage 3 Adult Lifecycle
+            # Oviposition: Lay egg when mature and somatic energy reaches 70% threshold
             if egg_cooldown > 0:
                 egg_cooldown -= 1
             elif env.frames_lived >= MIN_MATURATION_AGE and env.stomach[0] >= (0.70 * env.max_stomach):

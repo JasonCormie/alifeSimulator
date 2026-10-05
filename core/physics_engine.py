@@ -600,9 +600,16 @@ def physics_step(
                     
                 # Frontal mouth arc (+/- 60 degrees)
                 if abs(angle_diff) < 1.047:
-                    can_eat = True
-                    if has_bite_actuator:
-                        can_eat = (bite_power > 0.08)
+                    can_eat = False
+                    if frames_lived < 300:
+                        # Embryonic / Juvenile: Passive feeding on contact
+                        can_eat = True
+                    else:
+                        # Mature Adult: Strict active bite jaw coordination required
+                        if has_bite_actuator:
+                            can_eat = (bite_power > 0.08)
+                        else:
+                            can_eat = True
 
                     if can_eat:
                         foods_active[f] = False

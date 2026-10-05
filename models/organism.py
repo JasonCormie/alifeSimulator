@@ -26,6 +26,15 @@ IDX_NEURO_DEMD = 15
 IDX_FEAR_GABA  = 16
 IDX_HUNGERVETO = 17
 
+PROFILE_MAP = {
+    "CANONICAL_LIF": 0,
+    "ANALOG_PHOTORECEPTOR": 1,
+    "SAC_DUAL_TRANSMITTER": 2,
+    "DG_GRANULE_CELL": 3,
+    "HILAR_MOSSY_CELL": 4,
+    "CPG_BURST_OSCILLATOR": 5
+}
+
 class OrganismBlueprint:
     """Base blueprint for an Artificial Life entity."""
     def __init__(self, json_path="species_quad_worm.json"):
@@ -37,12 +46,14 @@ class OrganismBlueprint:
         else:
             with open(json_path, 'r') as f:
                 species_data = json.load(f)
-
+                
         self.raw_json = species_data
         self.num_domains = len(species_data.get("astrocyte_domains", []))
         self.num_neurons = species_data.get("num_neurons", 64)
         self.synapse_count = self.num_neurons * self.num_neurons
-        self.max_stomach = float(species_data.get("max_stomach", 1000.0))
+        self.max_stomach = float(species_data.get("max_stomach", 1000.0))        
+                
+                    
 
         # 1. Parse Anatomy Dynamically
         anatomy = species_data.get("anatomy", {})
@@ -218,6 +229,18 @@ class OrganismBlueprint:
             self.astrocyte_domains = list(raw_domains)
 
         self.num_domains = len(self.astrocyte_domains)
+
+        self.biophysics_profiles = species_data.get("biophysics_profiles", {})
+        self.node_biophysics_type = np.zeros(self.num_neurons, dtype=np.int32)
+
+        for domain_name, nodes in self.named_domains.items():
+            profile_str = self.biophysics_profiles.get(domain_name, "CANONICAL_LIF")
+            type_id = PROFILE_MAP.get(profile_str, 0)
+            for n in nodes:
+                if n < self.num_neurons:
+                    self.node_biophysics_type[n] = type_id
+                    
+
 
         # Contiguous C-buffers for Numba remain completely unchanged
         flat_list = []

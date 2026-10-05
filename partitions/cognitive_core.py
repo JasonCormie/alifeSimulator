@@ -98,6 +98,7 @@ def run_cognitive_core():
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
     synaptic_tags = np.zeros(blueprint.synapse_count, dtype=np.float64)
+    vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
     circadian_phase = np.zeros(1, dtype=np.float64)
 
     resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
@@ -290,7 +291,8 @@ def run_cognitive_core():
                             adenosine_pool, metabolic_waste,
                             neuron_fatigue, synaptic_tags,
                             csr_indices, csr_indptr, csc_indices, csc_indptr,
-                            blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max,
+                            blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
+                            vesicular_zinc,
                             neurogenesis_events,
                             num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
                             blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,

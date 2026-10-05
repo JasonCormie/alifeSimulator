@@ -99,7 +99,8 @@ def fast_physics_step(
     idx_smell_food_l_1, idx_smell_food_l_2, idx_smell_food_r_1, idx_smell_food_r_2,
     idx_smell_bird_l_1, idx_smell_bird_r_2, motor_domain_mask,
     p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, p_cpg_period, 
-    neuron_type, distance_buffer, r_max,
+    neuron_type, distance_buffer, r_max, node_biophysics_type,
+    vesicular_zinc,
     circadian_phase, idx_scn, 
     # Tactile
     tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
@@ -205,6 +206,8 @@ def fast_physics_step(
         neuron_fatigue, synaptic_tags,
         csr_indices, csr_indptr, csc_indices, csc_indptr,
         neuron_type, distance_buffer, r_max,
+        node_biophysics_type,
+        vesicular_zinc,
         neurogenesis_events,
         num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
         gaba_atp_tax, calcium_spike, calcium_decay,
@@ -321,6 +324,7 @@ class WormEnvironment:
         self.starting_yolk = starting_yolk
         self.neuron_fatigue = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.synaptic_tags = np.zeros(self.blueprint.num_neurons * self.blueprint.num_neurons, dtype=np.float64)
+        self.vesicular_zinc = np.ones(self.blueprint.num_neurons, dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
         self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
@@ -548,6 +552,8 @@ class WormEnvironment:
             self.blueprint.idx_smell_bird_l_1, self.blueprint.idx_smell_bird_r_1, self.blueprint.motor_domain_mask,
             self.blueprint.coma_threshold, self.blueprint.seizure_threshold, self.blueprint.toxic_threshold, self.blueprint.sleep_threshold, 
             self.worm_cpg, self.blueprint.neuron_type, self.blueprint.distance_buffer, self.blueprint.r_max, 
+            self.blueprint.node_biophysics_type,
+            self.vesicular_zinc,
             self.circadian_phase, self.blueprint.idx_scn, 
             self.blueprint.tactile_sensor_nodes, self.blueprint.tactile_sensor_angles, self.blueprint.tactile_sensor_radii,
             self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force
@@ -572,7 +578,8 @@ class WormEnvironment:
         SURPLUS_THRESHOLD = 0.70 * self.max_stomach
         REPRODUCTIVE_TAX = 0.35 * self.max_stomach
 
-        if self.stomach[0] >= SURPLUS_THRESHOLD and self.egg_cooldown <= 0:
+        MIN_MATURATION_AGE = 300  # Stage 3 Adult Lifecycle
+        if self.frames_lived >= MIN_MATURATION_AGE and self.stomach[0] >= SURPLUS_THRESHOLD and self.egg_cooldown <= 0:
             self.stomach[0] -= REPRODUCTIVE_TAX
             self.egg_cooldown = 250  # Enforce resting period between clutches
 

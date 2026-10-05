@@ -96,6 +96,7 @@ def main():
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
     synaptic_tags = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+    vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
     circadian_phase = np.zeros(1, dtype=np.float64)
 
     resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
@@ -138,7 +139,8 @@ def main():
         adenosine_pool, metabolic_waste,
         neuron_fatigue, synaptic_tags,
         csr_indices, csr_indptr, csc_indices, csc_indptr,
-        blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max,
+        blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
+        vesicular_zinc,
         neurogenesis_events,
         num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
         blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
@@ -354,7 +356,8 @@ def main():
                                 adenosine_pool, metabolic_waste,
                                 neuron_fatigue, synaptic_tags,
                                 csr_indices, csr_indptr, csc_indices, csc_indptr,
-                                blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max,
+                                blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
+                                vesicular_zinc,
                                 neurogenesis_events,
                                 num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
                                 blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
@@ -392,7 +395,7 @@ def main():
                             egg_cooldown -= 1
                             
                         # Require sexual maturity (frames_lived >= 300) before surplus energy can trigger oviposition
-                        MIN_MATURATION_AGE = 1000
+                        MIN_MATURATION_AGE = 300
                         if frames_lived >= MIN_MATURATION_AGE and stomach[0] >= (0.70 * blueprint.max_stomach) and egg_cooldown <= 0:
                             stomach[0] -= (0.35 * blueprint.max_stomach)
                             egg_cooldown = 250

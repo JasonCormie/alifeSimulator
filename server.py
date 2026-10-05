@@ -437,14 +437,16 @@ def main():
                     if len(data) >= SZ_EGG_LAY_HDR:
                         _, wid, incoming_token, egg_x, egg_y, dna_len = struct.unpack(FMT_EGG_LAY_HDR, data[:SZ_EGG_LAY_HDR])
                         if wid in client_directory and incoming_token == client_directory[wid]['token']:
-                            dna_bytes = data[SZ_EGG_LAY_HDR:SZ_EGG_LAY_HDR + (dna_len * 4)]
-                            dna_array = np.frombuffer(dna_bytes, dtype=np.float32).astype(np.float64)
+                            # Ensure client has reached adult maturation before registering eggs
+                            if client_directory[wid]['ticks_received'] >= 30:  # 30 ticks * 10 multiplier = 300 frames
+                                dna_bytes = data[SZ_EGG_LAY_HDR:SZ_EGG_LAY_HDR + (dna_len * 4)]
+                                dna_array = np.frombuffer(dna_bytes, dtype=np.float32).astype(np.float64)
 
-                            egg_id = next_egg_id
-                            next_egg_id += 1
-                            eggs[egg_id] = ServerEgg(egg_id, wid, egg_x, egg_y, dna_array)
-                            client_directory[wid]['eggs_laid'] += 1
-                            print(f"🥚 [EGG REGISTRY] Client #{wid} laid Egg #{egg_id} at ({egg_x:.1f}, {egg_y:.1f})")
+                                egg_id = next_egg_id
+                                next_egg_id += 1
+                                eggs[egg_id] = ServerEgg(egg_id, wid, egg_x, egg_y, dna_array)
+                                client_directory[wid]['eggs_laid'] += 1
+                                print(f"🥚 [EGG REGISTRY] Adult Client #{wid} laid Egg #{egg_id} at ({egg_x:.1f}, {egg_y:.1f})")
 
                 elif opcode == OP_DISCONNECT:
                     if len(data) >= 5:
