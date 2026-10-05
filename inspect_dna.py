@@ -160,6 +160,15 @@ def inspect(tier_id, species_file, explicit_file):
             mean_w = np.mean(np.abs(all_type_weights)) if len(all_type_weights) > 0 else 0.0
 
             print(f"  {type_name:<22} | {len(type_nodes):<6} | {in_synapses:<10,} | {out_synapses:<10,} | {mean_w:>10.4f}")
+        
+        sac_nodes = np.where(b_types == 2)[0]
+        retina_nodes = np.where(b_types == 1)[0]
+        if len(sac_nodes) > 0:
+            print(f"  ⚡ SAC Directional Filter: {len(sac_nodes)} nodes co-releasing rapid ACh (τ≈5.5ms) and delayed GABA (τ≈54.2ms).")
+        if len(retina_nodes) > 0:
+            print(f"  🔄 mGluR6-TRPM1 Cascade : Non-canonical sign-inversion active on odd-parity ON-bipolar pathways.")
+            print(f"  🛡️ EAAT5 Chloride Shunt : Presynaptic feedback clamping active on {len(retina_nodes)} photoreceptors.")
+            print(f"  🌟 Müller Glia Support  : 1.15x optical waveguiding, accelerated GLAST clearance & taurine buffering active across {len(retina_nodes) + len(sac_nodes)} visual nodes.")
         print()
 
         # --- 5. THE RETINA SHIELD & BLOOD-BRAIN BARRIER AUDIT ---

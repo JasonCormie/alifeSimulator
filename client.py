@@ -97,6 +97,8 @@ def main():
     neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
     synaptic_tags = np.zeros(num_neurons * num_neurons, dtype=np.float64)
     vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
+    sac_ach = np.zeros(num_neurons, dtype=np.float64)
+    sac_gaba = np.zeros(num_neurons, dtype=np.float64)
     circadian_phase = np.zeros(1, dtype=np.float64)
 
     resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
@@ -141,6 +143,7 @@ def main():
         csr_indices, csr_indptr, csc_indices, csc_indptr,
         blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
         vesicular_zinc,
+        sac_ach, sac_gaba,
         neurogenesis_events,
         num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
         blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
@@ -358,6 +361,7 @@ def main():
                                 csr_indices, csr_indptr, csc_indices, csc_indptr,
                                 blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
                                 vesicular_zinc,
+                                sac_ach, sac_gaba,
                                 neurogenesis_events,
                                 num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
                                 blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,

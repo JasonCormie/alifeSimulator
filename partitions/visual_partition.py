@@ -91,6 +91,8 @@ def run_visual_partition():
                             args.env_width, args.env_height,
                             retina_inputs
                         )
+                        # Müller Glia Direct Optical Waveguiding: Photon funneling to photoreceptor outer segments
+                        retina_inputs = np.clip(retina_inputs * 1.15, 0.0, 1.0)
 
                     # 5. Zero-Copy Write into Axonal Delay Buffer
                     shm_ctx.axon_vis_ring[slot][:] = retina_inputs[:]

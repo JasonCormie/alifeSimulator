@@ -172,6 +172,7 @@ def brain_step(
     neuron_type, distance_buffer, r_max,
     node_biophysics_type, 
     vesicular_zinc,
+    sac_ach, sac_gaba,
 
     # --- LOGGING ---
     neurogenesis_events,
@@ -330,14 +331,48 @@ def brain_step(
             if b_type == 1:
                 # Analog Photoreceptors: Low continuous calcium turnover
                 calcium[i] += calcium_spike * 0.20
+            elif b_type == 2:
+                # Starburst Amacrine Cells: Local dendritic Ca2+ influx at synaptic varicosities
+                calcium[i] += calcium_spike * 0.40
             else:
                 calcium[i] += calcium_spike
 
         calcium[i] *= calcium_decay 
 
-        if activations[i] > 0.0:
+        # CELL-SPECIFIC TRANSMITTER RELEASE & TRANSMISSION
+        if b_type == 2:
+            # STARBURST AMACRINE CELL (SAC) DUAL-TRANSMITTER KINETICS
+            # Rapid excitatory Acetylcholine (tau approx 5.5 ms -> decay factor approx 0.404)
+            # Delayed inhibitory GABA (tau approx 54.2 ms -> decay factor approx 0.912)
+            sac_ach[i] *= 0.404
+            sac_gaba[i] *= 0.912
+
+            if activations[i] > 0.0:
+                potentiation = 1.0 + calcium[i]
+                release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i] * potentiation
+                actual_release = min(vesicles[i], release_attempt)
+                vesicles[i] -= actual_release
+
+                rel_norm = actual_release / max(1e-5, vesicle_depletion_rate)
+                sac_ach[i] += rel_norm * 1.2
+                sac_gaba[i] += rel_norm * 0.9
+
+            fatigue_penalty = max(0.2, 1.0 - (metabolic_waste[i] / p_toxic_thresh))
+            # Biphasic impulse response: fast excitatory ACh (+) minus delayed inhibitory GABA (-)
+            signals[i] = (sac_ach[i] - sac_gaba[i]) * fatigue_penalty
+
+        elif activations[i] > 0.0:
             potentiation = 1.0 + calcium[i]
             release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i] * potentiation
+
+            # EAAT5 PRESYNAPTIC CHLORIDE CURRENT SHUNT (Photoreceptors)
+            # High-affinity glutamate transporter EAAT5 activates coupled chloride conductance
+            # to shunt excessive presynaptic depolarization, preventing saturation
+            if b_type == 1:
+                g_cl_eaat5 = calcium[i] / (calcium[i] + 0.35)
+                shunt_eaat5 = 1.0 / (1.0 + (1.2 * g_cl_eaat5))
+                release_attempt *= shunt_eaat5
+
             actual_release = min(vesicles[i], release_attempt)
             
             fatigue_penalty = max(0.2, 1.0 - (metabolic_waste[i] / p_toxic_thresh))
@@ -391,7 +426,12 @@ def brain_step(
         d = node_to_domain[i]
         
         noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier        
-        signal_in = inputs[i] + noise_val - inhibition
+        
+        # Müller Glia Direct Optical Waveguiding: Photon funneling to photoreceptor outer segments
+        if b_type == 1:
+            signal_in = (inputs[i] * 1.15) + noise_val - inhibition
+        else:
+            signal_in = inputs[i] + noise_val - inhibition
         
         # --- CSC SPARSE MATH: Find all incoming signals 'j' targeted at 'i' ---
         start_ptr = csc_indptr[i]
@@ -402,7 +442,14 @@ def brain_step(
                 weight_idx = j * num_neurons + i
                 w = weights[weight_idx]
                 if w != 0.0:  # Tombstone check
-                    signal_in += signals[j] * w
+                    if node_biophysics_type[j] == 1 and (i % 2 == 1):
+                        # mGluR6-TRPM1 SIGN-INVERTING CASCADE (ON-Bipolar Inversion)
+                        # Metabotropic mGluR6 deactivation opens TRPM1 non-selective cation channels,
+                        # inverting graded hyperpolarization into depolarizing ON drive
+                        sig_mglur6 = 1.0 - max(0.0, min(1.0, signals[j]))
+                        signal_in += sig_mglur6 * w
+                    else:
+                        signal_in += signals[j] * w
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         gaba_applied = 0.0
@@ -432,6 +479,20 @@ def brain_step(
             # Continuous graded potential output (0.0 to 1.0) without binary spike threshold
             next_activations[i] = max(0.0, min(1.0, signal_in))
             refractory_timers[i] = 0.0
+
+        elif b_type == 2:
+            # --- STARBURST AMACRINE CELL (SAC) ---
+            # Dual-transmitter interneuron computing directional motion selectivity.
+            # Fast threshold response with minimal refractory lockout for motion tracking.
+            sac_threshold = (p_act_thresh * 0.85) + neuron_fatigue[i]
+            if signal_in > sac_threshold:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 1.0
+                neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
+                if not is_asleep:
+                    adenosine_pool[d] += 0.03
+            else:
+                next_activations[i] = 0.0
 
         elif b_type == 3:
             # --- DENTATE GYRUS GRANULE CELL ---
@@ -472,7 +533,7 @@ def brain_step(
                 next_activations[i] = 0.0
 
         else:
-            # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0 or 2) ---
+            # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
             if signal_in > (p_act_thresh + neuron_fatigue[i]):
                 next_activations[i] = 1.0
                 refractory_timers[i] = 2.0 
@@ -659,6 +720,15 @@ def brain_step(
 
         if metabolic_waste[i] > p_toxic_thresh:
             neuron_health[i] -= decay_rate * 2.0
+
+        # MÜLLER GLIA MODULE: Accelerated retinal glutamate clearance & taurine buffering
+        b_type_i = node_biophysics_type[i]
+        if b_type_i == 1 or b_type_i == 2:
+            # Accelerated GLAST/EAAT1 metabolic waste & glutamate clearance
+            metabolic_waste[i] *= 0.65
+            # Taurine & Osmolyte buffering: active photoreceptor protection
+            if b_type_i == 1 and neuron_health[i] < 1.0:
+                neuron_health[i] = min(1.0, neuron_health[i] + 0.005)
 
         neuron_fatigue[i] = max(0.0, neuron_fatigue[i] - 0.005)
 

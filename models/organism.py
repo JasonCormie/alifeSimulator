@@ -404,8 +404,14 @@ class OrganismBlueprint:
 
         for d1 in range(self.num_domains):
             nodes1 = self.astrocyte_domains[d1] if d1 < len(self.astrocyte_domains) else []
+            is_retina1 = any(self.node_biophysics_type[n] in (1, 2) for n in nodes1) if len(nodes1) > 0 else False
             for d2 in range(d1 + 1, self.num_domains):
                 nodes2 = self.astrocyte_domains[d2] if d2 < len(self.astrocyte_domains) else []
+                is_retina2 = any(self.node_biophysics_type[n] in (1, 2) for n in nodes2) if len(nodes2) > 0 else False
+                # Müller Glia insulate the retinal partition from somatic astrocyte syncytial diffusion
+                if is_retina1 != is_retina2:
+                    continue
+
                 connected = False
                 for n1 in nodes1:
                     c1, r1 = n1 // grid_size, n1 % grid_size

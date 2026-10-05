@@ -106,6 +106,7 @@ def fast_physics_step(
     p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, p_cpg_period, 
     neuron_type, distance_buffer, r_max, node_biophysics_type,
     vesicular_zinc,
+    sac_ach, sac_gaba,
     circadian_phase, idx_scn, 
     # Tactile
     tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
@@ -213,6 +214,7 @@ def fast_physics_step(
         neuron_type, distance_buffer, r_max,
         node_biophysics_type,
         vesicular_zinc,
+        sac_ach, sac_gaba,
         neurogenesis_events,
         num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
         gaba_atp_tax, calcium_spike, calcium_decay,
@@ -330,6 +332,8 @@ class WormEnvironment:
         self.neuron_fatigue = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.synaptic_tags = np.zeros(self.blueprint.num_neurons * self.blueprint.num_neurons, dtype=np.float64)
         self.vesicular_zinc = np.ones(self.blueprint.num_neurons, dtype=np.float64)
+        self.sac_ach = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
+        self.sac_gaba = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
         self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
@@ -541,6 +545,8 @@ class WormEnvironment:
         self.node_traces.fill(0.0)
         self.vesicles.fill(self.max_vesicle_pool)
         self.vesicular_zinc.fill(1.0)
+        self.sac_ach.fill(0.0)
+        self.sac_gaba.fill(0.0)
         self.neuron_fatigue.fill(0.0)
         self.synaptic_tags.fill(0.0)
         self.egg_cooldown = 300
@@ -618,6 +624,8 @@ class WormEnvironment:
             self.worm_cpg, self.blueprint.neuron_type, self.blueprint.distance_buffer, self.blueprint.r_max, 
             self.blueprint.node_biophysics_type,
             self.vesicular_zinc,
+            self.sac_ach,
+            self.sac_gaba,
             self.circadian_phase, self.blueprint.idx_scn, 
             self.blueprint.tactile_sensor_nodes, self.blueprint.tactile_sensor_angles, self.blueprint.tactile_sensor_radii,
             self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force
