@@ -33,6 +33,70 @@ def compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr,
     csc_indptr[num_neurons] = csc_ptr
 
 @njit(fastmath=True, nogil=True)
+def apply_pcdh_culling(
+    num_neurons,
+    weights,
+    neuron_health,
+    distance_buffer,
+    protected_nodes_mask,
+    node_biophysics_type,
+    r_crowd=18.0,
+    crowd_capacity=6,
+    survival_coeff=0.08
+):
+    """
+    STAGE 1: EMBRYONIC PCDH-GAMMA HOMOPHILIC CULLING
+    Population-autonomous, density-dependent programmed cell death.
+    Evaluates local spatial crowding against homophilic synaptic connectivity.
+    Neurons in overcrowded clusters lacking sufficient homophilic matching
+    contacts fail to maintain AKT survival signals, triggering Bax-mediated
+    apoptosis and synaptic severance prior to behavioral evaluation.
+    """
+    culled_count = 0
+
+    for i in range(num_neurons):
+        # Never cull protected nodes (sensory, motor, limbic) or already dead nodes
+        if protected_nodes_mask[i] or neuron_health[i] <= 0.0:
+            continue
+
+        b_type_i = node_biophysics_type[i]
+        local_density = 0
+        homophilic_strength = 0.0
+
+        for j in range(num_neurons):
+            if i == j:
+                continue
+            w_idx = i * num_neurons + j
+            dist = distance_buffer[w_idx]
+
+            # Detect living neighbors within local spatial radius
+            if dist <= r_crowd and neuron_health[j] > 0.0:
+                local_density += 1
+                # Homophilic matching: same biophysical specialization
+                if node_biophysics_type[j] == b_type_i:
+                    w_out = abs(weights[w_idx])
+                    w_in = abs(weights[j * num_neurons + i])
+                    homophilic_strength += (w_out + w_in)
+
+        # Density-dependent competition threshold
+        # Overcrowding forces competition for homophilic survival signals
+        if local_density > crowd_capacity:
+            excess_crowd = local_density - crowd_capacity
+            required_signal = excess_crowd * survival_coeff
+
+            # Insufficient homophilic innervation -> Bax activation -> Apoptosis
+            if homophilic_strength < required_signal:
+                neuron_health[i] = 0.0
+                culled_count += 1
+
+                # Sever all incoming and outgoing synapses structurally
+                for j in range(num_neurons):
+                    weights[i * num_neurons + j] = 0.0
+                    weights[j * num_neurons + i] = 0.0
+
+    return culled_count
+
+@njit(fastmath=True, nogil=True)
 def syncytium_step(
     num_domains, syncytium_adjacency, 
     dopamine, serotonin, norepinephrine, acetylcholine, 

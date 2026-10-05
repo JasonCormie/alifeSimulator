@@ -9,7 +9,12 @@ from numba.typed import List
 from models.organism import OrganismBlueprint
 from core.curriculum import Curriculum
 from core.genetics import generate_dna
-from core.physiology_engine import brain_step, syncytium_step, compile_sparse_matrices_numba
+from core.physiology_engine import (
+    brain_step, 
+    syncytium_step, 
+    compile_sparse_matrices_numba,
+    apply_pcdh_culling
+)
 from core.physics_engine import calculate_olfactory_signals, calculate_thermal_sensors
 from systems.ipc_shm import (
     OrganismSharedMemory,
@@ -124,6 +129,21 @@ def run_cognitive_core():
     csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
     csc_indices = np.zeros(blueprint.synapse_count, dtype=np.int32)
     csc_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+    culled_count = apply_pcdh_culling(
+        num_neurons,
+        weights,
+        neuron_health,
+        blueprint.distance_buffer,
+        blueprint.protected_nodes_mask,
+        blueprint.node_biophysics_type,
+        r_crowd=18.0,
+        crowd_capacity=6,
+        survival_coeff=0.08
+    )
+
+    if culled_count > 0:
+        print(f"✂️ Stage 1 Pcdhγ Culling: Pruned {culled_count} overcrowded/uninnervated nodes.")
+
     compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr)
     print(f"✅ Sparse matrices compiled using physiology_engine.py for {num_neurons} nodes.")
 

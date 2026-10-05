@@ -487,9 +487,10 @@ class UniversalEvolutionEngine:
                 
                     current_avg = int(lineage_total / lineage_count) if lineage_count > 0 else 0
                 
-                    # Catastrophic Failure Strike System
+                    # Catastrophic Failure Strike System (Scaled for Multicore Batches)
                     if local_target_score > 300 and batch_best_score < (local_target_score * 0.25):
-                        local_stagnation_counter += max(2, current_local_patience / 100)
+                        strike_mult = max(2.0, current_local_patience / 50.0)
+                        local_stagnation_counter += batch_size * strike_mult
                     else:
                         local_stagnation_counter += batch_size
                 

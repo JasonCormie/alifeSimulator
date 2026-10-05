@@ -14,7 +14,12 @@ from core.physics_engine import (
     calculate_ambient_temp, 
     calculate_thermal_sensors
 )
-from core.physiology_engine import brain_step, syncytium_step, compile_sparse_matrices_numba
+from core.physiology_engine import (
+    brain_step, 
+    syncytium_step, 
+    compile_sparse_matrices_numba, 
+    apply_pcdh_culling
+)
 from core.genetics import mutate_dna
 
 # =====================================================================
@@ -480,7 +485,66 @@ class WormEnvironment:
         self.csc_indices = np.zeros(max_synapses, dtype=np.int32)
         self.csc_indptr = np.zeros(blueprint.num_neurons + 1, dtype=np.int32)
 
+        self.initial_weights = self.weights.copy()
+
+        # 1. Execute Embryonic Pcdh-gamma Homophilic Culling
+        culled_nodes = apply_pcdh_culling(
+            self.blueprint.num_neurons,
+            self.weights,
+            self.neuron_health,
+            self.blueprint.distance_buffer,
+            self.blueprint.protected_nodes_mask,
+            self.blueprint.node_biophysics_type,
+            r_crowd=18.0,
+            crowd_capacity=6,
+            survival_coeff=0.08
+        )
+
         self.compile_sparse_matrices()
+
+    def reset(self):
+        self.frames_lived = 0
+        self.is_dead = False
+        self.death_reason = "NONE"
+        self.neuron_health.fill(1.0)
+        self.weights = self.initial_weights.copy()
+        
+        # 1. Execute Embryonic Pcdh-gamma Homophilic Culling
+        culled_nodes = apply_pcdh_culling(
+            self.blueprint.num_neurons,
+            self.weights,
+            self.neuron_health,
+            self.blueprint.distance_buffer,
+            self.blueprint.protected_nodes_mask,
+            self.blueprint.node_biophysics_type,
+            r_crowd=18.0,
+            crowd_capacity=6,
+            survival_coeff=0.08
+        )
+
+        # 2. Recompile sparse matrices to reflect pruned nodes & dead connections
+        self.compile_sparse_matrices()
+
+        # Reset sensory coordinates, kinematics, and somatic buffers
+        self.stomach[0] = self.starting_yolk
+        self.worm_health[0] = 100.0
+        self.worm_x[0] = self.spawn_x[0]
+        self.worm_y[0] = self.spawn_y[0]
+        self.last_worm_x[0] = self.spawn_x[0]
+        self.last_worm_y[0] = self.spawn_y[0]
+        self.worm_angle[0] = random.uniform(0.0, 2.0 * math.pi)
+        self.activations.fill(0.0)
+        self.inputs.fill(0.0)
+        self.signals.fill(0.0)
+        self.calcium.fill(0.0)
+        self.traces.fill(0.0)
+        self.node_traces.fill(0.0)
+        self.vesicles.fill(self.max_vesicle_pool)
+        self.vesicular_zinc.fill(1.0)
+        self.neuron_fatigue.fill(0.0)
+        self.synaptic_tags.fill(0.0)
+        self.egg_cooldown = 300
+        return self
 
     def compile_sparse_matrices(self):
         compile_sparse_matrices_numba(

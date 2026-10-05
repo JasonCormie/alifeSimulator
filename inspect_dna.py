@@ -204,7 +204,37 @@ def inspect(tier_id, species_file, explicit_file):
             print(f"  ❌ LOOP DETECTED: {self_connections} nodes connect directly to themselves!")
         print()
 
-        # --- 6. METABOLIC GENES & ONTOGENETIC ALLELES ---
+        # --- 6. PCDH-GAMMA EMBRYONIC CULLING AUDIT ---
+        print("🔬 --- PCDH-GAMMA EMBRYONIC CULLING AUDIT ---")
+        from core.physiology_engine import apply_pcdh_culling
+
+        test_weights = structural_weights.flatten().copy()
+        test_health = np.ones(num_neurons, dtype=np.float64)
+
+        culled_embryonic = apply_pcdh_culling(
+            num_neurons,
+            test_weights,
+            test_health,
+            blueprint.distance_buffer,
+            blueprint.protected_nodes_mask,
+            b_types,
+            r_crowd=18.0,
+            crowd_capacity=6,
+            survival_coeff=0.08
+        )
+
+        living_embryonic = np.count_nonzero(test_health > 0.0)
+        cull_pct = (culled_embryonic / float(num_neurons)) * 100.0
+
+        print(f"  Overcrowded Culled Nodes : {culled_embryonic:,} / {num_neurons:,} ({cull_pct:.1f}%)")
+        print(f"  Surviving Embryonic Nodes: {living_embryonic:,} nodes ready for Stage 2 Critical Period")
+        if culled_embryonic > 0:
+            print(f"  ✅ Population density balanced against cranium volume constraints.")
+        else:
+            print(f"  ℹ️ Low spatial crowding: all initialized nodes maintained homophilic connectivity.")
+        print()
+
+        # --- 7. METABOLIC GENES & ONTOGENETIC ALLELES ---
         print("🩸 --- METABOLIC GENES & ONTOGENETIC ALLELES ---")
         gene_labels = blueprint.get_physio_labels()
         for i, val in enumerate(physio_dna):
@@ -218,7 +248,7 @@ def inspect(tier_id, species_file, explicit_file):
             print(f"  -> {label:<26}: {val:>8.4f}  {flag}")
         print()
 
-        # --- 7. WIRING ECONOMY (CAJAL'S LAW) ---
+        # --- 8. WIRING ECONOMY (CAJAL'S LAW) ---
         print("🏛️ --- WIRING ECONOMY AUDIT ---")
         grey_mask = (blueprint.neuron_type[active_srcs] == 0)
         white_mask = (blueprint.neuron_type[active_srcs] == 1)
@@ -231,7 +261,7 @@ def inspect(tier_id, species_file, explicit_file):
         print(f"  ⚪ White Matter (Projection Hubs)   : {white_count:,} synapses")
         print(f"  Projection Hub Ratio               : {hub_ratio:.1f}%\n")
 
-        # --- 8. TOP 50 STRONGEST NEURAL PATHWAYS ---
+        # --- 9. TOP 50 STRONGEST NEURAL PATHWAYS ---
         print("🧠 --- TOP 50 STRONGEST NEURAL PATHWAYS ---")
         connections = []
         for s, d in zip(active_srcs, active_dsts):
