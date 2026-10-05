@@ -7,261 +7,263 @@ from models.organism import OrganismBlueprint
 # ==========================================================
 # 1. ARGUMENT PARSING
 # ==========================================================
-parser = argparse.ArgumentParser(description="DNA Forensics Lab")
+parser = argparse.ArgumentParser(description="DNA Forensics & Microservice Lab")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to inspect.")
-parser.add_argument('--species', type=str, default="species_org_v1.json", help="Path to the species JSON blueprint.")
+parser.add_argument('--species', type=str, default="species_org_v7_2.json", help="Path to species JSON blueprint.")
+parser.add_argument('--file', type=str, default="", help="Optional explicit path to .npz champion file.")
 args = parser.parse_args()
 
 # ==========================================================
-# 2. DYNAMIC LABEL EXTRACTION (JSON Driven)
+# 2. HELPER FUNCTIONS
 # ==========================================================
-def load_species_labels(filepath):
-    """Dynamically maps Node Indices to their string names directly from the JSON."""
-    dynamic_labels = {}
-    if not os.path.exists(filepath):
-        print(f"⚠️ WARNING: Species file '{filepath}' not found. Using raw node indices.")
-        return dynamic_labels
-        
-    with open(filepath, 'r') as f:
-        data = json.load(f)
-        anatomy = data.get("anatomy", {})
-        
-        # Loop through sensory, interoception, and motor dictionaries
-        for nodes in anatomy.values():
-            for node_name, node_idx in nodes.items():
-                dynamic_labels[node_idx] = node_name
-                
-    return dynamic_labels
+BIOPHYSICS_NAMES = {
+    0: "CANONICAL_LIF",
+    1: "ANALOG_RETINA",
+    2: "SAC_AMACRINE",
+    3: "DG_GRANULE",
+    4: "HILAR_MOSSY",
+    5: "CPG_BURST"
+}
+
+def get_node_partition(node_id, partitions):
+    """Maps a node index to its assigned microservice partition."""
+    for name, bounds in partitions.items():
+        n_range = bounds.get("nodes", [-1, -1])
+        if n_range[0] <= node_id <= n_range[1]:
+            return name
+    return "UNKNOWN"
 
 # ==========================================================
-# 3. LOAD BIOLOGICAL BLUEPRINT GLOBALS
+# 3. FORENSICS ENGINE
 # ==========================================================
-# (If your OrganismBlueprint class has been updated to accept a filepath, 
-#  you can pass args.species here. Otherwise, leave it as is.)
-blueprint = OrganismBlueprint(args.species)
-SENSORY_AND_CPG_NODES = blueprint.sensory_and_cpg_nodes
-MOTOR_NODES = blueprint.motor_nodes
-REFLEX_SENSORS = blueprint.reflex_sensors
-
-# ==========================================================
-# 4. FORENSICS ENGINE
-# ==========================================================
-
-
-def inspect(tier_id):
-    filename = f"champions/tier_{tier_id}_best.npz"
+def inspect(tier_id, species_file, explicit_file):
+    filename = explicit_file if explicit_file else f"champions/tier_{tier_id}_best.npz"
     if not os.path.exists(filename):
         print(f"❌ Error: Could not find '{filename}'. Train Tier {tier_id} first.")
         return
 
-    print("=" * 50)
-    print(f"🧬 DNA FORENSICS: {filename}")
-    print("=" * 50)
+    print("=" * 65)
+    print(f"🧬 DNA FORENSICS & ONTOGENETIC AUDIT: {filename}")
+    print(f"📖 Blueprint: {species_file}")
+    print("=" * 65)
 
     try:
         data = np.load(filename)
-        dna = data['weights']
-        
+        dna = data['weights'] if 'weights' in data else data['dna']
+
         if 'time' in data:
             lifespan = int(data['time'])
-            print(f"🏆 Recorded Champion Score: {lifespan}")
-            print(f"   -> Evaluated on Curriculum: Tier {tier_id}")
-            
-        blueprint = OrganismBlueprint(json_path=args.species)
-        labels = load_species_labels(args.species)
+            print(f"🏆 Recorded Champion Score: {lifespan} frames")
+            print(f"   -> Evaluated on Curriculum: Tier {tier_id}\n")
 
-        # Split Structural DNA from Metabolic DNA
-        num_synapses = blueprint.num_neurons ** 2
-        structural_weights = dna[:num_synapses].reshape(blueprint.num_neurons, blueprint.num_neurons)
+        blueprint = OrganismBlueprint(species_file)
+        num_neurons = blueprint.num_neurons
+        num_synapses = blueprint.synapse_count
+        labels = blueprint.get_node_labels()
+
+        # Load raw JSON for partition and profile definitions
+        with open(species_file, "r") as f:
+            raw_json = json.load(f)
+        partitions = raw_json.get("microservice_partitions", {})
+        profiles_cfg = raw_json.get("biophysics_profiles", {})
+
+        # Split Structural Matrix from Physiological Genome
+        structural_weights = dna[:num_synapses].reshape(num_neurons, num_neurons)
         physio_dna = dna[num_synapses:]
 
-        
-
-        # --- WEIGHTS STATS ---
-        print("⚖️ --- SYNAPTIC WEIGHTS ---")
-        active_mask = structural_weights != 0.0
-        active_weights = structural_weights[active_mask]
-    
-        if len(active_weights) > 0:
-            print(f"  Absolute Min: {np.min(active_weights):>7.4f}")
-            print(f"  Absolute Max: {np.max(active_weights):>7.4f}")
-            print(f"  Mean Weight:  {np.mean(active_weights):>7.4f}\n")
+        # Extract Biophysics Array
+        if hasattr(blueprint, 'node_biophysics_type'):
+            b_types = blueprint.node_biophysics_type
         else:
-            print("  BRAIN DEAD (0 Active Synapses)\n")
-        
+            b_types = np.zeros(num_neurons, dtype=np.int32)
 
-        # --- DALE'S PRINCIPLE AUDIT ---
+        # --- 1. SYNAPTIC WEIGHT STATS ---
+        print("⚖️ --- SYNAPTIC WEIGHT STATISTICS ---")
+        active_mask = (structural_weights != 0.0)
+        active_weights = structural_weights[active_mask]
+        active_count = len(active_weights)
+        sparsity = ((num_synapses - active_count) / num_synapses) * 100.0
+
+        if active_count > 0:
+            print(f"  Active Synapses: {active_count:,} / {num_synapses:,} ({100.0 - sparsity:.2f}% connected)")
+            print(f"  Brain Sparsity : {sparsity:.2f}% pruned by Astrocytes")
+            print(f"  Min Weight     : {np.min(active_weights):>7.4f}")
+            print(f"  Max Weight     : {np.max(active_weights):>7.4f}")
+            print(f"  Mean Weight    : {np.mean(active_weights):>7.4f}\n")
+        else:
+            print("  🚨 BRAIN DEAD: 0 Active Synapses Detected!\n")
+
+        # --- 2. VECTORIZED DALE'S PRINCIPLE AUDIT ---
         print("⚡ --- DALE'S PRINCIPLE AUDIT ---")
-        
-        # 1. How the DNA mutated (Shows Genetic Drift)
         drift_pos = np.sum(structural_weights > 0.0)
         drift_neg = np.sum(structural_weights < 0.0)
-        
-        # 2. How the Physics Engine actually runs it (Dale's Principle Enforced)
-        true_weights = np.zeros_like(structural_weights)
-        for i in range(blueprint.num_neurons):
-            for j in range(blueprint.num_neurons):
-                if structural_weights[i, j] != 0.0: # Only count active synapses
-                    w = abs(structural_weights[i, j])
-                    true_weights[i, j] = w if blueprint.node_signs[i] > 0 else -w
-                
-        actual_pos = np.sum(true_weights > 0)
-        actual_neg = np.sum(true_weights < 0)
-        
-        # Find how many synapses mutated across the 0 boundary
-        rebellious_synapses = abs(actual_pos - drift_pos)
-        
-        print("  [Physics Engine Runtime]")
-        print(f"  -> Excitatory Synapses : {actual_pos}")
-        print(f"  -> Inhibitory Synapses : {actual_neg}")
-        print("\n  [Genetic Integrity]")
-        print(f"  -> Raw DNA Positive    : {drift_pos}")
-        print(f"  -> Raw DNA Negative    : {drift_neg}")
-        print(f"  -> Sign Overrides      : {rebellious_synapses} (Synapses mutated against their node type)")
 
-        # 4. Enforce the Anatomy Mask
-        print("\n🛡️ --- ANATOMY MASK AUDIT ---")
+        # Enforce Dale's Principle via vectorized sign multiplication
+        node_signs_2d = blueprint.node_signs[:, np.newaxis]
+        true_weights = np.abs(structural_weights) * node_signs_2d
+        true_weights[structural_weights == 0.0] = 0.0
+
+        actual_pos = np.sum(true_weights > 0.0)
+        actual_neg = np.sum(true_weights < 0.0)
+        rebellious_synapses = abs(actual_pos - drift_pos)
+
+        print(f"  Runtime Synapses : {actual_pos:,} Excitatory | {actual_neg:,} Inhibitory")
+        print(f"  Raw DNA Drift    : {drift_pos:,} Positive   | {drift_neg:,} Negative")
+        print(f"  Sign Overrides   : {rebellious_synapses:,} synapses bounded by somatic polarity.\n")
+
+        # --- 3. MICROSERVICE INTER-PARTITION TRAFFIC MATRIX ---
+        print("🏛️ --- MICROSERVICE PARTITION CONNECTIVITY MATRIX ---")
+        part_names = list(partitions.keys())
+        matrix_counts = np.zeros((len(part_names), len(part_names)), dtype=np.int32)
+        matrix_weights = np.zeros((len(part_names), len(part_names)), dtype=np.float64)
+
+        active_srcs, active_dsts = np.nonzero(structural_weights)
+        for s, d in zip(active_srcs, active_dsts):
+            s_part = get_node_partition(s, partitions)
+            d_part = get_node_partition(d, partitions)
+            if s_part in part_names and d_part in part_names:
+                s_i = part_names.index(s_part)
+                d_i = part_names.index(d_part)
+                matrix_counts[s_i, d_i] += 1
+                matrix_weights[s_i, d_i] += abs(structural_weights[s, d])
+
+        # Print table header
+        header = f"  {'FROM \\ TO':<16} | " + " | ".join([f"{p[:10]:<10}" for p in part_names])
+        print(header)
+        print("  " + "-" * (len(header) - 2))
+
+        for i, src_p in enumerate(part_names):
+            row_vals = [f"{matrix_counts[i, j]:>10,}" for j in range(len(part_names))]
+            print(f"  {src_p:<16} | " + " | ".join(row_vals))
+
+        # Check for backwards feedforward violations
+        if "MOTOR_HUB" in part_names and "VISUAL_CORTEX" in part_names:
+            m_idx = part_names.index("MOTOR_HUB")
+            v_idx = part_names.index("VISUAL_CORTEX")
+            if matrix_counts[m_idx, v_idx] > 0:
+                print(f"  ⚠️ Warning: Detected {matrix_counts[m_idx, v_idx]} backward synapses from Motor Hub -> Visual Cortex!")
+        print()
+
+        # --- 4. BIOPHYSICAL PROFILE DISTRIBUTIONS ---
+        print("🔬 --- BIOPHYSICAL PROFILE SPECIALIZATION AUDIT ---")
+        print(f"  {'Profile Type':<22} | {'Nodes':<6} | {'In-Edges':<10} | {'Out-Edges':<10} | {'Mean Weight':<12}")
+        print("  " + "-" * 68)
+
+        for type_id, type_name in BIOPHYSICS_NAMES.items():
+            type_nodes = np.where(b_types == type_id)[0]
+            if len(type_nodes) == 0:
+                continue
+
+            in_synapses = np.sum(structural_weights[:, type_nodes] != 0.0)
+            out_synapses = np.sum(structural_weights[type_nodes, :] != 0.0)
+            all_type_weights = structural_weights[type_nodes, :][structural_weights[type_nodes, :] != 0.0]
+            mean_w = np.mean(np.abs(all_type_weights)) if len(all_type_weights) > 0 else 0.0
+
+            print(f"  {type_name:<22} | {len(type_nodes):<6} | {in_synapses:<10,} | {out_synapses:<10,} | {mean_w:>10.4f}")
+        print()
+
+        # --- 5. THE RETINA SHIELD & BLOOD-BRAIN BARRIER AUDIT ---
+        print("🛡️ --- CIRCUIT INTEGRITY & BLOOD-BRAIN BARRIER AUDIT ---")
+
+        # Check 1: The Retina Shield (Incoming connections to pure photoreceptors)
+        retina_nodes = np.where(b_types == 1)[0]
+        retina_infiltrations = np.sum(structural_weights[:, retina_nodes] != 0.0)
+        if retina_infiltrations == 0:
+            print(f"  ✅ Retina Shield Intact: 0 cortical back-projections into {len(retina_nodes)} photoreceptors.")
+        else:
+            print(f"  ❌ RETINA LEAK: {retina_infiltrations} feedback connections detected into photoreceptors (causes hallucinations)!")
+
+        # Check 2: Sensory -> Motor Blood-Brain Barrier (excluding reflex sensors)
         illegal_sensory_to_motor = 0
         illegal_motor_to_sensory = 0
-        
-        for s_node in SENSORY_AND_CPG_NODES:
-            for m_node in MOTOR_NODES:
-                # Rule A: Check Sensory -> Motor (Source: s_node, Dest: m_node)
-                if s_node not in REFLEX_SENSORS:
-                    if structural_weights[s_node, m_node] != 0:
-                        illegal_sensory_to_motor += 1
-                
-                # Rule B: Check Motor -> Sensory (Source: m_node, Dest: s_node)
+        sensory_set = set(blueprint.sensory_and_cpg_nodes)
+        motor_set = set(blueprint.motor_nodes)
+        reflex_set = set(blueprint.reflex_sensors)
+
+        for s_node in sensory_set:
+            for m_node in motor_set:
+                if s_node not in reflex_set and structural_weights[s_node, m_node] != 0:
+                    illegal_sensory_to_motor += 1
                 if structural_weights[m_node, s_node] != 0:
                     illegal_motor_to_sensory += 1
 
-        self_connections = np.sum(np.diag(structural_weights) != 0)
-
         if illegal_sensory_to_motor == 0:
-            print("  ✅ Blood-Brain Barrier Intact (0 direct sensory-to-motor links).")
+            print("  ✅ Blood-Brain Barrier Intact: 0 direct non-reflex sensory-to-motor connections.")
         else:
-            print(f"  ❌ LEAK DETECTED: {illegal_sensory_to_motor} illegal sensory-to-motor links!")
+            print(f"  ❌ BBB LEAK: {illegal_sensory_to_motor} direct sensory-to-motor connections bypass Grey Matter interneurons!")
 
         if illegal_motor_to_sensory == 0:
-            print("  ✅ Upstream Flow Intact (0 motor-to-sensory feedback loops).")
+            print("  ✅ Upstream Flow Intact: 0 motor-to-sensory feedback loops.")
         else:
-            print(f"  ❌ LEAK DETECTED: {illegal_motor_to_sensory} illegal motor-to-sensory links!")
+            print(f"  ❌ FEEDBACK LEAK: {illegal_motor_to_sensory} illegal motor-to-sensory feedback loops!")
 
+        self_connections = np.sum(np.diag(structural_weights) != 0.0)
         if self_connections == 0:
-            print("  ✅ Node Self-Connections properly zeroed.")
+            print("  ✅ Autapse Check: Node self-connections properly zeroed.")
         else:
-            print(f"  ❌ LOOP DETECTED: {self_connections} nodes are connected to themselves!")
-            
-            # --- ASTROCYTE PRUNING AUDIT ---
-        print("✂️ --- ASTROCYTE PRUNING AUDIT ---")
-        total_possible = num_synapses
-        active_count = len(active_weights)
-        sparsity = ((total_possible - active_count) / total_possible) * 100
-        print(f"  Active Synapses: {active_count} / {total_possible}")
-        print(f"  Brain Sparsity:  {sparsity:.1f}% pruned by Astrocytes\n")    
-            
+            print(f"  ❌ LOOP DETECTED: {self_connections} nodes connect directly to themselves!")
+        print()
 
-        
-        # 5. Metabolic Genes
-        print("\n🩸 --- METABOLIC GENES ---")
-        print(f"  Found {len(physio_dna)} extended alleles:")
-        
-        # ---> DYNAMIC FIX: Ask the Blueprint for the actual names! <---
-        # We assume your OrganismBlueprint has a method or attribute that stores the names.
-        # If not, we will just print them dynamically by index.
-        try:
-            # If you have a method like get_physio_labels() in models/organism.py
-            gene_labels = blueprint.get_physio_labels()
-            for i, val in enumerate(physio_dna):
-                label = gene_labels[i] if i < len(gene_labels) else f"Unknown_Gene_{i}"
-                print(f"  -> {label:<26}: {val:.4f}")
-        except AttributeError:
-            # Fallback if get_physio_labels doesn't exist yet
-            for i, val in enumerate(physio_dna):
-                print(f"  -> Gene_Index_{i:<13}: {val:.4f}")
-                
-        print(f"  -> Raw array: {physio_dna}")
+        # --- 6. METABOLIC GENES & ONTOGENETIC ALLELES ---
+        print("🩸 --- METABOLIC GENES & ONTOGENETIC ALLELES ---")
+        gene_labels = blueprint.get_physio_labels()
+        for i, val in enumerate(physio_dna):
+            label = gene_labels[i] if i < len(gene_labels) else f"Gene_Index_{i}"
+            # Annotate critical Stage 2 / Stage 3 ontogenetic drivers
+            flag = ""
+            if i == 2:   flag = "[CPG Basal Rhythm]"
+            elif i == 7: flag = "[GABA Depol/Inhib Switch Thresh]"
+            elif i == 9: flag = "[Apoptosis Calcium Ceiling]"
+            elif i == 17: flag = "[Hunger Veto / Fear Override]"
+            print(f"  -> {label:<26}: {val:>8.4f}  {flag}")
+        print()
 
+        # --- 7. WIRING ECONOMY (CAJAL'S LAW) ---
+        print("🏛️ --- WIRING ECONOMY AUDIT ---")
+        grey_mask = (blueprint.neuron_type[active_srcs] == 0)
+        white_mask = (blueprint.neuron_type[active_srcs] == 1)
 
-        
-        # Grab the dictionary we built earlier that maps IDs to human names
-        #labels = blueprint.get_node_labels()
-        
-        # Find the exact coordinates of every active (non-zero) synapse
-        #, active_dests = np.nonzero(structural_weights)
-        
+        grey_count = np.sum(grey_mask)
+        white_count = np.sum(white_mask)
+        hub_ratio = (white_count / active_count * 100.0) if active_count > 0 else 0.0
 
+        print(f"  🔘 Grey Matter (Local Interneurons): {grey_count:,} synapses")
+        print(f"  ⚪ White Matter (Projection Hubs)   : {white_count:,} synapses")
+        print(f"  Projection Hub Ratio               : {hub_ratio:.1f}%\n")
 
-
-
-
-
-
-        # --- TOP 100 PATHWAYS & WIRING ECONOMY ---
-        # the exact coordinates of every active (non-zero) synapse
-        active_sources, active_dests = np.nonzero(structural_weights)
-        
-        grey_exc = 0; grey_inh = 0
-        white_exc = 0; white_inh = 0
-        
+        # --- 8. TOP 50 STRONGEST NEURAL PATHWAYS ---
+        print("🧠 --- TOP 50 STRONGEST NEURAL PATHWAYS ---")
         connections = []
-        for s, d in zip(active_sources, active_dests):
-            weight = structural_weights[s, d]
-            
-            # If the node has a JSON name, use it. Otherwise, call it a Hidden Node.
-            source_name = labels.get(s, f"Hidden[{s}]")
-            dest_name = labels.get(d, f"Hidden[{d}]")
-            
-            # Identify if the source neuron is a White Matter Projection Hub (Type 1)
-            is_white = blueprint.neuron_type[s] == 1
-            
-            if is_white:
-                if weight > 0: white_exc += 1
-                else: white_inh += 1
-            else:
-                if weight > 0: grey_exc += 1
-                else: grey_inh += 1
-            
-            connections.append((source_name, dest_name, weight, is_white))
-            
-        # Sort the connections by absolute power (strongest links first)
+        for s, d in zip(active_srcs, active_dsts):
+            w = structural_weights[s, d]
+            s_part = get_node_partition(s, partitions)
+            d_part = get_node_partition(d, partitions)
+            s_bio = BIOPHYSICS_NAMES.get(b_types[s], "LIF")
+            d_bio = BIOPHYSICS_NAMES.get(b_types[d], "LIF")
+            s_label = labels.get(s, f"N_{s}")
+            d_label = labels.get(d, f"N_{d}")
+            is_white = (blueprint.neuron_type[s] == 1)
+
+            connections.append((
+                f"{s_label} [{s_part[:3]}:{s_bio[:4]}]",
+                f"{d_label} [{d_part[:3]}:{d_bio[:4]}]",
+                w,
+                is_white
+            ))
+
         connections.sort(key=lambda x: abs(x[2]), reverse=True)
-        
-        # Print Wiring Economy Stats
-        print("\n🏛️ --- WIRING ECONOMY AUDIT ---")
-        print(f"  🔘 Grey Matter (Local) : {grey_exc + grey_inh} synapses ({grey_exc} Exc / {grey_inh} Inh)")
-        print(f"  ⚪ White Matter (Hubs) : {white_exc + white_inh} synapses ({white_exc} Exc / {white_inh} Inh)")
-        print(f"  Hub Ratio              : {((white_exc + white_inh) / active_count) * 100:.1f}% Projection Wiring\n")
-        
-        
-        # --- TOPOLOGICAL BREAKDOWN ---
-        print("\n🧠 --- ACTIVE NEURAL PATHWAYS ---")
-        print(f"Displaying top 100 strongest synapses (out of {len(connections)} active):")
-        for source, dest, weight, is_white in connections[:100]:
-            # Add a nice visual indicator for Excitatory vs Inhibitory
+
+        for source_str, dest_str, weight, is_white in connections[:50]:
             sign = "⚡ EXCITATORY" if weight > 0 else "🛑 INHIBITORY"
             matter_tag = "[⚪ WHITE]" if is_white else "[🔘 GREY ]"
-            print(f"  {source:>20}  --->  {dest:<20} | Weight: {weight:>7.4f}  {sign}  {matter_tag}")
+            print(f"  {source_str:>28}  --->  {dest_str:<28} | Weight: {weight:>7.4f}  {sign}  {matter_tag}")
 
+        print("=" * 65)
 
-
-
-
-
-
-
-
-
-
-
-        # Keep the core stats!
-        print("\n📊 --- WEIGHTS STATS ---")
-        print(f"  Mean Weight:  {np.mean(dna):.4f}")
-        print(f"  Std Dev:      {np.std(dna):.4f}")
-        print(f"  Sparsity:     {np.count_nonzero(dna == 0)/dna.size:.2%} of brain is pruned.")
-        print("=" * 50)
     except Exception as e:
-        print(f"Error reading DNA: {e}")
+        print(f"❌ Error during DNA forensic inspection: {e}")
+        import traceback
+        traceback.print_exc()
 
 if __name__ == "__main__":
-    inspect(args.tier)
+    inspect(args.tier, args.species, args.file)
