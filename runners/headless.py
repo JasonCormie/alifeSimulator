@@ -76,7 +76,10 @@ def evaluate_wrapper(dna):
         
         food_eaten_count = 0
         bird_attack_count = 0
-        egg_cooldown = 300
+        p_emb = env.physio_dna[18] if len(env.physio_dna) > 18 else 150.0
+        p_juv = env.physio_dna[19] if len(env.physio_dna) > 19 else 150.0
+        min_maturation_age = int(p_emb + p_juv)
+        egg_cooldown = min_maturation_age
         incubating_eggs = []
         matured_eggs_count = 0
 
@@ -94,7 +97,7 @@ def evaluate_wrapper(dna):
             if bird_attacking:
                 bird_attack_count += 1
                 
-            MIN_MATURATION_AGE = 300  # Unlocked upon reaching Stage 3 Adult Lifecycle
+            MIN_MATURATION_AGE = min_maturation_age  # Unlocked upon reaching Stage 3 Adult Lifecycle
             # Oviposition: Lay egg when mature and somatic energy reaches 70% threshold
             if egg_cooldown > 0:
                 egg_cooldown -= 1

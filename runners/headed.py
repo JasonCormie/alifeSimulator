@@ -37,107 +37,112 @@ ENABLE_DEEP_LOGGING = False
 # False = Full Brain Activation & Calcium Grid
 # True  = Mini Stereoscopic Vision Retinotopic Calcium Map (2x 8x8 Grids)
 SHOW_VISION_HEATMAP = False
-
-parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
-parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-5).")
-parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
-parser.add_argument('--three-panel', action='store_true', help="Start in Three-Panel Anatomical Display mode.")
-parser.add_argument('--shm-monitor', type=int, default=None, help="Organism ID to attach to as a zero-copy shared memory monitor.")
-args = parser.parse_args()
-TARGET_TIER = args.tier
-
-print("=========================================================")
-print("🔬 VISUALIZER BOOTED IN READ-ONLY FORENSIC DEBUG MODE")
-print("=========================================================")
-
-champion_file = os.path.join(CHAMPIONS_DIR, f"tier_{TARGET_TIER}_best.npz")
-state_file = os.path.join(CHAMPIONS_DIR, f"tier_{TARGET_TIER}_state.pkl")
-
-generation = 1
-if os.path.exists(state_file):
-    with open(state_file, 'rb') as f:
-        state_data = pickle.load(f)
-        generation = state_data.get('generation', 0) if isinstance(state_data, dict) else state_data[0]
-
-blueprint = OrganismBlueprint(json_path=args.species)
-curriculum = Curriculum(blueprint=blueprint, base_mutation_rate=0.1)
-
-try:
-    active_tier = curriculum.get_tier(TARGET_TIER)
-    phase_name = active_tier.name
-    spawn_radius = active_tier.spawn_radius
-    phase_color = (max(50, 255 - (TARGET_TIER * 40)), 200, min(255, 100 + (TARGET_TIER * 30))) 
-    current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
-except ValueError:
-    phase_name = f"TIER {TARGET_TIER}: UNKNOWN"
-    phase_color = (200, 200, 200)
-    spawn_radius = None
-    current_starting_yolk = 500.0
-
-if os.path.exists(champion_file):
-    npz_data = np.load(champion_file)
-    best_dna = npz_data['weights'] if 'weights' in npz_data else npz_data['dna']
-    best_score = int(npz_data.get('time', 0))
-else:
-    best_dna = generate_dna(blueprint, curriculum, TARGET_TIER)
-    best_score = 0
-
-initial_dna = np.copy(best_dna)
-fast_mode = False
-
-env_blueprint = EnvironmentBlueprint(width=900.0, height=1000.0, num_foods=25, num_birds=active_tier.num_birds, max_life_frames=20000, bird_kill_distance=20)
-
-env = WormEnvironment(
-    dna=initial_dna, 
-    blueprint=blueprint,
-    curriculum=curriculum,
-    starting_yolk=current_starting_yolk,
-    env_blueprint=env_blueprint, 
-    curriculum_tier=TARGET_TIER
-)
-
-spawn_x = env.worm_x[0]
-spawn_y = getattr(env, 'worm_y', env_blueprint.height / 2)[0]
-max_distance_traveled = 0.0
-
-food_eaten_count = 0
-bird_attack_count = 0
-last_stomach = env.stomach[0]
-last_health = float(np.mean(env.neuron_health))
-
-# STREAMING_CHUNK:Defining dynamic astrocyte color palette... 
 domain_colors = {}
-# Safely guarantee a list of node lists regardless of JSON format
-raw_domains = blueprint.raw_json.get("astrocyte_domains", [])
-astrocyte_domains = list(raw_domains.values()) if isinstance(raw_domains, dict) else blueprint.astrocyte_domains
-num_domains = len(astrocyte_domains)
+lbl_font = None
+font = None
+screen = None
+sim_surface = None
+dash_surface = None
+clock = None
 
-for d in range(num_domains):
-    domain_nodes = astrocyte_domains[d] if d < len(astrocyte_domains) else []
-    has_motor = any(node in blueprint.motor_nodes for node in domain_nodes)
-    has_sensory = any(node in blueprint.sensory_and_cpg_nodes for node in domain_nodes)
-    if has_motor:
-        domain_colors[d] = (47, 47, 0)
-    elif has_sensory:
-        domain_colors[d] = (0, 47, 47)
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
+    parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-5).")
+    parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
+    parser.add_argument('--three-panel', action='store_true', help="Start in Three-Panel Anatomical Display mode.")
+    parser.add_argument('--shm-monitor', type=int, default=None, help="Organism ID to attach to as a zero-copy shared memory monitor.")
+    args = parser.parse_args()
+    TARGET_TIER = args.tier
+
+    print("=========================================================")
+    print("🔬 VISUALIZER BOOTED IN READ-ONLY FORENSIC DEBUG MODE")
+    print("=========================================================")
+
+    champion_file = os.path.join(CHAMPIONS_DIR, f"tier_{TARGET_TIER}_best.npz")
+    state_file = os.path.join(CHAMPIONS_DIR, f"tier_{TARGET_TIER}_state.pkl")
+
+    generation = 1
+    if os.path.exists(state_file):
+        with open(state_file, 'rb') as f:
+            state_data = pickle.load(f)
+            generation = state_data.get('generation', 0) if isinstance(state_data, dict) else state_data[0]
+
+    blueprint = OrganismBlueprint(json_path=args.species)
+    curriculum = Curriculum(blueprint=blueprint, base_mutation_rate=0.1)
+
+    try:
+        active_tier = curriculum.get_tier(TARGET_TIER)
+        phase_name = active_tier.name
+        spawn_radius = active_tier.spawn_radius
+        phase_color = (max(50, 255 - (TARGET_TIER * 40)), 200, min(255, 100 + (TARGET_TIER * 30))) 
+        current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
+    except ValueError:
+        phase_name = f"TIER {TARGET_TIER}: UNKNOWN"
+        phase_color = (200, 200, 200)
+        spawn_radius = None
+        current_starting_yolk = 500.0
+
+    if os.path.exists(champion_file):
+        npz_data = np.load(champion_file)
+        best_dna = npz_data['weights'] if 'weights' in npz_data else npz_data['dna']
+        best_score = int(npz_data.get('time', 0))
     else:
-        domain_colors[d] = (31, 31, 31)
+        best_dna = generate_dna(blueprint, curriculum, TARGET_TIER)
+        best_score = 0
 
-if ENABLE_DEEP_LOGGING:
-    with open(DEBUG_FILE, "w") as f:
-        f.write("=== WORM METABOLIC & SYNAPTIC DEBUG LOG ===\n")
-        f.write(f"Tracking Generation {generation}...\n\n")
+    initial_dna = np.copy(best_dna)
+    fast_mode = False
 
+    env_blueprint = EnvironmentBlueprint(width=900.0, height=1000.0, num_foods=25, num_birds=active_tier.num_birds, max_life_frames=20000, bird_kill_distance=20)
 
-# PyGame Setup
-pygame.init()
-screen = pygame.display.set_mode((int(env_blueprint.width * 2), int(env_blueprint.height)))
-sim_surface = pygame.Surface((int(env_blueprint.width), int(env_blueprint.height)))
-dash_surface = pygame.Surface((int(env_blueprint.width), int(env_blueprint.height)))
-pygame.display.set_caption("Neuro-Glial Worm: Complete Forensic Brain Architecture")
-clock = pygame.time.Clock()
-font = pygame.font.SysFont(None, 24)
-lbl_font = pygame.font.SysFont(None, 20)
+    env = WormEnvironment(
+        dna=initial_dna, 
+        blueprint=blueprint,
+        curriculum=curriculum,
+        starting_yolk=current_starting_yolk,
+        env_blueprint=env_blueprint, 
+        curriculum_tier=TARGET_TIER
+    )
+
+    spawn_x = env.worm_x[0]
+    spawn_y = getattr(env, 'worm_y', env_blueprint.height / 2)[0]
+    max_distance_traveled = 0.0
+
+    food_eaten_count = 0
+    bird_attack_count = 0
+    last_stomach = env.stomach[0]
+    last_health = float(np.mean(env.neuron_health))
+
+    # STREAMING_CHUNK:Defining dynamic astrocyte color palette... 
+    raw_domains = blueprint.raw_json.get("astrocyte_domains", [])
+    astrocyte_domains = list(raw_domains.values()) if isinstance(raw_domains, dict) else blueprint.astrocyte_domains
+    num_domains = len(astrocyte_domains)
+
+    for d in range(num_domains):
+        domain_nodes = astrocyte_domains[d] if d < len(astrocyte_domains) else []
+        has_motor = any(node in blueprint.motor_nodes for node in domain_nodes)
+        has_sensory = any(node in blueprint.sensory_and_cpg_nodes for node in domain_nodes)
+        if has_motor:
+            domain_colors[d] = (47, 47, 0)
+        elif has_sensory:
+            domain_colors[d] = (0, 47, 47)
+        else:
+            domain_colors[d] = (31, 31, 31)
+
+    if ENABLE_DEEP_LOGGING:
+        with open(DEBUG_FILE, "w") as f:
+            f.write("=== WORM METABOLIC & SYNAPTIC DEBUG LOG ===\n")
+            f.write(f"Tracking Generation {generation}...\n\n")
+
+    # PyGame Setup
+    pygame.init()
+    screen = pygame.display.set_mode((int(env_blueprint.width * 2), int(env_blueprint.height)))
+    sim_surface = pygame.Surface((int(env_blueprint.width), int(env_blueprint.height)))
+    dash_surface = pygame.Surface((int(env_blueprint.width), int(env_blueprint.height)))
+    pygame.display.set_caption("Neuro-Glial Worm: Complete Forensic Brain Architecture")
+    clock = pygame.time.Clock()
+    font = pygame.font.SysFont(None, 24)
+    lbl_font = pygame.font.SysFont(None, 20)
 
 
 
@@ -500,7 +505,8 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
             elif lbl_text in ["hunger", "sated", "cpg"]: color = (255, 200, 100) 
 
             y_offset = 20 if "out" in lbl_text else -30
-            lbl_surface = lbl_font.render(lbl_text, True, color)
+            active_font = lbl_font if lbl_font is not None else get_cached_font(12)
+            lbl_surface = active_font.render(lbl_text, True, color)
             screen.blit(lbl_surface, (x - lbl_surface.get_width() // 2, y + y_offset))
 
 # =========================================================================
@@ -995,357 +1001,361 @@ def run_shm_monitor(client_id, blueprint, env_blueprint, args, screen, sim_surfa
         shm_ctx.close()
         print(f"🛑 SHM Monitor safely detached from Organism #{client_id}.")
 
-if args.shm_monitor is not None:
-    run_shm_monitor(
-        client_id=args.shm_monitor, blueprint=blueprint, env_blueprint=env_blueprint, args=args,
-        screen=screen, sim_surface=sim_surface, dash_surface=dash_surface, clock=clock
-    )
-    sys.exit(0)
 
-SHOW_THREE_PANEL = args.three_panel
-cpg_wave_history = [0.0] * 60
+def run_main_visualizer():
+    global SHOW_VISION_HEATMAP
+    SHOW_THREE_PANEL = args.three_panel
+    cpg_wave_history = [0.0] * 60
+    max_x = spawn_x
+    min_x = spawn_x
+    max_y = spawn_y
+    min_y = spawn_y
 
-max_x = spawn_x
-min_x = spawn_x
-max_y = spawn_y
-min_y = spawn_y
+    # STREAMING_CHUNK:Executing JIT compilation and warmup screen... 
+    screen.fill((20, 20, 20))
+    loading_font = pygame.font.SysFont("Arial", 32, bold=True)
+    text_surf = loading_font.render("⚙️ JIT Compiling Neural Engine... (Please wait)", True, (255, 255, 0))
+    screen.blit(text_surf, text_surf.get_rect(center=(screen.get_width() // 2, screen.get_height() // 2)))
+    pygame.display.flip()
 
-# STREAMING_CHUNK:Executing JIT compilation and warmup screen... 
-screen.fill((20, 20, 20))
-loading_font = pygame.font.SysFont("Arial", 32, bold=True)
-text_surf = loading_font.render("⚙️ JIT Compiling Neural Engine... (Please wait)", True, (255, 255, 0))
-screen.blit(text_surf, text_surf.get_rect(center=(screen.get_width() // 2, screen.get_height() // 2)))
-pygame.display.flip()
+    env.step(fast_mode=False)
+    logger = TelemetryLogger()
+    print("✅ Compilation Complete. Entering forensic visual loop.")
 
-env.step(fast_mode=False)
-logger = TelemetryLogger()
-print("✅ Compilation Complete. Entering forensic visual loop.")
+    running = True
+    debugchem = False
 
-running = True
-debugchem = False
+    # STREAMING_CHUNK:Starting main visualizer loop... 
+    while running:
+        if env.frames_lived % 10 == 0 and debugchem :
+            logger.log_chemical_state(env, env.frames_lived, blueprint.num_domains, blueprint)
 
-# STREAMING_CHUNK:Starting main visualizer loop... 
-while running:
-    if env.frames_lived % 10 == 0 and debugchem :
-        logger.log_chemical_state(env, env.frames_lived, blueprint.num_domains, blueprint)
-    
-    for event in pygame.event.get():
-        if event.type == pygame.QUIT: 
-            running = False
-        elif event.type == pygame.KEYDOWN and event.key == pygame.K_f:
-            fast_mode = not fast_mode
-        elif event.type == pygame.KEYDOWN and event.key in (pygame.K_v, pygame.K_c):
-            SHOW_VISION_HEATMAP = not SHOW_VISION_HEATMAP
-            mode_str = "Stereoscopic Vision (2x 8x8 Grids)" if SHOW_VISION_HEATMAP else "Full Brain Calcium Map"
-            print(f"👁️ Visualizer Display Mode Toggled -> {mode_str}")
-        elif event.type == pygame.KEYDOWN and event.key in (pygame.K_3, pygame.K_p):
-            SHOW_THREE_PANEL = not SHOW_THREE_PANEL
-            mode_str = "Three-Panel Anatomical Display" if SHOW_THREE_PANEL else "Full Brain Network Diagram"
-            print(f"📊 Visualizer View Mode Toggled -> {mode_str}")
-    is_dead, death_reason, meal_triggered, bird_attacking = env.step(fast_mode=fast_mode)
-    dyn_mutation = curriculum.get_active_mutation_rate(TARGET_TIER) 
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT: 
+                running = False
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_f:
+                fast_mode = not fast_mode
+            elif event.type == pygame.KEYDOWN and event.key in (pygame.K_v, pygame.K_c):
+                SHOW_VISION_HEATMAP = not SHOW_VISION_HEATMAP
+                mode_str = "Stereoscopic Vision (2x 8x8 Grids)" if SHOW_VISION_HEATMAP else "Full Brain Calcium Map"
+                print(f"👁️ Visualizer Display Mode Toggled -> {mode_str}")
+            elif event.type == pygame.KEYDOWN and event.key in (pygame.K_3, pygame.K_p):
+                SHOW_THREE_PANEL = not SHOW_THREE_PANEL
+                mode_str = "Three-Panel Anatomical Display" if SHOW_THREE_PANEL else "Full Brain Network Diagram"
+                print(f"📊 Visualizer View Mode Toggled -> {mode_str}")
+        is_dead, death_reason, meal_triggered, bird_attacking = env.step(fast_mode=fast_mode)
+        dyn_mutation = curriculum.get_active_mutation_rate(TARGET_TIER) 
 
-    cpg_period = getattr(env, 'cpg_period', 16)
-    cpg_phase = env.frames_lived * (2.0 * math.pi / float(cpg_period))
-    cpg_wave_history.append(math.sin(cpg_phase))
-    if len(cpg_wave_history) > 60:
-        cpg_wave_history.pop(0) 
+        cpg_period = getattr(env, 'cpg_period', 16)
+        cpg_phase = env.frames_lived * (2.0 * math.pi / float(cpg_period))
+        cpg_wave_history.append(math.sin(cpg_phase))
+        if len(cpg_wave_history) > 60:
+            cpg_wave_history.pop(0) 
 
-    current_y = getattr(env, 'worm_y', [spawn_y])[0]
-    if env.worm_x[0] > max_x: max_x = env.worm_x[0]
-    if env.worm_x[0] < min_x: min_x = env.worm_x[0]
-    if current_y > max_y: max_y = current_y
-    if current_y < min_y: min_y = current_y
+        current_y = getattr(env, 'worm_y', [spawn_y])[0]
+        if env.worm_x[0] > max_x: max_x = env.worm_x[0]
+        if env.worm_x[0] < min_x: min_x = env.worm_x[0]
+        if current_y > max_y: max_y = current_y
+        if current_y < min_y: min_y = current_y
 
-    if env.stomach[0] > last_stomach + 50.0: 
-        food_eaten_count += 1
-    last_stomach = env.stomach[0]
-            
-    current_health = float(np.mean(env.neuron_health))
-    if current_health < last_health - 0.1: 
-        bird_attack_count += 1
-    last_health = current_health
-
-    if ENABLE_DEEP_LOGGING:
-        with open(DEBUG_FILE, "a") as f:
-            if env.frames_lived == 1:
-                f.write(f"========================================\n")
-                f.write(f"🐛 SPAWNING GENERATION {generation}\n")
-                f.write(f"========================================\n")
-
-            if env.frames_lived % 10 == 0:
-                f.write(f"[Gen {generation} | Frame {env.frames_lived:04d}] --- DEEP STATE DUMP ---\n")
-                
-                active_inputs = np.where(env.inputs > 0)[0]               
-                foods_str = ", ".join([f"{fx:.1f}" for fx in env.foods_x])
-                
-                
-                # ---> NEW: Extract Chemical States <---
-                da = np.mean(env.dopamine)
-                se = np.mean(env.serotonin)
-                ne = np.mean(env.norepinephrine)
-                ach = np.mean(env.acetylcholine)
-                mel = np.mean(env.melatonin)
-                sleep_pressure = np.mean(env.adenosine_pool)
-                # Determine Sleep State
-                is_asleep_bool = env.vlpo_state[0] == 1
-                is_asleep_str = "YES" if is_asleep_bool else "NO"
-        
-                if is_asleep_bool:
-                 # ---> FIX: Read the ACh Latch to accurately determine REM state!
-                    rem_state = "REM" if ach > 0.5 else "NREM"
-                else:
-                    rem_state = "AWAKE"
-                
-
-                 # Format Astro Demands safely
-                astro_demands_list = [f"{d:.2f}" for d in env.ambient_gaba]
-                astro_demands_str = "[" + ", ".join(astro_demands_list) + "]"
-                log_str = f"""
-[Gen {generation} | Frame {env.frames_lived:04d}] --- DEEP STATE DUMP ---
-  Inputs Fired : {active_inputs.tolist()}
-  Position     : Worm_X={env.worm_x[0]:.1f} | Foods_X={env.foods_x[:5]}...
-  Stomach      : {env.stomach[0]:.2f} / {env.max_stomach:.2f}
-  Vesicles     : Avg {np.mean(env.vesicles):.2f} / {env.max_vesicle_pool:.2f} / 1.00 | Min: {np.min(env.vesicles):.2f}
-  Calcium (STP): Avg {np.mean(env.calcium):.3f} | Max: {np.max(env.calcium):.3f} | Max: {np.max(env.calcium):.3f}   <-- Working Memory
-  Activations  : {np.sum(env.activations > 0.5)}/{blueprint.num_neurons} nodes firing | Max Signal: {np.max(env.activations):.4f}
-  Traces       : Mean: {np.mean(env.traces):.4f} | Max: {np.max(env.traces):.4f}
-  Sleep Tags   : Mean: {np.mean(env.synaptic_tags):.4f} | Max: {np.max(env.synaptic_tags):.4f}
-  Health       : Min: {np.min(env.neuron_health):.4f} | Max: {np.max(env.neuron_health):.4f} | Dead: {np.sum(env.neuron_health <= 0)}/{blueprint.num_neurons}
-  Astro Demands: [f"{astro_demands_str}" for dom in blueprint.astrocyte_domains]
-  Weights      : Min: {np.min(env.weights):.4f} | Max: {np.max(env.weights):.4f} | Mean: {np.mean(env.weights):.4f}"
-
-  --- SENSOR DEBUG ---
-
-                  value              health
-  smell_food_l_1: {env.inputs[16]}   {env.neuron_health[16]}
-  smell_food_l_2: {env.inputs[17]}   {env.neuron_health[17]}
-  smell_food_r_1: {env.inputs[40]}   {env.neuron_health[40]}
-  smell_food_r_2: {env.inputs[41]}   {env.neuron_health[41]}
-  
-  🧪 --- CHEMICAL COMPASS ---
-  State        : Asleep: {is_asleep_str} | Phase: {rem_state}
-  Adenosine    : {sleep_pressure:.2f} (Sleep Pressure)
-  Melatonin    : {mel:.3f} (Darkness)
-  Acetylcholine: {ach:.3f} (Focus/Learning)
-  Dopamine     : {da:.3f} (Reward/LTP)
-  Serotonin    : {se:.3f} (Patience/LTD)
-  Norepinephrine:{ne:.3f} (Panic/Vasomotion)
-"""
-                f.write(log_str)
-                f.write("-" * 50 + "\n")
-                formatted_params = [f"[{i}]:{val:.4f}" for i, val in enumerate(env.physio_dna)]
-                f.write(", ".join(formatted_params) + "\n")
-                f.write("-" * 50 + "\n")
-
-            if meal_triggered:
-                decay_val = env.physio_dna[IDX_DECAY]
-                lr_val = env.physio_dna[IDX_LEARN_RATE]
-                f.write(f"[Frame {env.frames_lived}] 🟢 MEAL TRIGGERED! Stomach -> {env.max_stomach:.1f} | Applied Tax: {decay_val:.4f} | LR: {lr_val:.4f}\n")
-
-            if len(env.neurogenesis_events) > 0:
-                f.write(f"[Frame {env.frames_lived}] ⚡ NEUROGENESIS: {len(env.neurogenesis_events)} pathways structurally reinforced.\n")
-
-            if is_dead:
-                f.write(f"[Frame {env.frames_lived}] 💀 DEATH: {death_reason}\n\n")
-
-
-
-    if is_dead:
-        max_distance_traveled = max(abs(max_x - spawn_x), abs(min_x - spawn_x), abs(max_y - spawn_y), abs(min_y - spawn_y))
-        safe_dist = float(max_distance_traveled)
-        life_score = int((env.frames_lived // 10) + (safe_dist * 2) + (food_eaten_count * 100) - (bird_attack_count * 100))
-        print(f"☠️ Worm Died ({env.death_reason}) | Frames: {env.frames_lived} | Clutch: {env.eggs_laid_total} | Score: {life_score}")
-
-        # Check for egg adoption
-        if len(env.hatched_pool) > 0:
-            adopted = env.hatched_pool.pop(0)
-            initial_dna = np.copy(adopted.dna)
-            print(f"🐣 [REINCARNATION] Worm adopted its own Hatched Egg #{adopted.egg_id}! Reincarnating.")
-        else:
-            print(f"🔄 Respawning Tier {TARGET_TIER} Champion for further observation...")
-
-        current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
-        env = WormEnvironment(
-            dna=initial_dna, 
-            blueprint=blueprint,
-            curriculum=curriculum,
-            starting_yolk=current_starting_yolk,
-            env_blueprint=env_blueprint, 
-            curriculum_tier=TARGET_TIER
-        )
-        spawn_x = env.worm_x[0]
-        spawn_y = getattr(env, 'worm_y', [env_blueprint.height / 2])[0]
-        max_x, min_x = spawn_x, spawn_x
-        max_y, min_y = spawn_y, spawn_y
-        food_eaten_count = 0
-        bird_attack_count = 0
+        if env.stomach[0] > last_stomach + 50.0: 
+            food_eaten_count += 1
         last_stomach = env.stomach[0]
-        last_health = float(np.mean(env.neuron_health))
 
-    if not fast_mode:
-        sim_surface.fill((30, 30, 30))
-        dash_surface.fill((50, 50, 50))
-        screen.fill((20, 20, 20))
+        current_health = float(np.mean(env.neuron_health))
+        if current_health < last_health - 0.1: 
+            bird_attack_count += 1
+        last_health = current_health
 
-        # 1. Arena Bounds
-        arena_rect = pygame.Rect(10, 10, int(env_blueprint.width - 20), int(env_blueprint.height - 20))
-        pygame.draw.rect(sim_surface, (70, 70, 90), arena_rect, 4, border_radius=10)
+        if ENABLE_DEEP_LOGGING:
+            with open(DEBUG_FILE, "a") as f:
+                if env.frames_lived == 1:
+                    f.write(f"========================================\n")
+                    f.write(f"🐛 SPAWNING GENERATION {generation}\n")
+                    f.write(f"========================================\n")
 
-        # 2. Food Particles
-        foods_y = getattr(env, 'foods_y', [env_blueprint.height / 2] * len(env.foods_x))
-        worm_y = getattr(env, 'worm_y', [env_blueprint.height / 2])[0]
-        worm_angle = getattr(env, 'worm_angle', [0.0])[0]
+                if env.frames_lived % 10 == 0:
+                    f.write(f"[Gen {generation} | Frame {env.frames_lived:04d}] --- DEEP STATE DUMP ---\n")
 
-        for i in range(len(env.foods_x)):
-            if env.foods_active[i]:
-                fx = int(env.foods_x[i])
-                fy = int(foods_y[i])
-                pygame.draw.circle(sim_surface, (100, 255, 100), (fx, fy), 5)
-                #pygame.draw.circle(sim_surface, (50, 150, 50), (fx, fy), 12, 2)
+                    active_inputs = np.where(env.inputs > 0)[0]               
+                    foods_str = ", ".join([f"{fx:.1f}" for fx in env.foods_x])
 
-        # 3. Incubating Eggs on Canvas
-        for egg in env.eggs:
-            ex, ey = int(egg.x), int(egg.y)
-            progress = egg.progress
-            shell_col = (int(180 + 75 * progress), int(160 + 80 * progress), 120)
-            pygame.draw.ellipse(sim_surface, shell_col, (ex - 8, ey - 11, 16, 22))
-            pygame.draw.ellipse(sim_surface, (255, 255, 255), (ex - 8, ey - 11, 16, 22), 1)
 
-            sweep_angle = progress * 2.0 * math.pi
-            if sweep_angle > 0.1:
-                arc_rect = pygame.Rect(ex - 15, ey - 15, 30, 30)
-                pygame.draw.arc(sim_surface, (0, 255, 255), arc_rect, 0, sweep_angle, 2)
+                    # ---> NEW: Extract Chemical States <---
+                    da = np.mean(env.dopamine)
+                    se = np.mean(env.serotonin)
+                    ne = np.mean(env.norepinephrine)
+                    ach = np.mean(env.acetylcholine)
+                    mel = np.mean(env.melatonin)
+                    sleep_pressure = np.mean(env.adenosine_pool)
+                    # Determine Sleep State
+                    is_asleep_bool = env.vlpo_state[0] == 1
+                    is_asleep_str = "YES" if is_asleep_bool else "NO"
 
-            hp_w = max(1, int(18 * (egg.health / 50.0)))
-            pygame.draw.rect(sim_surface, (255, 60, 60), (ex - 9, ey + 14, 18, 3))
-            pygame.draw.rect(sim_surface, (60, 255, 60), (ex - 9, ey + 14, hp_w, 3))
+                    if is_asleep_bool:
+                     # ---> FIX: Read the ACh Latch to accurately determine REM state!
+                        rem_state = "REM" if ach > 0.5 else "NREM"
+                    else:
+                        rem_state = "AWAKE"
 
-            lbl = lbl_font.render(f"#{egg.egg_id}", True, (200, 220, 255))
-            sim_surface.blit(lbl, (ex - 10, ey - 25))
-           
 
-        # 4. Worm Body & Heading
-        wx, wy = int(env.worm_x[0]), int(worm_y)
-        pygame.draw.circle(sim_surface, (200, 200, 255), (wx, wy), 8)
-        hx = wx + math.cos(worm_angle) * 12
-        hy = wy + math.sin(worm_angle) * 12
-        pygame.draw.circle(sim_surface, (255, 255, 255), (int(hx), int(hy)), 4)
-        
-        # Draw tactile whiskers on worm (glows cyan when sensor contacts food/wall)
-        if hasattr(blueprint, 'tactile_sensor_nodes'):
-            for t_i in range(len(blueprint.tactile_sensor_nodes)):
-                t_idx = blueprint.tactile_sensor_nodes[t_i]
-                if t_idx >= 0:
-                    t_ang = worm_angle + blueprint.tactile_sensor_angles[t_i]
-                    t_rad = blueprint.head_radius * blueprint.tactile_sensor_radii[t_i]
-                    tx = wx + math.cos(t_ang) * t_rad
-                    ty = wy + math.sin(t_ang) * t_rad
-                    is_active = env.inputs[t_idx] > 0.1
-                    w_col = (0, 255, 255) if is_active else (120, 120, 160)
-                    pygame.draw.line(sim_surface, w_col, (wx, wy), (int(tx), int(ty)), 2 if is_active else 1)
-                    pygame.draw.circle(sim_surface, w_col, (int(tx), int(ty)), 3 if is_active else 2)
+                     # Format Astro Demands safely
+                    astro_demands_list = [f"{d:.2f}" for d in env.ambient_gaba]
+                    astro_demands_str = "[" + ", ".join(astro_demands_list) + "]"
+                    log_str = f"""
+    [Gen {generation} | Frame {env.frames_lived:04d}] --- DEEP STATE DUMP ---
+      Inputs Fired : {active_inputs.tolist()}
+      Position     : Worm_X={env.worm_x[0]:.1f} | Foods_X={env.foods_x[:5]}...
+      Stomach      : {env.stomach[0]:.2f} / {env.max_stomach:.2f}
+      Vesicles     : Avg {np.mean(env.vesicles):.2f} / {env.max_vesicle_pool:.2f} / 1.00 | Min: {np.min(env.vesicles):.2f}
+      Calcium (STP): Avg {np.mean(env.calcium):.3f} | Max: {np.max(env.calcium):.3f} | Max: {np.max(env.calcium):.3f}   <-- Working Memory
+      Activations  : {np.sum(env.activations > 0.5)}/{blueprint.num_neurons} nodes firing | Max Signal: {np.max(env.activations):.4f}
+      Traces       : Mean: {np.mean(env.traces):.4f} | Max: {np.max(env.traces):.4f}
+      Sleep Tags   : Mean: {np.mean(env.synaptic_tags):.4f} | Max: {np.max(env.synaptic_tags):.4f}
+      Health       : Min: {np.min(env.neuron_health):.4f} | Max: {np.max(env.neuron_health):.4f} | Dead: {np.sum(env.neuron_health <= 0)}/{blueprint.num_neurons}
+      Astro Demands: [f"{astro_demands_str}" for dom in blueprint.astrocyte_domains]
+      Weights      : Min: {np.min(env.weights):.4f} | Max: {np.max(env.weights):.4f} | Mean: {np.mean(env.weights):.4f}"
 
-        # 5. Birds & Bots
-        if hasattr(env, 'birds_active'):
-            for b in range(len(env.birds_active)):
-                if env.birds_active[b]:
-                    bx = int(env.birds_x[b])
-                    by = int(env.birds_y[b])
-                    b_state = env.birds_state[b]
-                    color = (0, 255, 0)
-                    if b_state == 1: color = (255, 255, 0)
-                    elif b_state == 2: color = (255, 0, 0)
-                    elif b_state == 3: color = (0, 0, 255)
-                    pygame.draw.polygon(sim_surface, color, [(bx, by - 10), (bx - 10, by + 10), (bx + 10, by + 10)])
+      --- SENSOR DEBUG ---
 
-        if hasattr(env, 'bots_active'):
-            for b in range(len(env.bots_active)):
-                if env.bots_active[b]:
-                    bx = int(env.bots_x[b])
-                    by = int(env.bots_y[b])
-                    b_state = env.bots_state[b]
-                    color = (0, 255, 0) if b_state == 0 else ((64, 192, 64) if b_state == 1 else (0, 255, 255))
-                    pygame.draw.circle(sim_surface, color, (bx, by), 8)
+                      value              health
+      smell_food_l_1: {env.inputs[16]}   {env.neuron_health[16]}
+      smell_food_l_2: {env.inputs[17]}   {env.neuron_health[17]}
+      smell_food_r_1: {env.inputs[40]}   {env.neuron_health[40]}
+      smell_food_r_2: {env.inputs[41]}   {env.neuron_health[41]}
 
-        # 6. Celestial Night Overlay
-        if hasattr(env, 'sun_intensity') and env.sun_intensity < 1.0:
-            darkness = int(223 * (1.0 - env.sun_intensity)) 
-            night_surface = pygame.Surface((int(env_blueprint.width), int(env_blueprint.height)))
-            night_surface.set_alpha(darkness)
-            night_surface.fill((0, 0, 15))
-            sim_surface.blit(night_surface, (0, 0))
+      🧪 --- CHEMICAL COMPASS ---
+      State        : Asleep: {is_asleep_str} | Phase: {rem_state}
+      Adenosine    : {sleep_pressure:.2f} (Sleep Pressure)
+      Melatonin    : {mel:.3f} (Darkness)
+      Acetylcholine: {ach:.3f} (Focus/Learning)
+      Dopamine     : {da:.3f} (Reward/LTP)
+      Serotonin    : {se:.3f} (Patience/LTD)
+      Norepinephrine:{ne:.3f} (Panic/Vasomotion)
+    """
+                    f.write(log_str)
+                    f.write("-" * 50 + "\n")
+                    formatted_params = [f"[{i}]:{val:.4f}" for i, val in enumerate(env.physio_dna)]
+                    f.write(", ".join(formatted_params) + "\n")
+                    f.write("-" * 50 + "\n")
 
-        if hasattr(env, 'sun_intensity') and env.sun_intensity > 0.0:
-            pygame.draw.circle(sim_surface, (255, 255, 200), (int(env.sun_x), int(env.sun_y - 400)), 15)
-            halo_radius = int(30 * env.sun_intensity)
-            pygame.draw.circle(sim_surface, (255, 200, 0), (int(env.sun_x), int(env.sun_y - 400)), halo_radius, 2)
+                if meal_triggered:
+                    decay_val = env.physio_dna[IDX_DECAY]
+                    lr_val = env.physio_dna[IDX_LEARN_RATE]
+                    f.write(f"[Frame {env.frames_lived}] 🟢 MEAL TRIGGERED! Stomach -> {env.max_stomach:.1f} | Applied Tax: {decay_val:.4f} | LR: {lr_val:.4f}\n")
 
-        # 7. Dashboard View (Three-Panel Anatomical Display vs Forensic Brain Network)
-        if SHOW_THREE_PANEL:
-            draw_three_panel_anatomical_display(
-                dash_surface, env=env, blueprint=blueprint,
-                width=int(env_blueprint.width), height=int(env_blueprint.height),
-                cpg_history=cpg_wave_history
+                if len(env.neurogenesis_events) > 0:
+                    f.write(f"[Frame {env.frames_lived}] ⚡ NEUROGENESIS: {len(env.neurogenesis_events)} pathways structurally reinforced.\n")
+
+                if is_dead:
+                    f.write(f"[Frame {env.frames_lived}] 💀 DEATH: {death_reason}\n\n")
+
+
+
+        if is_dead:
+            max_distance_traveled = max(abs(max_x - spawn_x), abs(min_x - spawn_x), abs(max_y - spawn_y), abs(min_y - spawn_y))
+            safe_dist = float(max_distance_traveled)
+            life_score = int((env.frames_lived // 10) + (safe_dist * 2) + (food_eaten_count * 100) - (bird_attack_count * 100))
+            print(f"☠️ Worm Died ({env.death_reason}) | Frames: {env.frames_lived} | Clutch: {env.eggs_laid_total} | Score: {life_score}")
+
+            # Check for egg adoption
+            if len(env.hatched_pool) > 0:
+                adopted = env.hatched_pool.pop(0)
+                initial_dna = np.copy(adopted.dna)
+                print(f"🐣 [REINCARNATION] Worm adopted its own Hatched Egg #{adopted.egg_id}! Reincarnating.")
+            else:
+                print(f"🔄 Respawning Tier {TARGET_TIER} Champion for further observation...")
+
+            current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
+            env = WormEnvironment(
+                dna=initial_dna, 
+                blueprint=blueprint,
+                curriculum=curriculum,
+                starting_yolk=current_starting_yolk,
+                env_blueprint=env_blueprint, 
+                curriculum_tier=TARGET_TIER
             )
-        else:
-            tier_font = pygame.font.SysFont("Arial", 24, bold=True)
-            tier_text = tier_font.render(f"🧬 TIER: {TARGET_TIER}", True, (0, 255, 255))
-            dash_surface.blit(tier_text, (20, 20))
-            dash_surface.blit(font.render(f"Gen: {generation} | Life: {env.frames_lived}f", True, (255, 255, 255)), (10, 10))
-            dash_surface.blit(font.render(f"Best: {best_score}f", True, (255, 215, 0)), (10, 35))
-            dash_surface.blit(font.render(f"EPOCH: {phase_name}", True, phase_color), (10, 60))
-            dash_surface.blit(font.render(f"Mutation Rate: {dyn_mutation:.3f}", True, (200, 150, 255)), (10, 85))
+            spawn_x = env.worm_x[0]
+            spawn_y = getattr(env, 'worm_y', [env_blueprint.height / 2])[0]
+            max_x, min_x = spawn_x, spawn_x
+            max_y, min_y = spawn_y, spawn_y
+            food_eaten_count = 0
+            bird_attack_count = 0
+            last_stomach = env.stomach[0]
+            last_health = float(np.mean(env.neuron_health))
 
-            # Vitals Bars
-            bar_width = 180
-            bar_height = 18
-            bar_x = int(env_blueprint.width - bar_width - 20)
-            bar_y = 20
+        if not fast_mode:
+            sim_surface.fill((30, 30, 30))
+            dash_surface.fill((50, 50, 50))
+            screen.fill((20, 20, 20))
 
-            stomach_pct = max(0.0, min(1.0, env.stomach[0] / env.max_stomach))
-            pygame.draw.rect(dash_surface, (50, 50, 50), (bar_x, bar_y, bar_width, bar_height), border_radius=5)
-            fill_col = (100, 255, 100) if stomach_pct > 0.8 else ((255, 255, 100) if stomach_pct > 0.2 else (255, 100, 100))
-            pygame.draw.rect(dash_surface, fill_col, (bar_x, bar_y, int(bar_width * stomach_pct), bar_height), border_radius=5)
-            pygame.draw.rect(dash_surface, (200, 200, 200), (bar_x, bar_y, bar_width, bar_height), 2, border_radius=5)
-            dash_surface.blit(lbl_font.render(f"STOMACH: {stomach_pct*100:.1f}%", True, (255, 255, 255)), (bar_x, bar_y + 22))
+            # 1. Arena Bounds
+            arena_rect = pygame.Rect(10, 10, int(env_blueprint.width - 20), int(env_blueprint.height - 20))
+            pygame.draw.rect(sim_surface, (70, 70, 90), arena_rect, 4, border_radius=10)
 
-            v_bar_y = bar_y + 45
-            vesicle_pct = np.mean(env.vesicles) / env.max_vesicle_pool
-            pygame.draw.rect(dash_surface, (50, 50, 50), (bar_x, v_bar_y, bar_width, bar_height), border_radius=5)
-            pygame.draw.rect(dash_surface, (0, 255, 255), (bar_x, v_bar_y, int(bar_width * vesicle_pct), bar_height), border_radius=5)
-            pygame.draw.rect(dash_surface, (200, 200, 200), (bar_x, v_bar_y, bar_width, bar_height), 2, border_radius=5)
-            dash_surface.blit(lbl_font.render(f"VESICLES: {int(vesicle_pct*100)}%", True, (255, 255, 255)), (bar_x, v_bar_y + 22))
+            # 2. Food Particles
+            foods_y = getattr(env, 'foods_y', [env_blueprint.height / 2] * len(env.foods_x))
+            worm_y = getattr(env, 'worm_y', [env_blueprint.height / 2])[0]
+            worm_angle = getattr(env, 'worm_angle', [0.0])[0]
 
-            # Sleep Pressure (Adenosine) & Health Bars
-            sleep_pressure_pct = min(1.0, np.mean(env.adenosine_pool) / 200.0)
-            a_bar_x = bar_x - bar_width - 15
-            pygame.draw.rect(dash_surface, (50, 50, 50), (a_bar_x, bar_y, bar_width, bar_height), border_radius=5)
-            pygame.draw.rect(dash_surface, (100, 200, 255), (a_bar_x, bar_y, int(bar_width * sleep_pressure_pct), bar_height), border_radius=5)
-            pygame.draw.rect(dash_surface, (200, 200, 200), (a_bar_x, bar_y, bar_width, bar_height), 2, border_radius=5)
-            dash_surface.blit(lbl_font.render(f"SLEEP PRESSURE: {int(sleep_pressure_pct*100)}%", True, (255, 255, 255)), (a_bar_x, bar_y + 22))
+            for i in range(len(env.foods_x)):
+                if env.foods_active[i]:
+                    fx = int(env.foods_x[i])
+                    fy = int(foods_y[i])
+                    pygame.draw.circle(sim_surface, (100, 255, 100), (fx, fy), 5)
+                    #pygame.draw.circle(sim_surface, (50, 150, 50), (fx, fy), 12, 2)
 
-            hp_pct = max(0.0, min(1.0, env.worm_health[0] / 100.0))
-            pygame.draw.rect(dash_surface, (50, 50, 50), (a_bar_x, v_bar_y, bar_width, bar_height), border_radius=5)
-            pygame.draw.rect(dash_surface, (50, 255, 100), (a_bar_x, v_bar_y, int(bar_width * hp_pct), bar_height), border_radius=5)
-            pygame.draw.rect(dash_surface, (200, 200, 200), (a_bar_x, v_bar_y, bar_width, bar_height), 2, border_radius=5)
-            dash_surface.blit(lbl_font.render(f"HEALTH: {env.worm_health[0]:.1f}%", True, (255, 255, 255)), (a_bar_x, v_bar_y + 22))
+            # 3. Incubating Eggs on Canvas
+            for egg in env.eggs:
+                ex, ey = int(egg.x), int(egg.y)
+                progress = egg.progress
+                shell_col = (int(180 + 75 * progress), int(160 + 80 * progress), 120)
+                pygame.draw.ellipse(sim_surface, shell_col, (ex - 8, ey - 11, 16, 22))
+                pygame.draw.ellipse(sim_surface, (255, 255, 255), (ex - 8, ey - 11, 16, 22), 1)
 
-            # 8. Render Forensic Brain Network
-            ui_grid_width = int(math.sqrt(blueprint.num_neurons))
-            ui_margin_x = 50
-            ui_margin_y = 190 
-            ui_spacing_x = min(100, 800 // max(1, ui_grid_width)) 
-            ui_spacing_y = min(100, 800 // max(1, ui_grid_width)) 
+                sweep_angle = progress * 2.0 * math.pi
+                if sweep_angle > 0.1:
+                    arc_rect = pygame.Rect(ex - 15, ey - 15, 30, 30)
+                    pygame.draw.arc(sim_surface, (0, 255, 255), arc_rect, 0, sweep_angle, 2)
 
-            draw_activation_heatmap(dash_surface, env.activations, env.calcium, 250, 5)
-            draw_gap_junctions(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
-            draw_network(dash_surface, env.neuron_health, env.activations, env.weights, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
-            draw_telemetry_pods(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
+                hp_w = max(1, int(18 * (egg.health / 50.0)))
+                pygame.draw.rect(sim_surface, (255, 60, 60), (ex - 9, ey + 14, 18, 3))
+                pygame.draw.rect(sim_surface, (60, 255, 60), (ex - 9, ey + 14, hp_w, 3))
 
-        screen.blit(sim_surface, (0, 0))
-        screen.blit(dash_surface, (int(env_blueprint.width), 0))
-        pygame.display.flip()
-        clock.tick(30)
+                lbl = lbl_font.render(f"#{egg.egg_id}", True, (200, 220, 255))
+                sim_surface.blit(lbl, (ex - 10, ey - 25))
 
-pygame.quit()
+
+            # 4. Worm Body & Heading
+            wx, wy = int(env.worm_x[0]), int(worm_y)
+            pygame.draw.circle(sim_surface, (200, 200, 255), (wx, wy), 8)
+            hx = wx + math.cos(worm_angle) * 12
+            hy = wy + math.sin(worm_angle) * 12
+            pygame.draw.circle(sim_surface, (255, 255, 255), (int(hx), int(hy)), 4)
+
+            # Draw tactile whiskers on worm (glows cyan when sensor contacts food/wall)
+            if hasattr(blueprint, 'tactile_sensor_nodes'):
+                for t_i in range(len(blueprint.tactile_sensor_nodes)):
+                    t_idx = blueprint.tactile_sensor_nodes[t_i]
+                    if t_idx >= 0:
+                        t_ang = worm_angle + blueprint.tactile_sensor_angles[t_i]
+                        t_rad = blueprint.head_radius * blueprint.tactile_sensor_radii[t_i]
+                        tx = wx + math.cos(t_ang) * t_rad
+                        ty = wy + math.sin(t_ang) * t_rad
+                        is_active = env.inputs[t_idx] > 0.1
+                        w_col = (0, 255, 255) if is_active else (120, 120, 160)
+                        pygame.draw.line(sim_surface, w_col, (wx, wy), (int(tx), int(ty)), 2 if is_active else 1)
+                        pygame.draw.circle(sim_surface, w_col, (int(tx), int(ty)), 3 if is_active else 2)
+
+            # 5. Birds & Bots
+            if hasattr(env, 'birds_active'):
+                for b in range(len(env.birds_active)):
+                    if env.birds_active[b]:
+                        bx = int(env.birds_x[b])
+                        by = int(env.birds_y[b])
+                        b_state = env.birds_state[b]
+                        color = (0, 255, 0)
+                        if b_state == 1: color = (255, 255, 0)
+                        elif b_state == 2: color = (255, 0, 0)
+                        elif b_state == 3: color = (0, 0, 255)
+                        pygame.draw.polygon(sim_surface, color, [(bx, by - 10), (bx - 10, by + 10), (bx + 10, by + 10)])
+
+            if hasattr(env, 'bots_active'):
+                for b in range(len(env.bots_active)):
+                    if env.bots_active[b]:
+                        bx = int(env.bots_x[b])
+                        by = int(env.bots_y[b])
+                        b_state = env.bots_state[b]
+                        color = (0, 255, 0) if b_state == 0 else ((64, 192, 64) if b_state == 1 else (0, 255, 255))
+                        pygame.draw.circle(sim_surface, color, (bx, by), 8)
+
+            # 6. Celestial Night Overlay
+            if hasattr(env, 'sun_intensity') and env.sun_intensity < 1.0:
+                darkness = int(223 * (1.0 - env.sun_intensity)) 
+                night_surface = pygame.Surface((int(env_blueprint.width), int(env_blueprint.height)))
+                night_surface.set_alpha(darkness)
+                night_surface.fill((0, 0, 15))
+                sim_surface.blit(night_surface, (0, 0))
+
+            if hasattr(env, 'sun_intensity') and env.sun_intensity > 0.0:
+                pygame.draw.circle(sim_surface, (255, 255, 200), (int(env.sun_x), int(env.sun_y - 400)), 15)
+                halo_radius = int(30 * env.sun_intensity)
+                pygame.draw.circle(sim_surface, (255, 200, 0), (int(env.sun_x), int(env.sun_y - 400)), halo_radius, 2)
+
+            # 7. Dashboard View (Three-Panel Anatomical Display vs Forensic Brain Network)
+            if SHOW_THREE_PANEL:
+                draw_three_panel_anatomical_display(
+                    dash_surface, env=env, blueprint=blueprint,
+                    width=int(env_blueprint.width), height=int(env_blueprint.height),
+                    cpg_history=cpg_wave_history
+                )
+            else:
+                tier_font = pygame.font.SysFont("Arial", 24, bold=True)
+                tier_text = tier_font.render(f"🧬 TIER: {TARGET_TIER}", True, (0, 255, 255))
+                dash_surface.blit(tier_text, (20, 20))
+                dash_surface.blit(font.render(f"Gen: {generation} | Life: {env.frames_lived}f", True, (255, 255, 255)), (10, 10))
+                dash_surface.blit(font.render(f"Best: {best_score}f", True, (255, 215, 0)), (10, 35))
+                dash_surface.blit(font.render(f"EPOCH: {phase_name}", True, phase_color), (10, 60))
+                dash_surface.blit(font.render(f"Mutation Rate: {dyn_mutation:.3f}", True, (200, 150, 255)), (10, 85))
+
+                # Vitals Bars
+                bar_width = 180
+                bar_height = 18
+                bar_x = int(env_blueprint.width - bar_width - 20)
+                bar_y = 20
+
+                stomach_pct = max(0.0, min(1.0, env.stomach[0] / env.max_stomach))
+                pygame.draw.rect(dash_surface, (50, 50, 50), (bar_x, bar_y, bar_width, bar_height), border_radius=5)
+                fill_col = (100, 255, 100) if stomach_pct > 0.8 else ((255, 255, 100) if stomach_pct > 0.2 else (255, 100, 100))
+                pygame.draw.rect(dash_surface, fill_col, (bar_x, bar_y, int(bar_width * stomach_pct), bar_height), border_radius=5)
+                pygame.draw.rect(dash_surface, (200, 200, 200), (bar_x, bar_y, bar_width, bar_height), 2, border_radius=5)
+                dash_surface.blit(lbl_font.render(f"STOMACH: {stomach_pct*100:.1f}%", True, (255, 255, 255)), (bar_x, bar_y + 22))
+
+                v_bar_y = bar_y + 45
+                vesicle_pct = np.mean(env.vesicles) / env.max_vesicle_pool
+                pygame.draw.rect(dash_surface, (50, 50, 50), (bar_x, v_bar_y, bar_width, bar_height), border_radius=5)
+                pygame.draw.rect(dash_surface, (0, 255, 255), (bar_x, v_bar_y, int(bar_width * vesicle_pct), bar_height), border_radius=5)
+                pygame.draw.rect(dash_surface, (200, 200, 200), (bar_x, v_bar_y, bar_width, bar_height), 2, border_radius=5)
+                dash_surface.blit(lbl_font.render(f"VESICLES: {int(vesicle_pct*100)}%", True, (255, 255, 255)), (bar_x, v_bar_y + 22))
+
+                # Sleep Pressure (Adenosine) & Health Bars
+                sleep_pressure_pct = min(1.0, np.mean(env.adenosine_pool) / 200.0)
+                a_bar_x = bar_x - bar_width - 15
+                pygame.draw.rect(dash_surface, (50, 50, 50), (a_bar_x, bar_y, bar_width, bar_height), border_radius=5)
+                pygame.draw.rect(dash_surface, (100, 200, 255), (a_bar_x, bar_y, int(bar_width * sleep_pressure_pct), bar_height), border_radius=5)
+                pygame.draw.rect(dash_surface, (200, 200, 200), (a_bar_x, bar_y, bar_width, bar_height), 2, border_radius=5)
+                dash_surface.blit(lbl_font.render(f"SLEEP PRESSURE: {int(sleep_pressure_pct*100)}%", True, (255, 255, 255)), (a_bar_x, bar_y + 22))
+
+                hp_pct = max(0.0, min(1.0, env.worm_health[0] / 100.0))
+                pygame.draw.rect(dash_surface, (50, 50, 50), (a_bar_x, v_bar_y, bar_width, bar_height), border_radius=5)
+                pygame.draw.rect(dash_surface, (50, 255, 100), (a_bar_x, v_bar_y, int(bar_width * hp_pct), bar_height), border_radius=5)
+                pygame.draw.rect(dash_surface, (200, 200, 200), (a_bar_x, v_bar_y, bar_width, bar_height), 2, border_radius=5)
+                dash_surface.blit(lbl_font.render(f"HEALTH: {env.worm_health[0]:.1f}%", True, (255, 255, 255)), (a_bar_x, v_bar_y + 22))
+
+                # 8. Render Forensic Brain Network
+                ui_grid_width = int(math.sqrt(blueprint.num_neurons))
+                ui_margin_x = 50
+                ui_margin_y = 190 
+                ui_spacing_x = min(100, 800 // max(1, ui_grid_width)) 
+                ui_spacing_y = min(100, 800 // max(1, ui_grid_width)) 
+
+                draw_activation_heatmap(dash_surface, env.activations, env.calcium, 250, 5)
+                draw_gap_junctions(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
+                draw_network(dash_surface, env.neuron_health, env.activations, env.weights, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
+                draw_telemetry_pods(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
+
+            screen.blit(sim_surface, (0, 0))
+            screen.blit(dash_surface, (int(env_blueprint.width), 0))
+            pygame.display.flip()
+            clock.tick(30)
+
+    pygame.quit()
+
+if __name__ == "__main__":
+    if args.shm_monitor is not None:
+        run_shm_monitor(
+            client_id=args.shm_monitor, blueprint=blueprint, env_blueprint=env_blueprint, args=args,
+            screen=screen, sim_surface=sim_surface, dash_surface=dash_surface, clock=clock
+        )
+        sys.exit(0)
+    run_main_visualizer()

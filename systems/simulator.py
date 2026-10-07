@@ -144,6 +144,10 @@ def fast_physics_step(
         env_width, env_height, ambient_temp, env_params[1]
     )
 
+    p_embryo = physio_dna[18] if len(physio_dna) > 18 else 150.0
+    p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
+    min_maturation_age = p_embryo + p_juv
+
     (
         is_dead, death_reason_code, meal_triggered,
         touch_l, touch_r, pain_l, pain_r, _unused_bird_attacking,
@@ -165,7 +169,7 @@ def fast_physics_step(
         bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
         hot_sensor_indices, cold_sensor_indices, ambient_temp,
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
-        bite_power, has_bite_actuator
+        bite_power, has_bite_actuator, min_maturation_age
     )
 
     #inputs[idx_eye_l] = eye_l_activation
@@ -288,7 +292,7 @@ def fast_physics_step(
         is_dead = True
         death_reason_code = 4
 
-    if frames_lived == 150:
+    if frames_lived == int(p_embryo):
         dist_from_spawn = math.sqrt((worm_x[0] - spawn_x[0])**2 + (worm_y[0] - spawn_y[0])**2)
         if dist_from_spawn < 5.0:
             is_dead = True
@@ -321,10 +325,12 @@ def fast_physics_step(
 # --- 4. THE ENVIRONMENT WRAPPER (THE FACADE) ---
 # =====================================================================
 class WormEnvironment:
-    def __init__(self, dna, blueprint, curriculum, starting_yolk, env_blueprint, curriculum_tier=0):
+    def __init__(self, dna, blueprint, curriculum, starting_yolk=1000.0, env_blueprint=None, curriculum_tier=0):
         self.blueprint = blueprint
         self.curriculum = curriculum
         self.curriculum_tier = curriculum_tier
+        if env_blueprint is None:
+            env_blueprint = EnvironmentBlueprint()
         self.env = env_blueprint
         self.dna = np.copy(dna)
         self.activations = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
@@ -334,6 +340,8 @@ class WormEnvironment:
         self.metabolic_waste = np.zeros(self.blueprint.num_neurons, dtype=np.float64)  
         self.resurrected_domains = np.zeros(self.blueprint.num_neurons, dtype=np.int32)
         self.physio_dna = self.dna[self.blueprint.synapse_count:].copy()
+        if len(self.physio_dna) < len(self.blueprint.physio_start):
+            self.physio_dna = np.concatenate((self.physio_dna, self.blueprint.physio_start[len(self.physio_dna):].copy()))
         self.env_params = self.env.env_params
         self.worm_decay = self.physio_dna[1]
         self.worm_cpg = max(1, int(self.physio_dna[2]))
@@ -486,7 +494,9 @@ class WormEnvironment:
         # =================================================================
         self.eggs = []               # List of active LocalEgg entities
         self.hatched_pool = []       # Viable hatched offspring ready for adoption
-        self.egg_cooldown = 300      # Juvenile maturation period: refractory delay before first oviposition
+        p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
+        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 150.0
+        self.egg_cooldown = int(p_emb + p_juv)  # Juvenile maturation period: refractory delay before first oviposition
         self.next_egg_id = 1
         self.eggs_laid_total = 0
         self.eggs_hatched_total = 0
@@ -558,7 +568,9 @@ class WormEnvironment:
         self.sac_gaba.fill(0.0)
         self.neuron_fatigue.fill(0.0)
         self.synaptic_tags.fill(0.0)
-        self.egg_cooldown = 300
+        p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
+        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 150.0
+        self.egg_cooldown = int(p_emb + p_juv)
         return self
 
     def compile_sparse_matrices(self):
@@ -589,7 +601,7 @@ class WormEnvironment:
 
     def step_motor(self, fast_mode=True):
         """Sequential in-process pipeline: Step 3 - Motor Hub & Actuator Processing."""
-        return self.motor_l, self.motor_r, self.bite_power
+        return self.is_dead, self.death_reason, False, False
 
     def step_sequential(self, fast_mode=True):
         """
@@ -678,7 +690,9 @@ class WormEnvironment:
         # ====================================================================
         # STAGE 1 CULMINATION: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
         # ====================================================================
-        if self.frames_lived == 150:
+        p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
+        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 150.0
+        if self.frames_lived == int(p_emb):
             pruned_count, surviving_count = apply_the_harrowing(
                 self.blueprint.num_neurons,
                 self.weights,
@@ -701,13 +715,14 @@ class WormEnvironment:
         SURPLUS_THRESHOLD = 0.70 * self.max_stomach
         REPRODUCTIVE_TAX = 0.35 * self.max_stomach
 
-        MIN_MATURATION_AGE = 300  # Stage 3 Adult Lifecycle
+        MIN_MATURATION_AGE = int(p_emb + p_juv)  # Stage 3 Adult Lifecycle
         if self.frames_lived >= MIN_MATURATION_AGE and self.stomach[0] >= SURPLUS_THRESHOLD and self.egg_cooldown <= 0:
             self.stomach[0] -= REPRODUCTIVE_TAX
             self.egg_cooldown = 250  # Enforce resting period between clutches
 
             offspring_dna = mutate_dna(self.dna, self.blueprint, self.curriculum, self.curriculum_tier)
-            new_egg = LocalEgg(self.next_egg_id, self.worm_x[0], self.worm_y[0], offspring_dna, max_timer=300)
+            offspring_emb = offspring_dna[self.blueprint.synapse_count + 18] if len(offspring_dna) > self.blueprint.synapse_count + 18 else p_emb
+            new_egg = LocalEgg(self.next_egg_id, self.worm_x[0], self.worm_y[0], offspring_dna, max_timer=int(offspring_emb))
             self.next_egg_id += 1
             self.eggs.append(new_egg)
             self.eggs_laid_total += 1

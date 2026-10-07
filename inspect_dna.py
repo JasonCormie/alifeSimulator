@@ -69,7 +69,9 @@ def inspect(tier_id, species_file, explicit_file):
 
         # Split Structural Matrix from Physiological Genome
         structural_weights = dna[:num_synapses].reshape(num_neurons, num_neurons)
-        physio_dna = dna[num_synapses:]
+        physio_dna = dna[num_synapses:].copy()
+        if len(physio_dna) < len(blueprint.physio_start):
+            physio_dna = np.concatenate((physio_dna, blueprint.physio_start[len(physio_dna):].copy()))
 
         # Extract Biophysics Array
         if hasattr(blueprint, 'node_biophysics_type'):
@@ -291,9 +293,17 @@ def inspect(tier_id, species_file, explicit_file):
         print()
 
         # C. Inhibitory Maturation: 5a,3a-THPROG Decay & Fast mIPSC Kinetics
-        print("  💊 Inhibitory Maturation & Neurosteroid Decay (5α,3α-THPROG):")
-        for f, lbl in [(150, "Stage 2 Start"), (225, "Stage 2 Mid  "), (300, "Stage 3 Adult")]:
-            thprog = max(0.0, min(1.0, 1.0 - ((f - 150.0) / 150.0))) if f < 300 else 0.0
+        p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
+        p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
+        p_adult = p_emb + p_juv
+        sample_frames = [
+            (int(p_emb), "Stage 2 Start"),
+            (int(p_emb + 0.5 * p_juv), "Stage 2 Mid  "),
+            (int(p_adult), "Stage 3 Adult")
+        ]
+        print(f"  💊 Inhibitory Maturation & Neurosteroid Decay (5α,3α-THPROG) [Embryo: {p_emb:.1f}f, Juvenile: {p_juv:.1f}f, Adult: {p_adult:.1f}f]:")
+        for f, lbl in sample_frames:
+            thprog = max(0.0, min(1.0, 1.0 - ((f - p_emb) / max(1.0, p_juv)))) if f < p_adult else 0.0
             tau_m = 5.0 + (20.0 * thprog)
             allo_m = 1.0 + (1.2 * thprog)
             mode = "Slow Juvenile mIPSC (Broad Window)" if thprog > 0.5 else ("Kinetic Acceleration" if thprog > 0 else "Fast Precision mIPSC (Crisp Shunt)")
@@ -317,8 +327,8 @@ def inspect(tier_id, species_file, explicit_file):
         print(f"    • Dentate Gyrus Allocation   : {len(dg_nodes)} GCs ({len(dg_core1)} in CORE1 [Mature Cohort], {len(dg_core2)} in CORE2 [abGC Cohort])")
         print(f"    • Neurogenesis Domains       : {', '.join(neuro_domain_names)} (Domains {neuro_domain_indices})")
         print("    • Stage 2 Excitability Curve :")
-        for f, lbl in [(150, "Stage 2 Start"), (225, "Stage 2 Mid  "), (300, "Stage 3 Adult")]:
-            nr2a_mat = (f - 150.0) / 150.0 if f < 300 else 1.0
+        for f, lbl in sample_frames:
+            nr2a_mat = (f - p_emb) / max(1.0, p_juv) if f < p_adult else 1.0
             immature_scale = 0.85 + (0.95 * nr2a_mat)
             mature_scale = 1.80
             print(f"      - Frame {f:3d} ({lbl}): Immature abGC Thresh = {immature_scale:.2f}x | Mature GC Thresh = {mature_scale:.2f}x | abGC Plasticity = 2.20x")
@@ -332,11 +342,13 @@ def inspect(tier_id, species_file, explicit_file):
             label = gene_labels[i] if i < len(gene_labels) else f"Gene_Index_{i}"
             # Annotate critical Stage 2 / Stage 3 ontogenetic drivers
             flag = ""
-            if i == 2:   flag = "[CPG Basal Rhythm]"
-            elif i == 7: flag = "[GABA Depol/Inhib Switch Thresh]"
-            elif i == 9: flag = "[Apoptosis Calcium Ceiling]"
+            if i == 2:    flag = "[CPG Basal Rhythm]"
+            elif i == 7:  flag = "[GABA Depol/Inhib Switch Thresh]"
+            elif i == 9:  flag = "[Apoptosis Calcium Ceiling]"
             elif i == 17: flag = "[Hunger Veto / Fear Override]"
-            print(f"  -> {label:<26}: {val:>8.4f}  {flag}")
+            elif i == 18: flag = "[Embryonic Development Period]"
+            elif i == 19: flag = "[Juvenile Plasticity Period / Critical Window]"
+            print(f"  -> {label:<28}: {val:>8.4f}  {flag}")
         print()
 
         # --- 9. WIRING ECONOMY (CAJAL'S LAW) ---

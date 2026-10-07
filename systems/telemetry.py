@@ -17,12 +17,22 @@ class TelemetryLogger:
     4. Backwards-compatible chemical logging interface for visualizer HUD.
     """
 
-    def __init__(self, filename="chem_log.csv", diag_filename="diagnostic_telemetry.csv"):
+    def __init__(self, filename="chem_log.csv", diag_filename="diagnostic_telemetry.csv", csv_path=None):
+        if csv_path is not None:
+            filename = csv_path
         self.filename = filename
         self.diag_filename = diag_filename
-        self.prev_weights = None
+        self.weights_snapshot = None
         self.excitotoxicity_warnings = []
         self.gradient_warnings = []
+
+    @property
+    def prev_weights(self):
+        return self.weights_snapshot
+
+    @prev_weights.setter
+    def prev_weights(self, val):
+        self.weights_snapshot = val
 
         # 1. Initialize Legacy Chemical Log Header
         if not os.path.exists(self.filename):
@@ -122,14 +132,18 @@ class TelemetryLogger:
                 "total_nodes": len(domain_nodes)
             })
 
-        return domain_diagnostics
+        global_max_ca = max([d["max_ca"] for d in domain_diagnostics]) if domain_diagnostics else 0.0
+        return domain_diagnostics, global_max_ca
 
-    def compute_weight_gradients(self, env):
+    def compute_weight_gradients(self, env_or_weights):
         """
         Monitors synaptic weight delta gradients (ΔW) across layers to diagnose
         exploding weights, NaN array states, or vanishing plasticity.
         """
-        curr_weights = env.weights
+        if hasattr(env_or_weights, 'weights'):
+            curr_weights = env_or_weights.weights
+        else:
+            curr_weights = env_or_weights
         self.gradient_warnings.clear()
 
         # Check for NaN / Inf corruption
@@ -168,10 +182,14 @@ class TelemetryLogger:
         return {
             "max_delta_w": max_delta,
             "mean_delta_w": mean_delta,
+            "max_delta": max_delta,
+            "mean_delta": mean_delta,
             "grad_norm_l2": grad_norm_l2,
             "max_abs_w": max_abs_w,
             "is_exploding": is_exploding,
-            "is_nan_inf": is_nan or is_inf
+            "exploding_weights": is_exploding,
+            "is_nan_inf": is_nan or is_inf,
+            "nan_inf_found": is_nan or is_inf
         }
 
     def compute_localized_atp_burn(self, env, blueprint):
@@ -217,18 +235,25 @@ class TelemetryLogger:
                 "mean_node_burn": float(np.mean(node_atp_burn[domain_nodes]))
             })
 
+        max_node_idx = int(np.argmax(node_atp_burn))
         return {
+            "total_nodes": num_neurons,
             "total_atp_burn": float(np.sum(node_atp_burn)),
+            "mean_atp_burn": float(np.mean(node_atp_burn)),
             "max_node_burn": float(np.max(node_atp_burn)),
+            "max_atp_burn": float(np.max(node_atp_burn)),
+            "max_node_idx": max_node_idx,
             "domain_summaries": domain_atp_summary
         }
 
-    def log_diagnostic_frame(self, env, blueprint, frames_lived):
+    def log_diagnostic_frame(self, env, blueprint, frames_lived=0, frame=None):
         """
         Executes complete diagnostic pipeline:
         Records domain E/I ratios, [Ca2+]d transients, ΔW gradients, and ATP burn to CSV.
         """
-        ei_metrics = self.compute_domain_ei_ratios(env, blueprint)
+        if frame is not None:
+            frames_lived = frame
+        ei_metrics, global_max_ca = self.compute_domain_ei_ratios(env, blueprint)
         grad_metrics = self.compute_weight_gradients(env)
         atp_metrics = self.compute_localized_atp_burn(env, blueprint)
 
@@ -253,5 +278,6 @@ class TelemetryLogger:
             "gradient_metrics": grad_metrics,
             "atp_metrics": atp_metrics,
             "excitotoxicity_warnings": list(self.excitotoxicity_warnings),
-            "gradient_warnings": list(self.gradient_warnings)
+            "gradient_warnings": list(self.gradient_warnings),
+            "excitotoxicity_alert": len(self.excitotoxicity_warnings) > 0
         }
