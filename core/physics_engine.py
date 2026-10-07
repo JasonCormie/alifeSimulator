@@ -469,7 +469,8 @@ def physics_step(
     
     # Active Bite Mechanics
     bite_power,
-    has_bite_actuator
+    has_bite_actuator,
+    min_maturation_age=300.0
 ):
     p_smell_falloff = env_params[0]
     p_eat_dist      = env_params[1]
@@ -601,7 +602,7 @@ def physics_step(
                 # Frontal mouth arc (+/- 60 degrees)
                 if abs(angle_diff) < 1.047:
                     can_eat = False
-                    if frames_lived < 300:
+                    if frames_lived < min_maturation_age:
                         # Embryonic / Juvenile: Passive feeding on contact
                         can_eat = True
                     else:

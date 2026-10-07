@@ -68,6 +68,8 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum):
     num_synapses = blueprint.num_neurons * blueprint.num_neurons
     synapses_1d = dna[:num_synapses].copy()
     physio_dna = dna[num_synapses:].copy()
+    if len(physio_dna) < len(blueprint.physio_start):
+        physio_dna = np.concatenate((physio_dna, blueprint.physio_start[len(physio_dna):].copy()))
 
     brain_matrix = synapses_1d.reshape((blueprint.num_neurons, blueprint.num_neurons))
 
@@ -123,6 +125,8 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     num_synapses = blueprint.num_neurons * blueprint.num_neurons
     synapses_1d = dna[:num_synapses].copy()
     physio_dna = dna[num_synapses:].copy()
+    if len(physio_dna) < len(blueprint.physio_start):
+        physio_dna = np.concatenate((physio_dna, blueprint.physio_start[len(physio_dna):].copy()))
     
     # --- PHASE 1: CHAOS (Apply Mutations) ---
     

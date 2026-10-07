@@ -25,6 +25,8 @@ IDX_NEURO_PROB = 14
 IDX_NEURO_DEMD = 15
 IDX_FEAR_GABA  = 16
 IDX_HUNGERVETO = 17
+IDX_EMBRYONIC_DUR = 18
+IDX_JUVENILE_DUR = 19
 
 PROFILE_MAP = {
     "CANONICAL_LIF": 0,
@@ -387,10 +389,10 @@ class OrganismBlueprint:
         return []
 
     def _build_genome_bounds(self):
-        """Defines the 18-gene Unified Genome boundaries."""
-        self.physio_min = np.array([0.0001, 0.001, 0.01, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 0.1, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 0.05, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5], dtype=np.float64)
+        """Defines the 20-gene Unified Genome boundaries."""
+        self.physio_min = np.array([0.0001, 0.001, 0.01, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 0.1, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1000.0], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 0.05, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 150.0], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -442,7 +444,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 18-gene physiological alleles."""
+        """Returns descriptive human labels for the 20-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -461,6 +463,8 @@ class OrganismBlueprint:
             "Neurogenesis Prob",
             "Neurogenesis Demand",
             "GABA Fear Threshold",
-            "Hunger Fear Override"
+            "Hunger Fear Override",
+            "Embryonic Duration (Frames)",
+            "Juvenile Duration (Frames)"
         ]
         return gene_names

@@ -286,6 +286,11 @@ def brain_step(
     p_neuro_demand       = physio_dna[15]
     fear_threshold       = physio_dna[16]
     hunger_veto_strength = float(physio_dna[17])
+    p_embryonic_dur      = physio_dna[18] if len(physio_dna) > 18 else 150.0
+    p_juvenile_dur       = physio_dna[19] if len(physio_dna) > 19 else 150.0
+    emb_dur              = max(1.0, p_embryonic_dur)
+    juv_dur              = max(1.0, p_juvenile_dur)
+    adult_thresh         = emb_dur + juv_dur
     next_activations = np.zeros(num_neurons, dtype=np.float64)
     signals_in = np.zeros(num_neurons, dtype=np.float64)
 
@@ -298,16 +303,16 @@ def brain_step(
     is_rem = (vlpo_state[0] == 2)
     
     # ====================================================================
-    # ONTOGENETIC LIFE STAGES (0-150: Embryonic, 150-300: Juvenile, 300+: Adult)
+    # ONTOGENETIC LIFE STAGES (0-emb_dur: Embryonic, emb_dur-adult_thresh: Juvenile, adult_thresh+: Adult)
     # ====================================================================
-    is_embryonic = (frames_lived < 150)
-    is_juvenile = (frames_lived >= 150 and frames_lived < 300)
-    is_adult = (frames_lived >= 300)
+    is_embryonic = (frames_lived < emb_dur)
+    is_juvenile = (frames_lived >= emb_dur and frames_lived < adult_thresh)
+    is_adult = (frames_lived >= adult_thresh)
 
     # Subunit kinetic interpolation for Juvenile transition (0.0 = NR2B, 1.0 = NR2A)
     nr2a_maturation = 0.0
     if is_juvenile:
-        nr2a_maturation = (frames_lived - 150.0) / 150.0
+        nr2a_maturation = (frames_lived - emb_dur) / juv_dur
     elif is_adult:
         nr2a_maturation = 1.0
 
@@ -315,13 +320,13 @@ def brain_step(
     # During Stage 1 and early Stage 2, high endogenous 5a,3a-THPROG (allopregnanolone)
     # positively allosterically modulates GABA_A channels, producing prolonged, slow-decaying
     # miniature inhibitory postsynaptic currents (mIPSCs) with wide coincidence windows.
-    # Across Stage 2 Juvenile Critical Period (frames 150-300), 5a,3a-THPROG scales down from 1.0 to 0.0,
+    # Across Stage 2 Juvenile Critical Period, 5a,3a-THPROG scales down from 1.0 to 0.0,
     # accelerating mIPSC deactivation kinetics from slow juvenile kinetics (~25 ms) to fast adult kinetics (~5 ms).
     thprog_level = 0.0
     if is_embryonic:
         thprog_level = 1.0
     elif is_juvenile:
-        thprog_level = 1.0 - ((frames_lived - 150.0) / 150.0)
+        thprog_level = 1.0 - ((frames_lived - emb_dur) / juv_dur)
     else:
         thprog_level = 0.0
 
@@ -340,7 +345,7 @@ def brain_step(
     inhibition = np.sum(activations) * p_global_inhib
     if is_embryonic:
         # Immature interneurons possess immature KCC2 expression; global inhibition scales with development
-        inhibition *= (frames_lived / 150.0)
+        inhibition *= (frames_lived / emb_dur)
     else:
         # Allosteric neurosteroid modulation amplifies early juvenile tonic inhibition
         inhibition *= (1.0 + (0.5 * thprog_level))
@@ -571,16 +576,16 @@ def brain_step(
         # ================================================================
         # ONTOGENETIC GABA KINETICS (NKCC1 > KCC2 DEVELOPMENTAL TRAJECTORY)
         # ================================================================
-        # Stage 1 Embryonic/Fetal (Frames 0-150):
+        # Stage 1 Embryonic/Fetal (Frames 0 to emb_dur):
         # High NKCC1 relative to KCC2 maintains elevated [Cl-]i.
         # GABA receptor activation causes Cl- efflux, depolarizing the soma (dV > 0).
         # This acts as an excitatory, trophic growth signal promoting Ca2+ influx & survival.
-        # At frame 150, KCC2 upregulation shifts E_Cl negative, transitioning GABA
+        # At frame emb_dur, KCC2 upregulation shifts E_Cl negative, transitioning GABA
         # into canonical hyperpolarizing inhibition for Stage 2 & Stage 3.
         tot_gaba = gaba_applied + ambient_gaba[d]
         if is_embryonic:
-            stage1_progress = frames_lived / 150.0
-            # Continuous polarity inversion: +1.0 at frame 0 -> 0.0 at frame 75 -> -1.0 at frame 150
+            stage1_progress = frames_lived / emb_dur
+            # Continuous polarity inversion: +1.0 at frame 0 -> 0.0 at midpoint -> -1.0 at emb_dur
             gaba_polarity = 1.0 - (2.0 * stage1_progress)
             signal_in += tot_gaba * gaba_polarity
             
