@@ -85,6 +85,10 @@ def main():
     serotonin = np.zeros(num_domains, dtype=np.float64)
     norepinephrine = np.zeros(num_domains, dtype=np.float64)
     acetylcholine = np.ones(num_domains, dtype=np.float64)
+    domain_calcium = np.zeros(num_domains, dtype=np.float64)
+    domain_potassium = np.full(num_domains, 4.0, dtype=np.float64)
+    domain_lactate = np.full(num_domains, 1.5, dtype=np.float64)
+    domain_ip3 = np.zeros(num_domains, dtype=np.float64)
     melatonin = np.zeros(1, dtype=np.float64)
     coma_counter = np.zeros(1, dtype=np.int64)
     refractory_timers = np.zeros(num_neurons, dtype=np.float64)
@@ -389,12 +393,19 @@ def main():
                                 damping = max(0.0, 1.0 - (serotonin[node_to_domain[node_id]] * 0.5))
                                 accumulated_intents[m_i] += activations[node_id] * damping
 
+                        for d in range(num_domains):
+                            d_nodes = blueprint.astrocyte_domains[d] if d < len(blueprint.astrocyte_domains) else []
+                            if len(d_nodes) > 0:
+                                domain_calcium[d] = float(np.mean(calcium[d_nodes]))
+
                         syncytium_step(
                             num_domains, blueprint.syncytium_adjacency,
                             dopamine, serotonin, norepinephrine, acetylcholine,
                             ambient_gaba, adenosine_pool,
                             stomach, blueprint.max_stomach, vlpo_state,
-                            6
+                            6,
+                            domain_calcium, blueprint.seizure_threshold,
+                            domain_potassium, domain_lactate, domain_ip3
                         )
 
                         # Average motor intents across the 6 temporal integration sub-steps

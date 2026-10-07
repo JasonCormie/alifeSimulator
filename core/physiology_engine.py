@@ -174,40 +174,90 @@ def syncytium_step(
     num_domains, syncytium_adjacency, 
     dopamine, serotonin, norepinephrine, acetylcholine, 
     ambient_gaba, adenosine_pool, stomach, max_stomach_val, vlpo_state, 
-    ticks_to_simulate
+    ticks_to_simulate,
+    domain_calcium=None, p_seiz_thresh=1.5,
+    domain_potassium=None, domain_lactate=None, domain_ip3=None
 ):
     """
-    SECONDARY ROUTER: Handles all slow biochemical diffusion across the Astrocyte Gap Junction network.
+    SECONDARY ROUTER: Handles slow biochemical diffusion across:
+    1. Extracellular Volume Transmission (diffuse monoamines: DA, 5-HT, NE, ACh).
+    2. Astrocyte Gap Junction Connexin 43/30 Syncytium (K+ spatial buffering via Kir4.1, 
+       lactate shuttling via ANLS, IP3 second messengers, ambient GABA, and adenosine).
     Decoupled from the high-speed SNN electrical loop to allow asynchronous batch processing.
     """
     for _ in range(ticks_to_simulate):
         base_P = 0.15 if vlpo_state[0] > 0 else 0.05
         if stomach[0] < (max_stomach_val * 0.1):
             base_P = 0.0
-            
+
+        # ====================================================================
+        # 1. EXTRACELLULAR VOLUME TRANSMISSION (Monoamines: DA, 5-HT, NE, ACh)
+        # Diffuses across adjacent extracellular space independently of glial gap junction fire doors.
+        # ====================================================================
+        vol_P = 0.02 if vlpo_state[0] > 0 else 0.01
+        for d1 in range(num_domains):
+            for d2 in range(d1 + 1, num_domains):
+                if syncytium_adjacency[d1, d2] == 1:
+                    diff_da = (dopamine[d1] - dopamine[d2]) * vol_P
+                    dopamine[d1] -= diff_da
+                    dopamine[d2] += diff_da
+                    
+                    diff_se = (serotonin[d1] - serotonin[d2]) * vol_P
+                    serotonin[d1] -= diff_se
+                    serotonin[d2] += diff_se
+                    
+                    diff_ne = (norepinephrine[d1] - norepinephrine[d2]) * vol_P
+                    norepinephrine[d1] -= diff_ne
+                    norepinephrine[d2] += diff_ne
+                    
+                    diff_ach = (acetylcholine[d1] - acetylcholine[d2]) * vol_P
+                    acetylcholine[d1] -= diff_ach
+                    acetylcholine[d2] += diff_ach
+
+        # ====================================================================
+        # 2. ASTROCYTE GAP JUNCTION SYNCYTIUM (Connexin 43/30 Channels)
+        # Routes authentic physiological substrates:
+        # - Kir4.1 Potassium (K+) spatial buffering
+        # - Astrocyte-Neuron Lactate Shuttle (ANLS) energy distribution
+        # - Intracellular IP3 second messengers
+        # - Ambient GABA & Adenosine metabolic pools
+        # Gated by the Biophysical Fire Door (severed upon seizure-level calcium or high NE).
+        # ====================================================================
         if base_P > 0.0:
             for d1 in range(num_domains):
                 for d2 in range(d1 + 1, num_domains):
                     if syncytium_adjacency[d1, d2] == 1:
-                        diff_da = (dopamine[d1] - dopamine[d2]) * base_P
-                        dopamine[d1] -= diff_da
-                        dopamine[d2] += diff_da
+                        # Biophysical Fire Door Protocol:
+                        # Decouple gap junctions if either domain has seizure-level intracellular calcium
+                        # or high Norepinephrine (> 0.5), quarantining local excitotoxicity.
+                        is_calcium_toxic = False
+                        if domain_calcium is not None:
+                            if domain_calcium[d1] > p_seiz_thresh or domain_calcium[d2] > p_seiz_thresh:
+                                is_calcium_toxic = True
                         
-                        diff_se = (serotonin[d1] - serotonin[d2]) * base_P
-                        serotonin[d1] -= diff_se
-                        serotonin[d2] += diff_se
-                        
-                        diff_ne = (norepinephrine[d1] - norepinephrine[d2]) * base_P
-                        norepinephrine[d1] -= diff_ne
-                        norepinephrine[d2] += diff_ne
-                        
-                        diff_ach = (acetylcholine[d1] - acetylcholine[d2]) * base_P
-                        acetylcholine[d1] -= diff_ach
-                        acetylcholine[d2] += diff_ach
-                        
-                        if norepinephrine[d1] > 0.5 or norepinephrine[d2] > 0.5:
+                        if is_calcium_toxic or norepinephrine[d1] > 0.5 or norepinephrine[d2] > 0.5:
                             continue 
                         
+                        # Authentic Gap Junction Substrates:
+                        # A. Kir4.1 Potassium (K+) Spatial Buffering
+                        if domain_potassium is not None:
+                            diff_k = (domain_potassium[d1] - domain_potassium[d2]) * base_P
+                            domain_potassium[d1] -= diff_k
+                            domain_potassium[d2] += diff_k
+                        
+                        # B. Astrocyte-Neuron Lactate Shuttle (ANLS)
+                        if domain_lactate is not None:
+                            diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * base_P
+                            domain_lactate[d1] -= diff_lac
+                            domain_lactate[d2] += diff_lac
+                        
+                        # C. Intracellular IP3 Second Messengers
+                        if domain_ip3 is not None:
+                            diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * base_P
+                            domain_ip3[d1] -= diff_ip3
+                            domain_ip3[d2] += diff_ip3
+                        
+                        # D. Ambient GABA & Adenosine Pools
                         diff_gaba = (ambient_gaba[d1] - ambient_gaba[d2]) * base_P
                         ambient_gaba[d1] -= diff_gaba
                         ambient_gaba[d2] += diff_gaba
@@ -1023,7 +1073,12 @@ def brain_step(
         hunger_panic = orexin_level * 50.0
         thermal_modifier = (avg_cold * 100.0) - (avg_hot * 30.0)
         
-        dynamic_sleep_thresh = max(20.0, p_sleep_thresh + hunger_panic + thermal_modifier - circadian_relief)
+        # Histaminergic ARAS Wake Driver (TMN / HDC):
+        # Sustains baseline cognitive arousal and resists premature sleep transitions.
+        histamine_level = min(1.0, 0.40 * (1.0 - melatonin[0]) + 0.60 * orexin_level)
+        histamine_arousal = histamine_level * 40.0
+        
+        dynamic_sleep_thresh = max(20.0, p_sleep_thresh + hunger_panic + thermal_modifier + histamine_arousal - circadian_relief)
         
         if mean_adenosine > dynamic_sleep_thresh:
             vlpo_state[0] = 1
@@ -1043,9 +1098,11 @@ def brain_step(
         
         melatonin[0] = max(0.0, melatonin[0] - 0.01)
         
-        if frames_lived % 50 == 0:
-            for d in range(num_domains):        
-                norepinephrine[d] = 0.5 
+        # Smooth sinusoidal infraslow noradrenergic vasomotor oscillations (~50 frames rhythm)
+        # Drives coordinated vascular pumping through interstitial space during NREM sleep.
+        infraslow_wave = 0.25 * (1.0 + math.sin(frames_lived * (2.0 * math.pi / 50.0)))
+        for d in range(num_domains):
+            norepinephrine[d] = max(norepinephrine[d], infraslow_wave)
 
         if mean_adenosine <= 5.0 or stomach[0] <= 0.0 or orexin_level > 0.95 or avg_cold > 0.7:
             for d in range(num_domains): 
@@ -1112,7 +1169,7 @@ def brain_step(
     for d in range(num_domains):
         wash_multiplier = 1.0
         if is_nrem:
-            wash_multiplier = min(1.0, 0.95 + (norepinephrine[d] * 0.05))
+            wash_multiplier = max(0.2, 0.95 - (norepinephrine[d] * 0.40))
             adenosine_pool[d] = max(0.0, adenosine_pool[d] - (1.0 + norepinephrine[d] * 2.0))
         
         start = domain_offsets[d]

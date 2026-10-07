@@ -1003,13 +1003,23 @@ def run_shm_monitor(client_id, blueprint, env_blueprint, args, screen, sim_surfa
 
 
 def run_main_visualizer():
-    global SHOW_VISION_HEATMAP
+    global SHOW_VISION_HEATMAP, env, initial_dna
     SHOW_THREE_PANEL = args.three_panel
     cpg_wave_history = [0.0] * 60
+    fast_mode = False
+
+    spawn_x = env.worm_x[0]
+    spawn_y = getattr(env, 'worm_y', [env_blueprint.height / 2])[0]
     max_x = spawn_x
     min_x = spawn_x
     max_y = spawn_y
     min_y = spawn_y
+    max_distance_traveled = 0.0
+
+    food_eaten_count = 0
+    bird_attack_count = 0
+    last_stomach = env.stomach[0]
+    last_health = float(np.mean(env.neuron_health))
 
     # STREAMING_CHUNK:Executing JIT compilation and warmup screen... 
     screen.fill((20, 20, 20))

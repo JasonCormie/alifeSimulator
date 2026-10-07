@@ -370,6 +370,12 @@ class WormEnvironment:
         self.norepinephrine = np.zeros(nd, dtype=np.float64)
         self.acetylcholine = np.ones(nd, dtype=np.float64)
         
+        # Authentic Connexin 43/30 Syncytial Substrates & Biophysical Fire Door Arrays
+        self.domain_calcium = np.zeros(nd, dtype=np.float64)
+        self.domain_potassium = np.full(nd, 4.0, dtype=np.float64)
+        self.domain_lactate = np.full(nd, 1.5, dtype=np.float64)
+        self.domain_ip3 = np.zeros(nd, dtype=np.float64)
+        
         # Endocrine and Somatic State
         self.stomach = np.array([self.starting_yolk], dtype=np.float64)
         self.melatonin = np.zeros(1, dtype=np.float64)
@@ -678,13 +684,21 @@ class WormEnvironment:
             self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force
         )
         
+        # Update domain-level intracellular calcium for the Biophysical Fire Door
+        for d in range(self.num_domains):
+            d_nodes = self.blueprint.astrocyte_domains[d] if d < len(self.blueprint.astrocyte_domains) else []
+            if len(d_nodes) > 0:
+                self.domain_calcium[d] = float(np.mean(self.calcium[d_nodes]))
+
         if self.frames_lived % 6 == 0:
             syncytium_step(
                 self.num_domains, self.blueprint.syncytium_adjacency,
                 self.dopamine, self.serotonin, self.norepinephrine, self.acetylcholine,
                 self.ambient_gaba, self.adenosine_pool,
                 self.stomach, self.max_stomach, self.vlpo_state,
-                6  
+                6,
+                self.domain_calcium, self.blueprint.seizure_threshold,
+                self.domain_potassium, self.domain_lactate, self.domain_ip3
             )
 
         # ====================================================================
