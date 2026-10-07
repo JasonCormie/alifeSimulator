@@ -1,112 +1,215 @@
-This glossary documents the biological and neurological systems that have been actively modeled within the Neuro-Glial Worm Engine, translating complex organic functions into high-performance, C-compiled Numba arrays.
+# Neuro-Glial Artificial Life Engine: Biological & Neurological Glossary
+
+This glossary documents the biological and neurological systems that have been actively modeled within the Neuro-Glial Worm Engine, translating complex organic functions into high-performance, C-compiled Numba arrays and data-oriented simulation loops.
 
 ---
 
 ### Part 1: Neurotransmitters & Neuromodulators
 
-**Acetylcholine (ACh) (The Cognitive Conductor)**
-
-* **Biological Function:** An excitatory neuromodulator essential for sustained attention, sensory processing, and memory encoding. It also paradoxically spikes during REM sleep to drive dreaming.
-* **Engine Implementation:** Modeled as acetylcholine[0]. It acts as a strict multiplier on the worm_lr (Learning Rate) and sensory arrays. It is physically suppressed by high Adenosine (simulating "Brain Fog"). During REM sleep, it spikes to 1.0 to enable offline memory consolidation.
+**Acetylcholine (ACh) (The Cognitive Conductor & REM Oscillator)**
+* **Biological Function:** An excitatory and neuromodulatory transmitter essential for sustained attention, sensory gain modulation, synaptic plasticity, and memory encoding. Paradoxically, ACh levels surge during REM sleep to drive vivid dream consolidation while somatic motor commands are silenced.
+* **Engine Implementation:** Modeled as `acetylcholine[0]` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). It acts as an active multiplier on sensory arrays and the global learning rate (`worm_lr`). High adenosine physically suppresses ACh, simulating fatigue-induced "brain fog." During REM sleep, ACh spikes to `1.0` while aminergic drivers are clamped to zero to enable offline memory consolidation.
 
 **Adenosine (The Sleep Pressure Accumulator)**
+* **Biological Function:** A purine nucleoside produced by the hydrolysis of ATP during neural metabolism. It accumulates in extracellular space throughout wakefulness, binding to inhibitory $A_1$ receptors (suppressing cortical and cholinergic wake centers) and excitatory $A_{2A}$ receptors (stimulating the sleep-active VLPO), progressively enforcing homeostatic sleep drive.
+* **Engine Implementation:** Modeled as `adenosine_pool[0]` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). It increments by `0.2` each frame of wakefulness. Once it exceeds the DNA-defined threshold (`act_thresh`), it flips the `vlpo_state` switch to engage sleep coma. During sleep, it decays rapidly as metabolic waste is cleared.
 
-* **Biological Function:** A byproduct of ATP hydrolysis (energy consumption) that accumulates in the extracellular space during wakefulness, binding to A1 receptors to progressively inhibit neural activity and induce sleep pressure.
-* **Engine Implementation:** Modeled as `adenosine_pool[0]`. It increments by `0.2` every active frame the worm spends awake. Once it crosses the DNA-defined `act_thresh`, it triggers the VLPO sleep switch. It is rapidly flushed (decayed) while the worm is asleep.
+**Allopregnanolone / $5\alpha,3\alpha\text{-THPROG}$ (The Juvenile Neurosteroid Plasticity Shield)**
+* **Biological Function:** A potent endogenous neurosteroid synthesized from progesterone that acts as a positive allosteric modulator of $\text{GABA}_A$ receptors. Prolongs miniature inhibitory postsynaptic current (mIPSC) decay kinetics ($\tau_{\text{decay}} \approx 25\text{ ms}$) during early development, maintaining a broad temporal coincidence-detection window that protects juvenile circuits against premature synaptic freezing.
+* **Engine Implementation:** Modeled as `thprog_level` in [core/physiology_engine.py:L324](file:///home/jason/projects/alife/core/physiology_engine.py#L324). Across the Stage 2 Juvenile Critical Period, it linearly scales down from $1.0$ to $0.0$ based on normalized developmental progress $\tau_2$, accelerating mIPSC decay toward crisp adult kinetics ($\tau_{\text{decay}} \approx 5\text{ ms}$) to tighten the temporal window for precise adult learning.
 
-**ATP (Adenosine Triphosphate - Cellular Energy)**
-
-* **Biological Function:** The fundamental molecular currency of intracellular energy transfer, required for all metabolic processes including synaptic transmission and membrane potential maintenance.
-* **Engine Implementation:** Modeled implicitly via the `stomach` array. Every synaptic transmission (firing a node) deducts a micro-fraction of this energy. Astrocytes also consume ATP (`gaba_atp_tax`) to actively clear neurotransmitters from the synaptic cleft.
+**ATP (Adenosine Triphosphate - Cellular Energy Currency)**
+* **Biological Function:** The universal chemical energy currency of cellular metabolism. In the brain, the majority of ATP is expended to maintain electrochemical gradients via the $\text{Na}^+/\text{K}^+$-ATPase pump following action potentials, as well as for neurotransmitter synthesis and glial reuptake.
+* **Engine Implementation:** Modeled implicitly through the organism's `stomach` and metabolic budget. Every action potential, synaptic transmission, and long-range axon incurs an energetic deduction. Astrocytes also pay an explicit ATP tax (`gaba_atp_tax`) to clear glutamate and synthesize GABA brakes in the synaptic cleft.
 
 **Calcium ($Ca^{2+}$) (Action Potentials & Excitotoxicity)**
+* **Biological Function:** An intracellular secondary messenger that rushes through voltage-gated calcium channels during action potentials to trigger vesicle fusion and transmitter exocytosis. Prolonged intracellular accumulation causes mitochondrial failure, protease activation, and necrotic excitotoxicity.
+* **Engine Implementation:** Modeled via the `calcium` array in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). It spikes on somatic firing (`calcium_spike`) and decays linearly (`calcium_decay`). If local domain concentration crosses the lethal threshold of `2.0`, the neuron suffers physical necrosis (`neuron_health -= damage`).
 
-* **Biological Function:** An intracellular ion that floods into a neuron during an action potential, triggering neurotransmitter release. Prolonged high levels lead to excitotoxicity and cell death.
-* **Engine Implementation:** Modeled via the `calcium` array. It spikes upon node activation (`calcium_spike`) and decays linearly (`calcium_decay`). If the local concentration exceeds the lethal threshold of `2.0`, the neuron begins suffering necrosis (physical damage).
+**Dopamine (DA) (The Reward Prediction & Plasticity Gate)**
+* **Biological Function:** A monoaminergic neuromodulator synthesized by the Ventral Tegmental Area (VTA) and Substantia Nigra. Signals reward prediction errors, confers incentive salience, and gates Long-Term Potentiation (LTP) by opening the molecular window for synaptic tagging.
+* **Engine Implementation:** Modeled as `dopamine[0]` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Triggered as a global burst upon caloric ingestion (eating food). Acts as the essential "third factor" in the Neo-Hebbian STDP learning rule, converting transient eligibility tags (`node_traces`) into permanent synaptic weight modifications (`weights += dw`).
 
-**Dopamine (The Reward Broadcast & Plasticity Gate)**
+**Endocannabinoids / Anandamide (AEA) (The Retrograde Social Reinforcer)**
+* **Biological Function:** Lipid neuromodulators synthesized on demand in postsynaptic membranes that travel retrogradely across the synapse to activate presynaptic CB1 receptors, modulating synaptic strength and reinforcing prosocial contact in mesolimbic circuits.
+* **Engine Implementation:** Synthesized in response to concurrent oxytocinergic and dopaminergic activation during conspecific bot interactions. Depresses avoidance reflexes and reinforces approach steering toward social targets.
 
-* **Biological Function:** A neuromodulator released by the VTA that signals reward prediction errors, gates Long-Term Potentiation (LTP), and assigns salience to recent actions.
-* **Engine Implementation:** Modeled via the `dopamine[0]` array. It acts as a global broadcast signal triggered by caloric intake (eating). It functions as the crucial "third factor" in the Neo-Hebbian STDP learning rule, converting lingering `node_traces` (short-term memory) into permanent synaptic `weights`.
+**GABA ($\gamma$-Aminobutyric Acid) (The Primary Inhibitory Brake)**
+* **Biological Function:** The chief inhibitory neurotransmitter of the vertebrate central nervous system. Binds to ionotropic $\text{GABA}_A$ and metabotropic $\text{GABA}_B$ receptors to hyperpolarize the post-synaptic membrane, regulating network oscillation and preventing runaway excitation.
+* **Engine Implementation:** Modeled as localized `ambient_gaba` across each domain in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Astrocytes dynamically release GABA into hyperactive domains to mathematically attenuate outgoing activations (`activation * (1.0 - gaba)`), functioning as an emergency metabolic brake against excitotoxic runaway.
 
-**GABA (gamma-Aminobutyric Acid) (The Inhibitory Brake)**
+**Glutamate (Glu) (The Primary Excitatory Driver & Plasticity Substrate)**
+* **Biological Function:** The primary excitatory neurotransmitter of the central nervous system. Mediates fast point-to-point synaptic transmission via ionotropic AMPA receptors, gates associative Long-Term Potentiation through voltage-dependent NMDA receptors, and mediates complex sensory cascades via metabotropic receptors ($\text{mGluR}$).
+* **Engine Implementation:** Governs the core forward-propagation loop in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Positive synaptic weights transmit glutamate excitation. In the retina, tonic dark glutamate release is inverted by specialized $\text{mGluR6-TRPM1}$ cascades to activate ON-bipolar pathways upon light exposure.
 
-* **Biological Function:** The primary inhibitory neurotransmitter in the mammalian central nervous system, responsible for reducing neuronal excitability and preventing runaway excitation (seizures).
-* **Engine Implementation:** Modeled as `ambient_gaba` at the localized Domain level. Astrocytes dynamically release GABA into specific brain regions to mathematically choke outgoing signals (`activation * (1.0 - gaba)`), acting as an emergency brake against fatal calcium accumulation.
+**Histamine (HA) (The Vigilance & Wake-Drive Aminergic Pillar)**
+* **Biological Function:** Synthesized by histidine decarboxylase (HDC) in the tuberomammillary nucleus (TMN) of the hypothalamus. Projects broadly across the neuraxis to sustain wakefulness, increase cortical vigilance, and resist sleep pressure.
+* **Engine Implementation:** Modeled within the Ascending Reticular Activating System (ARAS) as an aminergic wake driver that resists premature VLPO flip-flop transitions when metabolic hunger demands extended foraging.
 
-**Norepinephrine (NE) (The Panic & Pulse Hormone)**
+**Lactate (The Astrocyte-Neuron Lactate Shuttle / ANLS)**
+* **Biological Function:** An essential metabolic fuel produced by astrocytic aerobic glycolysis in response to glutamate uptake. Exported via monocarboxylate transporters (MCT1/4) and absorbed by neurons (MCT2) to sustain mitochondrial oxidative phosphorylation during intense cognitive activity.
+* **Engine Implementation:** Modeled within the astrocytic syncytium (`syncytium_step`). Astrocytes shuttle lactate across Connexin 43/30 gap junctions from reserve-rich domains into energy-depleted, hyperactive neuronal neighborhoods to prevent cellular ATP exhaustion.
 
-* **Biological Function:** Released by the Locus Coeruleus, NE acts as the brain's primary alarm system. It aggressively sensitizes the Amygdala to threats—lowering the threshold for panic and driving cardiovascular fight-or-flight responses. Conversely, during deep sleep, it pulses in a synchronized "infraslow rhythm." These micro-bursts trigger vasomotion (vascular contractions) that act as a mechanical pump, driving cerebrospinal fluid through the brain to wash away neurotoxins.
-* **Engine Implementation:** Modeled as the explicit norepinephrine[0] array. During wakefulness, it spikes upon taking damage but decays very slowly (* 0.99). This decouples panic from instantaneous pain, creating a lingering state of hyper-vigilance long after a predator retreats. During NREM sleep, it detaches from trauma to generate a slow sine wave, driving the wash_multiplier to rhythmically flush metabolic_waste precisely as the wave crests.
+**Norepinephrine (NE) (The Alarm System & Glymphatic Pumping Engine)**
+* **Biological Function:** Synthesized by the Locus Coeruleus (LC). During wakefulness, it acts as the primary fight-or-flight alarm, sensitizing the amygdala to threats and suppressing vegetative behavior. During slow-wave (NREM) sleep, it fires in synchronized infraslow pulses (~50 s rhythm) that drive vasomotor contractions, mechanically pumping cerebrospinal fluid to clear metabolic debris.
+* **Engine Implementation:** Modeled as `norepinephrine[0]` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Spikes violently upon taking damage and decays slowly (`* 0.99`), decoupling panic from instantaneous pain. During NREM sleep, it transitions into a smooth infraslow sine wave that modulates the glymphatic clearance multiplier (`metabolic_waste *= max(0.2, 0.95 - (ne * 0.40))`).
 
-**Orexin / Hypocretin (The Homeostatic Wake Stabilizer)**
+**Orexin / Hypocretin (The Homeostatic Wake Stabilizer & Hunger Driver)**
+* **Biological Function:** Neuropeptides synthesized in the lateral hypothalamus that stabilize the wake state of the sleep-wake flip-flop switch, preventing sudden transitions into sleep while coordinating appetite and energetic expenditure.
+* **Engine Implementation:** Modeled as `orexin_level` in [core/physiology_engine.py:L295](file:///home/jason/projects/alife/core/physiology_engine.py#L295). Calculated dynamically as the inverse of stomach fullness (`1.0 - (stomach[0] / max_stomach)`). High orexin acts as an arousal multiplier: it lowers firing thresholds, widens sensory detection envelopes, and prevents sleep onset during starvation.
 
-* **Biological Function:** A neuropeptide produced in the hypothalamus that regulates arousal, wakefulness, and appetite. It stabilizes the sleep-wake flip-flop switch, preventing narcolepsy.
-* **Engine Implementation:** Modeled as `orexin_level`. It is calculated dynamically as the inverse of the stomach state (`1.0 - (stomach[0] / max_stomach)`). High orexin acts as a desperation multiplier, lowering activation thresholds, widening visual/olfactory fields, and keeping the worm awake during starvation.
+**Oxytocin (OXT) (The Pro-Social Bonding & Fear Extinction Neuropeptide)**
+* **Biological Function:** A nine-amino-acid peptide synthesized in the paraventricular and supraoptic hypothalamic nuclei. Stimulates mesolimbic anandamide synthesis to reinforce prosocial affiliation, recruits fast-spiking GABAergic interneurons in the amygdala (+200% local GABA release) to extinguish fear, and undergoes sequential enzymatic cleavage into long-lasting bioactive fragments ($\text{OT}(4\text{--}9)$ and $\text{MIF}-1$) that support multi-day social memory and modulate dopamine $D_2/D_4$ receptors.
+* **Engine Implementation:** Allocated in organism cellular neurochemical buffers (`self.oxytocin` and `self.oxt_metabolite`). Triggered by conspecific sensory cues (`SMELL_BOTS_L`) and tactile bot collisions from [core/physics_engine.py](file:///home/jason/projects/alife/core/physics_engine.py). Directly suppresses amygdala-mediated panic (`idx_fear`), promoting collective schooling and social buffering.
 
-**Serotonin (5-HT) (The Resilience & Pruning Hormone)**
+**Potassium ($K^+$) (The Electrochemical Gradient & Spatial Buffering Ion)**
+* **Biological Function:** The major intracellular cation responsible for maintaining negative resting membrane potential and repolarizing neurons following action potentials. Unchecked extracellular accumulation ($[K^+]_o$) depolarizes surrounding neurons, precipitating depolarization block and epileptic seizures.
+* **Engine Implementation:** Governed by astrocytic spatial buffering in `syncytium_step`. Astrocytes siphon excess extracellular potassium via Kir4.1 channels and distribute it down electrochemical gradients across the syncytial Connexin 43/30 network to prevent localized seizure cascades.
 
-* **Biological Function:** Released by the Raphe Nuclei, Serotonin regulates mood, promotes wakefulness, and triggers Long-Term Depression (LTD) to "unlearn" actions that resulted in negative prediction errors (pain).
-* **Engine Implementation:** Modeled as serotonin[0] using a dual Tonic/Phasic system. Its baseline "Tonic" level mirrors the sun_intensity to fight sleep pressure. Upon trauma, it violently spikes (Phasic), dampening the Amygdala (promoting emotional resilience instead of blind panic) and actively subtracting synaptic weights (w -= ltd) to break bad habits.
+**Satiety Peptides: CCK, Leptin, and Ghrelin (The Multi-Scale Energy Continuum)**
+* **Biological Function:** Endocrine messengers coordinating energy balance across distinct timescales: Cholecystokinin (CCK) signals rapid postprandial gastric distension; Leptin provides long-term tonic information regarding total lipid reserves; Ghrelin acts as an episodic orexigenic peptide signaling gastric emptiness.
+* **Engine Implementation:** Decomposes the unified scalar `stomach` into three operational layers: fast-decaying CCK (swallowing and meal termination), tonic Leptin (systemic caloric surplus gating oviposition), and pulsatile Ghrelin driving `orexin_level` surges to stimulate risky foraging.
+
+**Serotonin (5-HT) (The Resilience, Patience & Pruning Modulator)**
+* **Biological Function:** Synthesized by the brainstem Raphe Nuclei. Promotes behavioral inhibition, emotional resilience, and circadian entrainment. Phasic serotonergic signals drive Long-Term Depression (LTD) to weaken synaptic pathways associated with negative outcomes.
+* **Engine Implementation:** Modeled as `serotonin[0]` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py) using a dual Tonic/Phasic architecture. Tonic baseline tracks solar illumination (`sun_intensity`) to resist sleep pressure. Upon taking physical trauma, Phasic serotonin surges, suppressing panic in the amygdala and subtracting synaptic weights (`w -= ltd`) to unlearn disadvantageous behaviors.
+
+**Vesicular Zinc ($Zn^{2+}$) (The Activity-Dependent Antagonist)**
+* **Biological Function:** Co-packaged with glutamate inside synaptic vesicles by the ZnT3 transporter, notably at hippocampal mossy fiber boutons. Co-released during intense high-frequency firing to non-competitively antagonize local NMDA receptors and voltage-gated calcium channels, acting as a homeostatic brake against excitotoxic runaway.
+* **Engine Implementation:** Modeled in [core/cognitive_engine.py](file:///home/jason/projects/alife/core/cognitive_engine.py) as `zinc_pool` at mossy fiber boutons. Scaled dynamically with burst frequency, acting as a non-competitive attenuator on local NMDA receptor conductances during high-frequency hippocampal cascades.
 
 ---
 
 ### Part 2: Neural Structures & Organs
 
+**Adult-Born Granule Cells (abGCs) (The Neurogenic Plasticity Reservoirs)**
+* **Biological Function:** Immature neurons continuously generated within the adult subgranular zone of the dentate gyrus. During their critical integration window, abGCs display lower activation thresholds, enhanced LTP expression, and delayed GABAergic inhibition, enabling the encoding of novel sensory associations without catastrophic interference with older memories.
+* **Engine Implementation:** Allocated to dedicated neurogenesis domains (Domains 6 and 9 / CORE2). During Stage 2 and adult life, abGCs maintain heightened excitability curves and elevated plasticity rates (`abgc_boost`), seamlessly assimilating novel environmental features.
+
 **Ascending Reticular Activating System (ARAS)**
+* **Biological Function:** A network of interconnected brainstem and hypothalamic nuclei (locus coeruleus, raphe nuclei, tuberomammillary nucleus, and cholinergic pedunculopontine nuclei) projecting to the thalamus and cortex to modulate global arousal, alertness, and sleep-wake transitions.
+* **Engine Implementation:** An emergent multi-system circuit in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py) driven by the dynamic interactions among the Stomach (Orexin), the Amygdala (Threats/Norepinephrine), the Solar Vector (Tonic Serotonin), and the VLPO (Adenosine).
 
-* **Biological Function:** A network of neurons in the brainstem that projects to the thalamus and cortex, regulating global arousal, wakefulness, and the sleep-wake transition.
-* **Engine Implementation:** Not a single node, but an emergent systemic architecture. Your ARAS is a multi-layered neuromodulatory dial driven by the interactions between the Stomach (Orexin), the Amygdala (Threats/Norepinephrine), and the VLPO (Adenosine).
+**Astrocytes (The Glial Capitalists & Syncytial Network)**
+* **Biological Function:** Star-shaped glial cells that envelop synapses, regulate blood flow, clear neurotransmitters, provide lactate fuel, and physically prune idle connections. Astrocytes form a continuous cytoplasmic syncytium via Connexin 43/30 gap junctions.
+* **Engine Implementation:** Modeled as spatial domain managers (`ASTROCYTE_DOMAINS`) executing the dual-router architecture. They monitor synaptic eligibility traces, enforce metabolic taxation ("Astrocyte Capitalism" where inactive nodes are starved into apoptosis), deploy ambient GABA brakes against hyperactive nodes, and diffuse spatial ions across `syncytium_step`.
 
-**Astrocytes (The Glial Capitalists)**
+**Dentate Gyrus (DG) & Granule Cells (The Pattern Separation Sieve)**
+* **Biological Function:** The primary input station of the hippocampal formation. Granule cells exhibit hyperpolarized resting potentials ($\approx -75\text{ mV}$), slow membrane time constants, and powerful feedback inhibition, enforcing extreme firing sparsity (1%–10% active cells) to perform pattern separation—transforming overlapping sensory cues into orthogonal neural representations.
+* **Engine Implementation:** Implemented as biophysics type `b_type == 3` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py) and continuous integrate-and-fire equations in [core/cognitive_engine.py](file:///home/jason/projects/alife/core/cognitive_engine.py). Enforces hyperpolarized baseline $V_m$, membrane time constant $\tau_m \approx 15.1\text{ ms}$, and lateral feedback inhibition to ensure high-fidelity pattern separation.
 
-* **Biological Function:** Star-shaped glial cells that provide trophic (metabolic) support to neurons, regulate blood flow, clear neurotransmitters, and physically prune unused synapses.
-* **Engine Implementation:** Modeled as spatial domain managers (`ASTROCYTE_DOMAINS`). They evaluate the "eligibility trace" (usefulness) of hidden neurons. They actively withhold energy from lazy neurons (triggering Apoptosis) and spend systemic energy to deploy GABA brakes against hyperactive nodes.
+**Grey Matter Reflex Interneurons (The Instantaneous Survival Shunts)**
+* **Biological Function:** Short-axon local interneurons (Golgi Type II) situated in the spinal cord and peripheral ganglia that form direct monosynaptic and disynaptic reflex arcs, bypassing cerebral cognition to execute instant somatic withdrawal from noxious stimuli.
+* **Engine Implementation:** Modeled as Type 0 neurons (`blueprint.neuron_type == 0`) strictly bounded by Cajal's spatial wiring limits ($r_{max} \le 18.0$). Directly wire tactile afferents (`idx_touch_l`, `idx_touch_r`) into motor actuator pools, executing sub-millisecond obstacle and predator avoidance while respecting Blood-Brain Barrier isolation.
 
-**The Amygdala (Node 12 - Threat Processing)**
+**Hilar Mossy Cells (The Adaptive-Threshold Excitatory Hubs)**
+* **Biological Function:** Large multipolar excitatory neurons located in the hilus of the dentate gyrus that receive input from granule cells and project broadly back to both ipsilateral and contralateral GCs and inhibitory basket cells. Crucial for modulating the dynamic balance of dentate gyrus excitability.
+* **Engine Implementation:** Modeled as biophysics type `b_type == 4` using Exponential Integrate-and-Fire (EIF) dynamics in [core/cognitive_engine.py](file:///home/jason/projects/alife/core/cognitive_engine.py). Implements dynamic adaptive spike thresholds ($\theta_{MC}$) that elevate during sustained bursts, preventing depolarization block while driving wide-field basket-cell feedback inhibition.
 
-* **Biological Function:** An almond-shaped cluster of nuclei deep within the temporal lobes responsible for processing emotional responses, particularly fear, and triggering autonomic survival reflexes.
-* **Engine Implementation:** A dedicated sensory node (`idx_fear`). When highly stimulated by predators or pain, it triggers a systemic override. It can induce a massive GABA flood in the deep hidden layers, paralyzing complex "cognitive" behaviors (foraging) to prioritize immediate reflex-arc escapes.
+**Müller Glia (The Retinal Light Guides & Metabolic Custodians)**
+* **Biological Function:** The predominant radial glial cells of the retina, spanning from the inner limiting membrane to the photoreceptor layer. They act as living optical fiber cables that funnel light through the retinal layers with minimal scattering, while rapidly clearing extracellular glutamate and recycling taurine.
+* **Engine Implementation:** Embedded within the Visual Partition. Bypasses standard multi-layer syncytial diffusion to provide accelerated, localized glutamate and metabolic waste clearance for the analog retinal array, preserving high-speed visual processing.
 
-**The Central Pattern Generator (CPG) (Node 42 - Locomotion)**
+**Retinal Photoreceptors & Outer Plexiform Layer (The Analog Sensory Transducers)**
+* **Biological Function:** Vertebrate photoreceptors (rods and cones) and horizontal cells that do not fire discrete all-or-nothing action potentials, but instead generate continuous, analog graded membrane potentials proportional to absorbed photon flux.
+* **Engine Implementation:** Modeled as biophysics type `b_type == 1` (`ANALOG_RETINA`) in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Replaces discrete LIF spike clipping with continuous membrane voltages driven directly by 3D analytical raycasts from [core/vision_engine.py](file:///home/jason/projects/alife/core/vision_engine.py).
 
-* **Biological Function:** Biological neural circuits capable of producing rhythmic patterned outputs (like walking or swimming) without conscious sensory feedback.
-* **Engine Implementation:** A dedicated rhythmic node (`idx_cpg`). It uses a biological sine-wave algorithm to continuously pulse positive and negative voltages, allowing worms in Phase 4 of the curriculum to evolve smooth, serpentine crawling gaits without needing to rely on chaotic external noise.
+**Starburst Amacrine Cells (SACs) (The Directional Motion Selectivity Computron)**
+* **Biological Function:** Retinal interneurons with radially symmetric dendrites that corelease two neurotransmitters with drastically different kinetics: rapid excitatory Acetylcholine ($\tau \approx 5.5\text{ ms}$) and delayed inhibitory GABA ($\tau \approx 54.2\text{ ms}$). This kinetic disparity computes the directional selectivity of moving visual stimuli directly on the retina.
+* **Engine Implementation:** Modeled as biophysics type `b_type == 2` (`SAC_AMACRINE`) in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Evaluates dual-transmitter kinetics across neighboring retinotopic nodes, calculating motion vectors (predator looming vs. food trajectory) without requiring algorithmic shortcuts or central cortical delay lines.
 
-**The Hypothalamus (Homeostatic Anchor)**
+**The Amygdala (Node 12 - Threat & Trauma Processing)**
+* **Biological Function:** An almond-shaped complex of nuclei deep in the temporal lobes that processes fearful and threatening stimuli, mediates fear conditioning, and triggers autonomic survival reflexes.
+* **Engine Implementation:** Dedicated sensory node `idx_fear` (Node 12). When stimulated by predator visual proximity or physical trauma, it triggers systemic overrides: lowering escape motor thresholds, recruiting norepinephrine, and flooding deep cognitive layers with GABA to shut down exploratory foraging in favor of survival reflexes.
 
-* **Biological Function:** The vital link between the nervous system and the endocrine system. It houses the set-points for metabolic health, hunger, thirst, and body temperature.
-* **Engine Implementation:** Modeled as the explicit `idx_hunger` and `idx_sated` input nodes, allowing the network to "read" its own `stomach` state. It acts as a counter-balance to the Amygdala, capable of overriding fear protocols when starvation reaches critical levels (risk-sensitive foraging).
+**The Central Pattern Generator (CPG) (Node 42 - Rhythmic Locomotion)**
+* **Biological Function:** Biological neural circuits capable of producing rhythmic patterned motor outputs (such as crawling, walking, or swimming) autonomously, without requiring rhythmic sensory input or cortical command loops.
+* **Engine Implementation:** Dedicated pacemaker node `idx_cpg` (Node 42) residing directly within the Motor Hub. Executes a biological sinusoidal burst oscillator that continuously pulses positive and negative voltages, allowing organisms to generate coordinated, serpentine crawling gaits without sensory jitter.
 
-**The Ventrolateral Preoptic Nucleus (VLPO) (The Sleep Switch)**
-
-* **Biological Function:** A small cluster of neurons situated in the hypothalamus that is primarily responsible for promoting sleep by sending inhibitory signals to the major arousal centers of the brain.
-* **Engine Implementation:** Modeled as the boolean `vlpo_state[0]`. It functions as a flip-flop switch triggered by the `adenosine_pool`. When active, it forces the systemic deployment of `1.0` GABA across all neural domains, paralyzing the organism (Sleep Coma) and engaging the nocturnal flush of metabolic waste.
+**The Hypothalamus (Homeostatic Anchor & Metabolic Command)**
+* **Biological Function:** The master neuroendocrine control center coordinating metabolic homeostasis, hunger, satiety, circadian rhythms, and visceral autonomic functions.
+* **Engine Implementation:** Modeled via the explicit `idx_hunger` and `idx_sated` nodes, reading real-time gut states from the `stomach` array. Acts as a counterweight to the Amygdala, capable of overriding fear protocols when starvation reaches critical levels (risk-sensitive foraging).
 
 **The Locus Coeruleus (The Alarm Bell)**
+* **Biological Function:** A principal noradrenergic nucleus in the dorsal pons responsible for mediating physiological responses to panic, vigilance, and environmental stress.
+* **Engine Implementation:** Handled within [systems/simulator.py](file:///home/jason/projects/alife/systems/simulator.py) during damage delta evaluation, translating physical damage into massive, slowly decaying spikes in the `norepinephrine[0]` array.
 
-* **Biological Function:** A nucleus in the pons responsible for synthesizing Norepinephrine. It mediates physiological responses to stress and panic.
-* **Engine Implementation:** Handled implicitly within simulator.py during the Delta-Trauma calculation, translating physical damage deltas into massive, slow-decaying spikes in the norepinephrine[0] array.
+**The Raphe Nuclei (The Patience & Mood Center)**
+* **Biological Function:** Brainstem nuclei that synthesize and distribute Serotonin throughout the central nervous system, modulating mood, impulse control, and circadian tone.
+* **Engine Implementation:** Handled implicitly alongside the Locus Coeruleus, establishing the baseline Tonic Serotonin curve linked to solar illumination and intercepting damage deltas to trigger Phasic LTD weight subtractions.
 
-**The Raphe Nuclei (The Patience Center)**
+**The Suprachiasmatic Nucleus (SCN) (The Master Circadian Clock)**
+* **Biological Function:** A hypothalamic nucleus situated directly above the optic chiasm. Houses the master autonomous molecular clock entrained by daylight via the retinohypothalamic tract, synchronizing diurnal physiological rhythms with the environmental day-night cycle.
+* **Engine Implementation:** Modeled as sensory node `idx_scn`. Ingests the environment's `sun_intensity` and sun azimuth vectors, entraining tonic serotonin baseline, circadian arousal, and calibrating the onset of nocturnal sleep pressure.
 
-* **Biological Function:** A cluster of nuclei in the brainstem that synthesizes Serotonin, modulating circadian rhythms and suppressing impulsive behaviors.
-* **Engine Implementation:** Handled implicitly alongside the Locus Coeruleus, establishing the baseline Tonic Serotonin curve and intercepting physical damage to trigger Phasic LTD spikes.
+**The Tuberomammillary Nucleus (TMN) (The Histaminergic Wakefulness Pillar)**
+* **Biological Function:** A cluster of histaminergic neurons in the posterior third of the hypothalamus that projects widely to the cerebral cortex and thalamus, providing crucial tonic excitatory drive to maintain consciousness and behavioral arousal during wakefulness.
+* **Engine Implementation:** Modeled within the Ascending Reticular Activating System (ARAS) as an aminergic node counter-balancing the VLPO. Its output prevents daytime sleepiness during starvation by providing sustained arousal support alongside orexin.
 
+**The Ventrolateral Preoptic Nucleus (VLPO) (The Sleep Switch)**
+* **Biological Function:** A cluster of GABAergic and galaninergic neurons in the anterior hypothalamus that promotes sleep by directly inhibiting the major ascending monoaminergic and cholinergic arousal systems (LC, Raphe, TMN).
+* **Engine Implementation:** Modeled as boolean `vlpo_state[0]`. Operates as a mutual-inhibition flip-flop switch triggered when `adenosine_pool` exceeds threshold. When active, it deploys `1.0` ambient GABA across neural domains, enforcing sleep paralysis and initiating the nocturnal glymphatic flush.
+
+---
 
 ### Part 3: Physiological Mechanics
 
-**The REM Split & REM Atonia (Dreaming)**
+**Active Biomechanics Maturation Gate (The Caloric Survival Threshold)**
+* **Biological Function:** The ontogenetic transition from passive, maternal/yolk-dependent nutrient absorption during embryonic and juvenile stages to self-directed, active motor predation and chewing in adulthood.
+* **Engine Implementation:** Enforced in [core/physics_engine.py:L604](file:///home/jason/projects/alife/core/physics_engine.py#L604). For organisms in Stage 1 and Stage 2 (`frames_lived < gene_embryonic_dur + gene_juvenile_dur`), food contact within mouth range passively increments calories. Upon entering Stage 3 Adulthood, passive feeding is disabled: caloric intake strictly requires active muscular jaw actuation (`OUT_BITE > 0.08` within a frontal $\pm 60^\circ$ mouth arc).
 
-* **Biological Function:** The paradoxical state of sleep where the brain becomes as electrically active as wakefulness (high ACh) to consolidate memories, while monoamines (NE/5-HT) are completely silenced, and the motor cortex is paralyzed (Atonia) to prevent sleepwalking.
-* **Engine Implementation:** Triggered when coma_counter[0] > 200. The engine forces acetylcholine[0] = 1.0, norepinephrine[0] = 0.0, and serotonin[0] = 0.0. ambient_gaba is selectively maximized only in the motor domains.
+**Astrocyte Capitalism & Apoptotic Starvation (Glial Resource Allocation)**
+* **Biological Function:** Astrocytic energy distribution follows competitive trophic rules: glia preferentially allocate metabolic substrates (glucose, lactate, ATP) to synapses and neurons that demonstrate coordinated, functional activity. Inactive or uncoordinated cells are metabolically starved, accumulating cellular damage until apoptotic cascades are triggered.
+* **Engine Implementation:** Enforced across the `ASTROCYTE_DOMAINS` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Astrocytes evaluate local eligibility traces and coordination; nodes failing to maintain minimal activation have their energy ration cut, inducing progressive health decay (`neuron_health -= decay`) and eventual structural culling.
+
+**Biophysical Fire Door Protocol (Syncytial Excitotoxicity Quarantine)**
+* **Biological Function:** Astrocytic gap junction channels (Connexin 43/30) allow free intercellular passage of small molecules and ions. However, during acute trauma, focal ischemia, or excessive calcium influx, gap junctions rapidly uncouple (close) via phosphorylation and calcium-dependent gating. This acts as a biological "fire door," quarantining the damaged region to prevent toxic calcium waves from spreading to healthy neural tissue.
+* **Engine Implementation:** Enforced inside `syncytium_step` in [core/physiology_engine.py:L208](file:///home/jason/projects/alife/core/physiology_engine.py#L208). If a domain's intracellular calcium exceeds the seizure threshold (`domain_calcium > p_seiz_thresh`) or local Norepinephrine exceeds $0.5$, gap junction diffusion between that domain and its neighbors is immediately severed (`continue`), isolating excitotoxicity while volume-transmitted messengers diffuse freely.
+
+**Depolarizing GABA Switch ($\text{NKCC1} \rightarrow \text{KCC2}$ Inversion)**
+* **Biological Function:** In the embryonic brain, high expression of the $\text{Na}^+\text{-K}^+\text{-2Cl}^-$ cotransporter (NKCC1) accumulates intracellular chloride ($[Cl^-]_i$). Consequently, GABA binding opens chloride channels and causes chloride efflux, depolarizing the membrane and acting as an excitatory, trophic growth factor. Around birth, developmental upregulation of the $\text{K}^+\text{-Cl}^-$ cotransporter (KCC2) extrudes intracellular chloride, shifting the chloride reversal potential negative and establishing GABA's mature hyperpolarizing inhibitory role.
+* **Engine Implementation:** Modeled as continuous developmental polarity in [core/physiology_engine.py:L582](file:///home/jason/projects/alife/core/physiology_engine.py#L582). During Stage 1 (`frames_lived < gene_embryonic_dur`), GABAergic transmission is multiplied by a transitioning scalar ($+1.0 \rightarrow 0.0 \rightarrow -1.0$), transforming early chaotic GABA from a developmental growth driver into the mature hyperpolarizing inhibitory brake.
 
 **Dream Hallucinations (Offline Consolidation)**
-
-* **Biological Function:** The spontaneous replay of recent experiences during sleep, driving Long-Term Potentiation (LTP) without external sensory input.
-* **Engine Implementation:** During REM, if a neuron is currently quiet but has a strong lingering node_traces value (from daytime activity), the high Acetylcholine state introduces a random probability for it to spontaneously spike (activations[i] = 1.0). This triggers the Hebbian loop, permanently wiring the survival behavior into the DNA weights.
+* **Biological Function:** Spontaneous reactivation of recent waking neuronal firing patterns during sleep, driving Long-Term Potentiation (LTP) without external sensory input.
+* **Engine Implementation:** During REM sleep, quiet neurons with strong lingering `node_traces` from daytime activity experience spontaneous stochastic spikes (`activations[i] = 1.0`). Driven by elevated Acetylcholine, this engages the Hebbian learning loop, permanently wiring daytime survival experiences into baseline synaptic weights.
 
 **Glymphatic Vasomotion (The Infraslow Rhythm)**
+* **Biological Function:** The rhythmic expansion and contraction of cerebral blood vessels during deep slow-wave sleep, acting as an active mechanical pump to drive cerebrospinal fluid through the interstitial space and flush away neurotoxic metabolic waste.
+* **Engine Implementation:** During NREM sleep, `norepinephrine[0]` transitions from its awake panic role into a smooth, infraslow sine wave (`math.sin(coma_counter * 0.05)`). Metabolic waste clearance is driven dynamically as the wave crests (`metabolic_waste *= max(0.2, 0.95 - (ne * 0.40))`), creating a pulsing, biological washing cycle.
 
-* **Biological Function:** The rhythmic expansion and contraction of blood vessels during deep sleep, acting as a mechanical pump to clear neurotoxic waste.
-* **Engine Implementation:** During NREM sleep, norepinephrine[0] abandons its panic function and becomes a slow sine wave (math.sin(coma_counter * 0.05)). metabolic_waste is only cleared when this wave crests, creating a pulsing, biological "washing machine" effect on the visualizer.
+**NMDA Receptor Subunit Transition ($\text{NR2B} \rightarrow \text{NR2A}$ Switch)**
+* **Biological Function:** Immature synapses are enriched in NR2B subunits, which exhibit slow deactivation kinetics ($\tau \approx 300\text{ ms}$), providing a generous temporal coincidence-detection window that promotes robust Long-Term Potentiation (LTP). During the juvenile critical period, sensory experience drives activity-dependent incorporation of NR2A subunits with rapid deactivation kinetics ($\tau \approx 50\text{ ms}$), restricting the coincidence window and stabilizing mature circuits.
+* **Engine Implementation:** Modeled as `nr2a_maturation` in [core/physiology_engine.py:L310](file:///home/jason/projects/alife/core/physiology_engine.py#L310). Across Stage 2, it linearly scales from $0.0$ to $1.0$, shortening the synaptic coincidence window between pre- and post-synaptic activations and locking in mature sensorimotor mappings.
+
+**Ontogenetic "Stages of Life" & Evolvable Adolescence (Neoteny)**
+* **Biological Function:** The temporal progression of an organism through distinct developmental phases: Stage 1 (Embryonic/Fetal development: morphogenesis, dense initial connectivity, apoptosis), Stage 2 (Juvenile Critical Period: heightened synaptic plasticity, malleable NMDA kinetics, sensorimotor tuning), and Stage 3 (Mature Adulthood: stabilized circuits, active feeding, reproduction). Evolutionary variation in the duration of adolescence (**neoteny**) allows prolonged behavioral plasticity at the cost of delayed reproductive maturity.
+* **Engine Implementation:** Governed by evolvable genes `IDX_EMBRYONIC_DUR` (Gene 18) and `IDX_JUVENILE_DUR` (Gene 19) in `physio_dna`. All ontogenetic transition curves (GABA polarity, NMDA subunit composition, neurosteroid tone, jaw feeding mechanics, oviposition readiness) are dynamically normalized by individual progress $\tau$, enabling natural selection to discover lineages with either prolonged juvenile learning or precocious adult reproduction.
+
+**Pcdhγ Homophilic Apoptotic Culling (Density-Dependent Apoptosis)**
+* **Biological Function:** Clustered Gamma-Protocadherins ($\text{Pcdh}\gamma$) mediate homophilic cell-to-cell adhesion. When identical isoforms bind between neighboring neurons, they trigger intracellular signaling cascades (Akt phosphorylation) that inhibit the pro-apoptotic protein Bax. Neurons in overly dense clusters lacking functional synaptic innervation fail to receive sufficient survival signals and undergo programmed cell death (apoptosis), eliminating structural crowding.
+* **Engine Implementation:** Implemented via `apply_pcdh_culling` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Before behavioral simulation begins, neurons in overcrowded local neighborhoods exceeding `crowd_capacity` that fail homophilic biophysics matching have their somatic health zeroed (`neuron_health = 0.0`), pruning excess spatial density.
+
+**Phototransduction Dark Current & Sign Inversion Cascade**
+* **Biological Function:** Unlike conventional sensory receptors, vertebrate photoreceptors are depolarized in the dark by a continuous inward sodium/calcium current ("the dark current") supported by cGMP-gated channels, constantly releasing glutamate. Light activates rhodopsin, triggering a PDE cascade that hydrolyzes cGMP, closes cation channels, and hyperpolarizes the cell (reducing glutamate release). ON-bipolar cells express the metabotropic receptor mGluR6, which keeps TRPM1 channels closed in the dark; light-induced glutamate reduction relieves this inhibition, depolarizing ON-bipolars.
+* **Engine Implementation:** Modeled through the coupling of [core/vision_engine.py](file:///home/jason/projects/alife/core/vision_engine.py) and [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Photoreceptors maintain high baseline activation in darkness; photon reception induces graded hyperpolarization. The sign-inverting mGluR6 cascade (`sig_mglur6 = 1.0 - signals[j]`) flips this reduction into positive depolarization for downstream ON-bipolar channels.
+
+**Spike-Frequency Adaptation (SFA) (Intrinsic Rate Regulation)**
+* **Biological Function:** A reduction in a neuron's firing rate in response to a constant, sustained depolarizing stimulus, mediated by calcium-activated potassium currents ($I_{K,Ca}$) and slow inactivation of sodium channels. Prevents metabolic exhaustion and allows neurons to signal transient changes rather than steady states.
+* **Engine Implementation:** Modeled as `sfa_decay` and `sfa_step` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Every time a neuron fires, its personal threshold is incremented by an adaptive offset ($\theta_{SFA}$), requiring progressively stronger inputs to maintain firing and preventing excitotoxic runaway.
+
+**Synaptic Homeostasis Hypothesis (SHY) Downscaling (Nocturnal Energy Reset)**
+* **Biological Function:** During wakefulness, widespread synaptic potentiation causes net increases in synaptic strength, consuming unsustainable amounts of cellular energy and saturating neural capacity. During slow-wave (NREM) sleep, spontaneous synchronized slow oscillations trigger generalized, proportional synaptic downscaling, restoring baseline metabolic demand while preserving relative differences in synaptic weight (memory traces).
+* **Engine Implementation:** Modeled in [core/physiology_engine.py:L1039](file:///home/jason/projects/alife/core/physiology_engine.py#L1039). During deep NREM sleep, non-zero synaptic weights undergo global proportional downscaling (`weights *= 0.999`), reducing systemic metabolic drain and preventing weight saturation without corrupting learned behavioral topologies.
+
+**Synaptic Tagging and Capture (STC) (Consolidation of Transient Plasticity)**
+* **Biological Function:** The two-phase model of long-term memory formation. Weak synaptic activation sets a localized, transient "synaptic eligibility tag" but cannot trigger gene transcription. Strong, emotionally salient stimuli trigger monoaminergic (dopamine/norepinephrine) bursts that initiate somatic transcription of Plasticity-Related Proteins (PRPs). Diffusing PRPs are "captured" only by tagged synapses, converting transient potentiation into persistent structural memory.
+* **Engine Implementation:** Modeled via the `synaptic_tags` array in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Hebbian co-activity sets local synaptic tags ($0.0 \rightarrow 1.0$) that decay over time. When a global dopamine burst (reward) or serotonin/norepinephrine surge occurs, available somatic PRPs consolidate the tagged synapses into permanent synaptic `weights`.
+
+**The Harrowing (Astrocytic Synaptic Pruning Audit)**
+* **Biological Function:** During late embryonic and early postnatal development, astrocytes and microglia extend processes to audit newly formed synapses. Synapses with low activity, poor temporal coordination, or insufficient eligibility markers are engulfed and phagocytosed, pruning >80% of initial chaotic connections to uncover an efficient functional connectome.
+* **Engine Implementation:** Executed by `apply_the_harrowing` at the culmination of Stage 1 (`frames_lived == int(gene_embryonic_dur)`). Astrocytes audit all non-protected synapses; connections with coordination indices below `min_coordination` ($0.04$) or tag levels below $0.05$ have their weights permanently tombstoned to $0.0$, culling uncoordinated initial wiring before the critical period begins.
+
+**The REM Split & REM Atonia (Dreaming & Motor Paralysis)**
+* **Biological Function:** The paradoxical state of sleep where the brain becomes as electrically active as wakefulness (high ACh) to consolidate memories, while monoamines (NE/5-HT) are completely silenced, and somatic motor neurons in the spinal cord are hyperpolarized by glycine and GABA (Atonia) to prevent dream enactment.
+* **Engine Implementation:** Triggered during deep sleep cycles (`coma_counter[0] > 200`). Acetylcholine surges to `1.0`, while `norepinephrine[0]` and `serotonin[0]` are clamped to `0.0`. Motor domains are selectively clamped with `1.0` ambient GABA to prevent thruster movement during dream replay.

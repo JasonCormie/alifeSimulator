@@ -1,0 +1,338 @@
+# **Neuro-Glial Artificial Life Engine: V22.0 Master Codex**
+
+**Function:** Primary End-User Guide, AI Context Anchor & Biological Blueprint.  
+**Rule:** Any AI reading this file MUST strictly adhere to these constraints before modifying or writing code. No existing biological principles or architectural guardrails may be diluted, circumvented, or deleted.
+
+---
+
+## ⚠️ **Foundational Directives & Biological Justifications** ⚠️
+
+### **The Strict Preservation Directive (DO NOT OPTIMIZE)**
+This engine intentionally departs from standard Machine Learning conventions to achieve authentic biological realism. The AI must **NEVER** "optimize away", "clean up", or refactor the following foundational mechanics:
+1. **Synaptic Overproduction & Astrocyte Capitalism:** Organisms MUST NOT be initialized with lean, optimized brains. They spawn with chaotic, dense synaptic networks. It is the explicit physiological function of the Astrocytes to audit `node_traces` and impose "Trophic Starvation" until inactive synapses undergo apoptosis.
+2. **The Spinal Reflex Arc (Nociception Bypass):** While `flat_anatomy_mask` strictly enforces a 3-tier flow (Sensory ➔ Hidden ➔ Motor) to prevent shortcut connections, the engine enforces ONE intentional exception: reflex arcs linking nociceptors directly to motor withdrawals (`flat_anatomy_mask[np.ix_(MOTOR_NODES, REFLEX_SENSORS)] = 1.0`). This bypasses cortical latency so physical abrasions trigger an instantaneous 1-frame motor flinch. Do NOT "fix" this mask to make it uniform.
+3. **No Backpropagation:** The engine does not utilize mathematical loss functions, automatic differentiation, or backward gradient propagation. All neuroplasticity is strictly local and biophysically grounded (Neo-Hebbian STDP, Synaptic Tagging & Capture, and global Neuromodulatory Volume Transmission).
+4. **Smell Falloff Amplification:** The `smell_falloff` constant ($50.0$) functions as a Sensory Signal Amplifier, NOT a percentage decay rate. It scales inverse-distance gradients up to the voltage range necessary to pierce the hidden layer's activation thresholds.
+5. **The Adam Filters (Lineage Viability Culling):**
+   * *Early Cull (Failure to Thrive):* Evaluated at `lineage_age == 25`. Lineages unable to clear basal exploration hurdles are purged and rerolled to prevent wasting CPU compute on brain-dead seeds.
+   * *Late Cull (The Zoolander Trap):* Evaluated at `lineage_age == 1500`. Lineages trapped in pathological local optima (such as uncoordinated circular spinning) are terminated.
+
+### **The Decentralized Parameter Rule**
+* There is **NO `config.py`**. Do not create one.
+* Biological and metabolic constants belong exclusively in `models/organism.py`.
+* World physics and environmental boundaries belong exclusively in `models/environment.py`.
+* Execution hyperparameters (population, patience, thread allocations) belong exclusively in `runners/headless.py`.
+
+---
+
+## **Part 1: Core Engine Architecture & Physics**
+
+### **1.1 Data-Oriented Design (DoD) & Numba Constraints**
+Because the engine simulates massive neural matrices across tens of thousands of generations, core physics and brain loops (`core/physics_engine.py`, `core/physiology_engine.py`, `systems/simulator.py`) are strictly optimized for Numba's Just-In-Time (JIT) C-compiler.
+
+* **Zero-Allocation Architecture (CRITICAL):** The C-level Numba engine MUST NOT instantiate NumPy arrays (`np.zeros`, `np.empty`, `np.outer`, etc.) inside the fast-loop. All arrays must be pre-allocated in Python `__init__`, passed as buffers into Numba, and dynamically cleared using `.fill(0.0)`. Math must be explicitly unrolled into C-style loops.
+* **1D Buffer Strictness:** All physical and neuro-chemical matrices (weights, calcium, distances, signals) MUST be 1D arrays (`np.float64`). Any spatial grid (e.g., $8 \times 8$ retinas or $64 \times 64$ connectivity) must be flattened into 1D arrays and navigated via offset math (`w_idx = i * num_neurons + j`).
+* **The Mainland vs. Island Protocol:** An `@njit` function must *never* contain a `self.` reference. All class attributes from the Python scope (The Mainland) must be resolved and passed as raw 1D array arguments into the Numba signature (The Island).
+* **Universal Array Wrapping:** To enforce DoD symmetry between single-player and multiplayer environments, any shared variable (e.g., `worm_healths`, `stomach`, `worm_speeds`) MUST be initialized as a 1D NumPy array even if the local population is 1. Never pass loose floats where arrays are expected.
+* **Scalar Extraction Rule:** To prevent multidimensional array broadcasting from leaking down into spiking logic, single-element array indices must be explicitly extracted before math is applied:
+  ```python
+  # CORRECT:
+  orexin_level = 1.0 - (stomach[0] / max_stomach)
+  # WRONG (causes fatal TypingError or broadcast leak):
+  orexin_level = 1.0 - (stomach / max_stomach)
+  ```
+* **Strict Biological Namespace Separation:** Physical macroscopic states must never share names with microscopic cellular states. Use `worm_healths` for physical body damage (bird bites, starvation); use `neuron_health` for individual cellular viability (calcium excitotoxicity, trophic starvation).
+
+### **1.2 Sensory Physics & Steering**
+The organism operates on continuous floating-point kinematics within a boundless 2D coordinate space.
+* **Non-Linear Signal Compression:** Sensory receptors do not scale linearly. The engine applies an Inverse Tangent compression curve ($\arctan(\text{signal}) / 1.57$). This makes faint, distant signals detectable while capping point-blank signals just beneath $1.0$.
+* **Directional Scent Shadowing:** To calculate stereoscopic (Left/Right) smell gradients, client physics calculates the exact relative angle using `math.atan2` against `worm_angle`. This simulates a biological "scent shadow," feeding differential values to the left and right olfactory bulbs.
+* **Proportional-Derivative (PD) Steering:** The organism does not use binary branching ("If Left, Turn Left"). It balances continuous thrust vectors of its left and right motor outputs against differential sensory inputs, creating smooth, sweeping curves toward targets.
+
+### **1.3 Anatomical Mask & Blood-Brain Barrier**
+The brain's structure is governed by dynamic JSON schemas (e.g., `species_org_v7_3.json`).
+* **Dynamic Loading:** All anatomical mappings (Sensory, Interoception, and Motor node indices) are dynamically parsed at runtime.
+* **The Blood-Brain Barrier (Masking):** During neurogenesis and mutation, a 1D `flat_anatomy_mask` is multiplied against the genome. This physically severs direct sensory-to-motor links (forcing computation through the hidden layer) and prevents backward motor-to-sensory feedback loops.
+* **Dale's Principle:** The engine strictly enforces Dale's Principle. A neuron is born as either Excitatory or Inhibitory and cannot change its sign throughout its lifespan. This is governed by immutable `node_signs` assigned during neurogenesis.
+
+### **1.4 Generalized Morphology (Data-Oriented Sensors)**
+To maintain Numba JIT compatibility while supporting diverse anatomies (from 0 to $N$ sensors of any modality), the engine abandons hardcoded left/right indices:
+* **1D Node Arrays:** The blueprint parses specific modalities (e.g., tactile, olfactory, thermal) and flattens their neural target indices into 1D NumPy arrays (`tactile_sensor_nodes`, `hot_sensor_indices`).
+* **Numba Broadcast:** The `fast_physics_step` loops over these dynamic arrays. This morphology-agnostic design allows the engine to adapt to blind cave worms, 5-eyed predators, or organisms with zero thermal receptors without breaking the C-compiler.
+
+---
+
+## **Part 2: Genomic Architecture & Evolution**
+
+### **2.1 The 20-Gene Unified Physiology Genome**
+Instead of evolving discrete threshold variables individually, the engine packs all physiological, metabolic, and ontogenetic constants into a single `physio_dna` array. This array is subjected to mutation pressure alongside the synaptic weights:
+
+1. **Hebbian Learning Rate:** Rate at which STDP updates synaptic weights.
+2. **Dopamine Decay Tax:** The Astrocyte penalty applied to unused weights.
+3. **CPG Pacemaker:** Basal firing rhythm of the Central Pattern Generator.
+4. **Basal Metabolism:** Baseline ATP drain per frame.
+5. **Astrocyte Refill Cost:** ATP charged by astrocytes to clear waste and refill vesicles.
+6. **Heal Multiplier:** Efficiency of cellular repair during sleep or rest.
+7. **Excitotox Damage:** Damage taken when calcium exceeds the apoptosis threshold.
+8. **GABA Start Threshold:** Activation requirement for inhibitory neurons.
+9. **GABA Action Multiplier:** Suppressive power of GABA spikes.
+10. **Apoptosis Threshold:** Intracellular calcium limit before programmed cell death.
+11. **Activation Threshold:** Universal voltage required for excitatory neurons to spike.
+12. **Global Inhibition (GABA):** Baseline noise suppression across the network.
+13. **Gasp Fuel Cost:** ATP cost for emergency "gasping" locomotion.
+14. **Gasp Action Cost:** Fatigue penalty for emergency behaviors.
+15. **Neurogenesis Prob:** Probability of regenerating a dead node during deep rest.
+16. **Neurogenesis Demand:** Trophic demand required to trigger cell birth.
+17. **GABA Fear Threshold:** Amygdalar sensitivity to triggering a freeze/flee response.
+18. **Hunger Fear Override:** Starvation level required to mute the amygdala and force foraging.
+19. **Embryonic Stage Duration (`gene_embryonic_duration`):** Evolvable length of Stage 1 embryonic development (replaces hardcoded 150 frames).
+20. **Juvenile Stage Duration (`gene_juvenile_duration`):** Evolvable length of Stage 2 juvenile adolescence (replaces hardcoded 300 frames).
+
+* **Boundary Enforcement:** Any mutation to `physio_dna` is immediately clamped using `np.clip(..., PHYSIO_MIN, PHYSIO_MAX)` before execution to prevent NaN explosions.
+
+### **2.2 Fetal Development & The Harrowing**
+* **Static Initialization:** A newly birthed matrix is initialized with static weights ($-0.25$ to $0.25$).
+* **Pcdh$\gamma$ Homophilic Culling (`apply_pcdh_culling`):** Stage 1 embryonic development models density-dependent competition. Clustered Gamma-Protocadherin homophilic binding stimulates survival signaling; crowded neurons lacking homophilic matching contacts undergo Bax-mediated apoptosis prior to behavioral testing.
+* **The Harrowing (`apply_the_harrowing`):** Newborns face an immediate Astrocyte eligibility audit. Chaotic, uncoordinated connections are stripped away, yielding a lean, highly sparse neural matrix (>80–90% pruned) before evaluation.
+
+### **2.3 Evolutionary Filtering & Branch Pruning**
+The `headless.py` trainer utilizes aggressive Branch-and-Bound search mechanics:
+* **The Triathlon (Median Filter):** To eliminate lucky RNG, every genome is evaluated across 3 distinct lives. The final fitness score is the **Median** of these 3 runs. Only stable phenotypes survive.
+* **Anti-Potato Gating:** A hard spatial gate exists at Frame 150 (or normalized embryonic boundary). If the organism has not traveled at least 20 pixels from spawn (indicating paralysis or spinning), it is executed immediately (Fail Fast).
+* **Ancestral Fatigue (Double Rollback):** If a lineage stagnates, it rolls back to the previous save point. Each reversion to the exact same ancestor halves the lineage patience exponentially.
+* **Branch Severing:** If a lineage hits the same save point 3 times or patience drops below 100 frames, the branch is permanently severed. The engine pops multiple ancestors off the `ancestry_stack` to explore an alternate genetic pathway.
+* **Catastrophic Strike System:** If a mutation causes a child to score <25% of the target, an accelerated stagnation penalty is applied.
+
+### **2.4 The Curriculum & Thermodynamic Squeeze**
+Evolution is guided by an escalating `Curriculum`:
+* **Phylogenetic Staging:** As `TARGET_TIER` increases, new morphological hardware is unlocked (e.g., Amygdala, Pain Receptors, CPG, Retinotopic Vision).
+* **The Thermodynamic Squeeze:** Higher tiers drastically reduce starting ATP (`starting_yolk`), forcing the network to abandon chaotic webs and evolve energy-efficient Small-World networks.
+* **Foundation Protection:** When advancing tiers, unlocking new hardware injects static that can crash scores. The engine punctures the target hurdle down by 20%, giving the lineage grace frames to integrate new organs without losing foundational motor circuits.
+* **Heroic Instantiation:** If a lineage surpasses the tier's `hero_threshold`, the simulation halts and saves the champion permanently.
+
+---
+
+## **Part 3: The Gut-Brain Axis & Thermodynamics**
+
+### **3.1 Basal Metabolism & Stomach Mechanics**
+Energy is bounded by the gut array (`stomach[0]`):
+* **Basal Drain:** Every frame, a baseline metabolic cost (`p_basal_metab`) is deducted, scaled by the ratio of living cells:
+  $$\text{stomach}[0] -= \text{base\_drain} \times \left(1.0 + (\text{orexin\_level} \times 0.5)\right)$$
+* **Cognitive Load Tax:** Thinking, panicking, and high arousal increase caloric burn by up to 50%.
+* **Parasympathetic Healing (Rest & Digest):** During NREM sleep (`vlpo_state[0] == 1`), the organism heals $0.05$ health per frame at an explicit thermodynamic cost of $0.1$ ATP deducted from `stomach[0]`.
+
+### **3.2 Astrocyte Capitalism & Trophic Starvation**
+* **Eligibility Audit:** On every frame, Astrocytes evaluate `node_traces` across every neuron.
+* **Trophic Demand:** If a synapse contributes actively to survival, Astrocytes feed it by drawing ATP from the stomach. Inactive synapses are starved.
+* **Apoptosis:** Unfed neurons accumulate trophic damage. When `neuron_health[i]` hits $0.0$, the node is functionally dead (tombstoned), sculpting brain density to fit environmental complexity.
+
+### **3.3 Cajal's Wiring Economy (Small-World Networks)**
+To prevent dense $64 \times 64$ or $1024 \times 1024$ matrices from becoming metabolic "gas guzzlers," the engine enforces Cajal's structural laws:
+* **Grey Matter (Type 0 - Local Interneurons, ~85%):** Subject to a strict radial cutoff (`r_max`). Any synapse extending beyond this distance is immediately severed, forming cheap localized cortical columns.
+* **White Matter (Type 1 - Projection Hubs, ~15%):** Exempt from radial limits but penalized by an exponential **Euclidean Distance Tax**:
+  $$\text{distance\_tax} = (\text{p\_astro\_cost} \times 0.005) \times (1.0 + 0.015 \times \text{wire\_len\_sq})$$
+* **Axonal Retraction:** Long-range highways require high, synchronous co-activity (`coactivity >= required_demand`). Inactive long-range wires decay and are pruned (`weights[w_idx] = 0.0`).
+
+---
+
+## **Part 4: Neuro-Glial Homeostasis & ARAS**
+
+### **4.1 The Ascending Reticular Activating System (ARAS)**
+The brain relies on global neuromodulation broadcast across the grid:
+* **Dopamine:** Drives Neo-Hebbian Long-Term Potentiation (LTP).
+* **Serotonin:** Mediates behavioral inhibition, resilience, and Long-Term Depression (LTD).
+* **Norepinephrine:** Orchestrates emergency panic, vigilance, and sleep resets.
+* **Acetylcholine:** Drives attention, sensory transmission, and sleep-state transitions.
+* **GABA:** Serves as the global inhibitory brake, noise suppressor, and sleep paralytic.
+
+### **4.2 Orexin & Starvation-Gated Focus**
+The Lateral Hypothalamus acts as the master wakefulness and focus orchestrator:
+* **Scalar Derivation:** $\text{orexin\_level} = \max(0.0, \min(1.0, 1.0 - (\text{stomach}[0] / \text{max\_stomach})))$.
+* **Synaptic Noise Modulation:** Background synaptic noise is scaled by $\text{noise\_multiplier} = 1.0 - \text{orexin\_level}$. Starving organisms experience zero noise (pure instinct), while full organisms experience high noise (exploratory drift).
+* **The Hypothalamic Veto:** Orexin suppresses the Central Amygdala (`effective_threat = base_threat - (hunger * hunger_veto)`). Starving organisms override their fear of predators to forage.
+* **Sated Sensor:** Node 10 (`SATED`) remains an active explicit sensory channel, allowing associative networks to evolve deliberate behavioral routines (nesting, sleeping) when full.
+
+### **4.3 Sleep Architecture & Circadian Entrainment**
+Sleep is a dynamic 3-phase cycle governed by the Suprachiasmatic Nucleus (SCN), VLPO, and Adenosine:
+* **Adenosine Accumulation:** Wakeful ATP burn accumulates `adenosine_pool`. Crossing `dynamic_sleep_thresh` flips `vlpo_state[0] = 1`.
+* **Thalamic Gating:** Sleep disconnects sensory inputs (`idx_eye_l`, `idx_eye_r`, `idx_pain_l`, `idx_pain_r` are zeroed).
+* **Motor Atonia:** During sleep, motor outputs are locked to zero, preventing movement.
+* **NREM Sleep:** Deep restorative phase; global GABA flood; glymphatic clearance.
+* **REM Sleep:** Norepinephrine and Serotonin drop to 0.0 while Acetylcholine rebounds to 1.0, enabling high-plasticity memory replay without threat interference.
+
+### **4.4 Predator Kinematics, Optics & The Wakeup Reflex**
+* **Dynamic Predator Optics (T-Rex Vision):** Birds detect prey within a $400\text{px}$ visual radius. Glare at high noon penalizes range by up to 50%. Stillness (`worm_speed < 0.1`) invokes **Motion Camouflage**, collapsing avian vision and favoring the evolution of nocturnal sleep cycles.
+* **Perimeter Spawning:** Predators spawn exclusively on the arena perimeter, providing a warning window for worms to detect threat scents and react.
+* **Digest & Flee State:** After striking, birds enter state 3, reversing velocity and ignoring targets to simulate feeding time and allow prey escape.
+* **Delta-Trauma Sensor (Nociception):** Damage deltas (`previous_hp - current_hp`) are mapped to `idx_pain_int`.
+* **The Subcortical Wakeup Reflex:** High nociceptive pain (`inputs[idx_pain] > 0.5`) while asleep violently shatters sleep: adenosine is purged, ambient GABA cleared, and NE/Amygdala spiked to 1.0.
+
+---
+
+## **Part 5: Electrophysiology & Neuroplasticity**
+
+### **5.1 Spike Frequency Adaptation (SFA)**
+To prevent continuous inputs from locking neurons in permanent seizure states, slow-acting potassium channels are modeled via `neuron_fatigue`:
+* Each spike increases fatigue ($+0.05$). Fatigue is added directly to the firing threshold.
+* Fatigue recovers slowly ($-0.005$ per frame) and is bounded between $0.0$ and $0.4$.
+* This dynamic naturally breaks steady inputs into rhythmic, oscillatory bursts, forming Central Pattern Generators (CPGs).
+
+### **5.2 Biochemical Recycling Ecosystem**
+* **Astrocyte GABA Shuttle:** When ambient GABA decays, 95% is recycled into `astrocyte_gaba`; the stomach only pays ATP to synthesize the missing 5%.
+* **Monoamine Reuptake:** Transporters (DAT, SERT, NET) reabsorb ~80% of released monoamines intact, heavily discounting synthesis costs.
+* **Metabolic Waste:** Waste is generated exclusively by Basal Protein Turnover and Excitotoxic Stress ($Ca^{2+} > \text{p\_apoptosis\_calc}$).
+
+### **5.3 Opponent Learning: Dopamine (LTP) vs. Serotonin (LTD)**
+* **Dopamine "Wanting" Wave:** Released upon feeding when hungry. Triggers Neo-Hebbian LTP. Decays slowly (~2% per frame), creating an exploratory drive following food ingestion.
+* **Serotonin Aversive Punishment:** Spikes proportionally to physical damage (`pain_signal * 1.5`). Directly triggers LTD by depressing synaptic weights with high traces, actively unlearning motor actions leading to injury.
+
+### **5.4 Synaptic Tagging and Capture (STC) & SHY Downscaling**
+To solve the credit assignment problem and prevent accidental reinforcement of background noise:
+* **Dual-Timescale Decay:**
+  * *Eligibility Traces (`traces`):* Fast transient markers (`decay = 0.95`, half-life in seconds) capturing immediate neuromodulatory bursts.
+  * *Synaptic Tags (`synaptic_tags`):* Semi-permanent protein tags (`retention = 0.9998`, half-life ~2,770 frames) allowing daytime experiences to survive until nighttime NREM consolidation.
+* **Trace-Penalty STDP:** Silent feeder synapses on active motor nodes receive penalties, maintaining >90% network sparsity.
+* **Synaptic Homeostasis Hypothesis (SHY):** During NREM sleep, a downscaling multiplier ($0.9999 + 0.0001 \times \text{protection}$) erases 0.01% of background noise per frame while preserving tagged daytime engrams.
+
+---
+
+## **Part 6: Script Suite, Modular Architecture & MMO Ecosystem**
+
+### **6.1 Data-Oriented Modular Architecture**
+* **`/models/` (Blueprints):** `species.json`, `organism.py`, `environment.py`. Contains static layouts, limits, and anatomical indices. Pure data; no runtime simulation math.
+* **`/core/` (The Engine Room):** `physics_engine.py`, `physiology_engine.py`, `cognitive_engine.py`, `vision_engine.py`, `genetics.py`. Pure math, pure 1D NumPy arrays, compiled via `@njit(fastmath=True, nogil=True)`. No disk I/O, no printing.
+* **`/runners/` (Execution Entry Points):**
+  * `headless.py`: ThreadPool training harness utilizing thread-isolated deep copies of `EnvironmentBlueprint` to prevent food/predator cross-thread teleportation.
+  * `headed.py`: Read-only PyGame forensic visualizer. Strictly forbidden from declaring local physics constants.
+  * `inspect_dna.py`: Forensic autopsy utility detailing white/grey ratios, gene expressions, and Dale's Principle verification.
+
+### **6.2 Distributed MMO Framework (UDP)**
+* **The Server (`server.py`):** Authoritative physics referee. Runs `multiplayer_physics_step()` at 10Hz, resolving spatial collisions, predator AI, and food respawns. Blind to neural chemistry.
+* **The Client (`client.py`):** Biological host running at 60Hz. Holds matrices, computes `brain_step`, and manages local cellular decay.
+* **Temporal Integration Accumulator:** To bridge the 60Hz SNN brain and 10Hz network tick, the client runs 6 biological sub-frames per tick, accumulates discrete motor spikes, and divides by 6.0 to transmit smooth analog currents, eliminating kinematic cancelation.
+* **Localized Intra-Lifetime Plasticity (Saving the Soul):** When `client.py` shuts down, it overwrites its local `.npz` file with updated weights, ensuring organisms retain intra-lifetime social learning across sessions.
+
+---
+
+## **Part 7: Asynchronous Metabolic Routing & The Dual-Engine**
+
+### **7.1 The Isoelectric Paradox & Decoupling**
+While electrical ions in astrocytes spread instantaneously, the physical diffusion of biochemical metabolites across gap junctions is vastly slower. Calculating $O(N^2)$ diffusion inside high-frequency spiking loops bottlenecks compute.
+
+### **7.2 The Dual-Router Microservice Architecture**
+* **Router A: Primary Fast Electrical Loop (`brain_step`):**
+  * Spiking potentials, voltage, intracellular calcium, vesicle depletion, axonal transmission.
+  * Runs 6 sub-frames per tick at pure C-speeds. Never waits for wide-area diffusion matrices.
+* **Router B: Secondary Slow Metabolic Loop (`syncytium_step`):**
+  * Batched astrocyte diffusion executing asynchronously once per network tick.
+  * Compresses multi-frame slow metabolic balancing into single vectorized operations.
+  * Houses the **Fire Door Protocol** to quarantine local domains under acute trauma.
+
+---
+
+## **Part 8: The "Treasure Map" Sparse Matrix Architecture**
+
+### **8.1 The Dense Void Elimination**
+Evaluating dense $N \times N$ matrices in 90%+ sparse brains wastes hundreds of thousands of CPU cycles on zero-weight calculations.
+
+### **8.2 Dual-Map Architecture (CSR & CSC)**
+Using `scipy.sparse` pre-allocated index arrays passed into Numba:
+* **CSR (Compressed Sparse Row):** Maps outgoing connections. Used for STC Plasticity, Trophic Pruning, and SHY Downscaling to jump directly to target nodes.
+* **CSC (Compressed Sparse Column):** Maps incoming connections. Used exclusively during the Forward Pass to jump directly to active input sources.
+
+### **8.3 Tombstoning & Rebuilds**
+* **Synaptic Pruning:** Pruned synapses are zeroed in-place ($w = 0.0$) as tombstones without resizing C-arrays.
+* **Adult Neurogenesis:** When new synapses sprout, the Python harness halts physics briefly, executes `compile_sparse_matrices_numba()`, rebuilds the CSR/CSC maps, and purges all dead tombstones.
+
+---
+
+## **Part 9: Active Biomechanics & The Maturation Gate**
+
+### **9.1 Active Ingestion (Bite Mechanics)**
+Organisms with an `OUT_BITE` actuator (Type 1) cannot feed via passive contact collisions.
+* Jaw muscles must actively fire (`OUT_BITE > 0.08`) while facing food within a $\pm 60^\circ$ frontal arc.
+* Tactile whisker physics (`calculate_tactile_signals`) MUST execute **before** consumption to ensure Hebbian learning associates tactile sensation with feeding rewards.
+
+### **9.2 Oviposition Gating & Egg Incubation**
+* Organisms must complete juvenile development before reproductive activation.
+* Oviposition requires reaching $\ge 70\%$ stomach capacity, consuming a massive 35% of max ATP.
+* Eggs exist as physical, vulnerable entities in the world for 250 frames, susceptible to predation.
+
+---
+
+## **Part 10: Retinotopic Vision & Spatial Senses**
+
+### **10.1 3D Analytical Raycasting (Zero-Allocation)**
+`calculate_retinotopic_vision()` casts 3D analytical rays from the organism's viewpoint to render ground planes, arena walls, food spheres, and predators directly into 1D neural input slices without external graphics engines or GIL lockups.
+
+### **10.2 Microservice Anatomical Partitions**
+Large brains (1024+ nodes) are partitioned into isolated processes (Visual Cortex, Cognitive Core, Motor Hub) on dedicated CPU cores, communicating across lock-free shared memory ring buffers representing axonal white-matter tracts.
+
+---
+
+## **Part 11: MMO Networking & Telemetry**
+* **32-Bit DNA Payloads:** Uses unsigned 32-bit integers (`I` format) for DNA payload lengths, eliminating 16-bit integer overflow crashes on genomes larger than 256 nodes.
+* **Exact Actuator Streaming:** Clients stream the exact `NumMotors` float array to support complex multi-motor morphologies.
+* **Sub-Frame Kinematic Synchronization:** Server physics steps sub-frames to match client kinematics, ensuring identical movement physics across networked and headless environments.
+
+---
+
+## **Part 12: Headless Evolution Refinements**
+* **Empty-Stack Recovery:** If an ancestral stack empties during extensive rollbacks, the engine punctures the hurdle by 20%, resets stagnation, and re-seeds the root ancestor to prevent deadlocks.
+* **Harmonic Diminishing Returns:** Egg reproduction awards fitness governed by a harmonic sequence ($\lfloor 20,000 / i \rfloor$), preventing runaway fitness exploits from single-strategy spamming.
+
+---
+
+## **Part 13: Ontogenetic Lifecycle & Evolving Adolescence (Neoteny)**
+
+### **13.1 Geneticization of Developmental Milestones**
+The engine supersedes static frame constants ($150$ and $300$) by adding evolvable genes to `physio_dna`:
+* **Gene 19 (`gene_embryonic_duration`):** Sets the duration of Stage 1 (Embryonic/Fetal Development).
+* **Gene 20 (`gene_juvenile_duration`):** Sets the duration of Stage 2 (Juvenile Critical Period).
+
+### **13.2 Evolutionary Dynamics of Neoteny vs. Precocity**
+Mutation pressure dynamically adjusts the length of adolescence:
+* **Neoteny (Prolonged Plasticity):** Extending Stage 2 maintains the prolonged NR2B coincidence window, elevated neurosteroid tone ($5\alpha,3\alpha\text{-THPROG}$), and abGC hyper-excitability, allowing lineages in complex environments to master difficult sensorimotor coordination.
+* **Precocious Adulthood:** Compressing Stage 2 accelerates the KCC2 switch, rapidly unlocks active biting, and achieves early oviposition readiness for fast reproductive fitness in simple or high-mortality environments.
+
+### **13.3 Continuous Normalized Developmental Kinetics**
+Developmental transitions scale with normalized ontogenetic progress:
+* Stage 1 progress: $\tau_1 = \text{frames\_lived} / \text{gene\_embryonic\_duration}$.
+* Stage 2 progress: $\tau_2 = (\text{frames\_lived} - \text{gene\_embryonic\_duration}) / \text{gene\_juvenile\_duration}$.
+* This dynamically scales the continuous $NKCC1 \rightarrow KCC2$ polarity inversion, neurosteroid decay, and NMDAR subunit maturation regardless of evolving lifespans.
+
+---
+
+## **Part 14: Research Codex Harmonization & Biological Fidelity**
+
+Derived from comparative synthesis against the 59 research documents in the **Alife** NotebookLM repository:
+
+### **14.1 Oxytocin & Pro-Social Neurochemical Circuitry**
+* **Oxytocin (OXT) Neuromodulatory Pool:** An extracellular OXT array in `core/physiology_engine.py` triggered by conspecific sensory cues and proto-social bot interactions (`SMELL_BOTS_L`, tactile contacts).
+* **Biphasic Prohormone Cleavage:** Model sequential enzymatic degradation of OXT: rapid cyclic parent hormone action followed by lingering bioactive metabolites ($\text{OT}(4\text{--}9)$ for long-term prosocial memory retention and $\text{MIF}-1$ for positive allosteric modulation of $D_2/D_4$ dopamine receptors).
+* **Mesolimbic Anandamide Coupling:** OXT release in the Nucleus Accumbens stimulates local synthesis of endocannabinoids (anandamide binding to CB1 receptors), reinforcing prosocial approach behaviors.
+* **Amygdalar Fear Extinction:** OXT projects to the BLA and CeA to recruit fast-spiking GABAergic interneurons (+200% local GABA release), extinguishing conditioned fear and blunting predator panic during social buffering.
+
+### **14.2 Astrocytic Syncytium & Gap Junction Realignment**
+* **Separation of Volume Transmission and Gap Junctions:** In `syncytium_step`, monoamines (DA, 5-HT, NE, ACh) are removed from gap junction diffusion loops and routed via extracellular volume transmission.
+* **Authentic Syncytial Substrates:** Gap junctions (Connexin 43/30) route authentic physiological substrates: Potassium spatial buffering ($K^+$ siphoned by Kir4.1 channels down electrochemical gradients to prevent runaway depolarization and seizures), energy substrates (Astrocyte-Neuron Lactate Shuttle - ANLS), and intracellular $\text{IP}_3$.
+* **Biophysical Fire Door Protocol:** Gap junctions decouple whenever local domain intracellular calcium exceeds the seizure/toxicity threshold (`p_seiz_thresh`) or Norepinephrine exceeds $0.5$, quarantining local excitotoxicity.
+
+### **14.3 Glymphatic Flush & ARAS Oscillations**
+* **Glymphatic Clearance Formula Correction:** The NREM clearance calculation in `brain_step` is aligned with biological reality: noradrenergic bursts actively accelerate waste clearance (`metabolic_waste *= max(0.2, 0.95 - norepinephrine * 0.40)`), eliminating the mathematical suppression inversion.
+* **Infraslow Vasomotor Oscillations:** The hardcoded modulo pulse is replaced by smooth sinusoidal infraslow noradrenergic oscillations (~$50\text{ s}$ rhythm) driving coordinated vascular pumping through interstitial space.
+* **Histaminergic ARAS Driver:** Histamine (TMN / HDC) is integrated into the waking neuromodulatory matrix to support baseline cognitive arousal and resist premature sleep transitions.
+
+### **14.4 Retinotopic Phototransduction & Sign Conventions**
+* **Photoreceptor Dark Current Realignment:** Reconcile `core/vision_engine.py` raycast intensities with biological vertebrate phototransduction: model baseline tonic depolarizing dark current (continuous glutamate release in darkness) and graded hyperpolarization upon photon absorption.
+* **mGluR6-TRPM1 ON-Bipolar Sign Harmony:** Synchronize the sign-inverting cascade in `core/physiology_engine.py` so that light produces depolarizing ON-bipolar activation and darkness drives OFF-bipolar activation, resolving the current double-inversion artifact.
+* **Retinal $\text{GABA}_C$ Presynaptic Shunt:** Introduce non-desensitizing ionotropic $\text{GABA}_C$ ($\rho$ subunit) receptors on bipolar cell synaptic terminals to provide sustained presynaptic gain control.
+
+### **14.5 Cognitive Core Integration & Emergent Dentate Gyrus Sparsity**
+* **Unification of Cognitive Differential Equations:** Bridge the sub-frame continuous integrate-and-fire biophysics in `core/cognitive_engine.py` (explicit millivolt $V_m$, EIF drive, $\theta_{MC}$) with the fast Numba loops in `core/physiology_engine.py` so evolutionary search in `headless.py` exercises the full biophysical model.
+* **Emergent Basket-Cell Inhibition:** Replace the artificial iterative $O(k \cdot N)$ while-loop for DG Granule Cell sparsity with dynamic lateral feedback inhibition driven by active Hilar Mossy Cells and abGCs onto local basket interneurons.
+
+### **14.6 Reciprocal Sleep Flip-Flop & Satiety Decomposition**
+* **Divergent Adenosine Receptors:** Disentangle `adenosine_pool` into $A_1$ (presynaptic inhibition of cortical and cholinergic wake centers) vs. $A_{2A}$ (excitatory drive to GABAergic/Galaninergic VLPO neurons).
+* **Aminergic-Cholinergic Reciprocal REM Flip-Flop:** Replace the hardcoded frame modulo with an emergent reciprocal push-pull interaction between monoaminergic REM-Off and cholinergic REM-On neurons.
+* **Multi-Scale Satiety Peptide Kinetics:** Decompose the unified stomach scalar into fast-acting gastric distension (CCK), circulating caloric reserves (Leptin), and orexigenic hunger pressure (Ghrelin).

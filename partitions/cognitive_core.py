@@ -13,7 +13,8 @@ from core.physiology_engine import (
     brain_step, 
     syncytium_step, 
     compile_sparse_matrices_numba,
-    apply_pcdh_culling
+    apply_pcdh_culling,
+    apply_the_harrowing
 )
 from core.physics_engine import calculate_olfactory_signals, calculate_thermal_sensors
 from systems.ipc_shm import (
@@ -276,6 +277,18 @@ def run_cognitive_core():
                     if blueprint.idx_pain_r >= 0: inputs[blueprint.idx_pain_r] = 1.0 if pain_r_b else 0.0
                     if blueprint.idx_pain_int >= 0: inputs[blueprint.idx_pain_int] = 1.0 if bird_attacking_b else 0.0
 
+                    # Ascending Spinothalamic Tract (Bifurcated Nociceptive Routing Branch 2: Amygdala Trauma Encoding)
+                    spinothalamic_pain = max(
+                        inputs[blueprint.idx_pain_int] if blueprint.idx_pain_int >= 0 else 0.0,
+                        inputs[blueprint.idx_pain_l] if blueprint.idx_pain_l >= 0 else 0.0,
+                        inputs[blueprint.idx_pain_r] if blueprint.idx_pain_r >= 0 else 0.0
+                    )
+                    if spinothalamic_pain > 0.0:
+                        if blueprint.idx_amygdala_cea >= 0:
+                            inputs[blueprint.idx_amygdala_cea] = max(inputs[blueprint.idx_amygdala_cea], spinothalamic_pain)
+                        if blueprint.idx_amygdala_bla >= 0:
+                            inputs[blueprint.idx_amygdala_bla] = min(1.0, inputs[blueprint.idx_amygdala_bla] + 0.5 * spinothalamic_pain)
+
                     # Interoception
                     stomach_ratio = (stomach[0] / blueprint.max_stomach) * 100.0
                     if blueprint.idx_hunger_hypothalamus >= 0:
@@ -337,6 +350,16 @@ def run_cognitive_core():
                         for m_i, node_id in enumerate(blueprint.motor_nodes):
                             damping = max(0.0, 1.0 - (serotonin[node_to_domain[node_id]] * 0.5))
                             accumulated_intents[m_i] += activations[node_id] * damping
+
+                    # 3B. CULMINATION OF STAGE 1: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
+                    if frames_lived >= 150 and not getattr(args, '_harrowed', False):
+                        args._harrowed = True
+                        harrow_pruned, harrow_surv = apply_the_harrowing(
+                            num_neurons, weights, synaptic_tags, node_traces, blueprint.protected_nodes_mask
+                        )
+                        if harrow_pruned > 0:
+                            compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr)
+                            print(f"✂️ The Harrowing (Frame {frames_lived}): Pruned {harrow_pruned} uncoordinated synapses ({harrow_surv} surviving).")
 
                     # 4. ROUTER B: Astrocytic Metabolic Diffusion (syncytium_step)
                     syncytium_step(

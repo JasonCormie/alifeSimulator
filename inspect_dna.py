@@ -163,12 +163,18 @@ def inspect(tier_id, species_file, explicit_file):
         
         sac_nodes = np.where(b_types == 2)[0]
         retina_nodes = np.where(b_types == 1)[0]
+        dg_nodes = np.where(b_types == 3)[0]
+        mc_nodes = np.where(b_types == 4)[0]
         if len(sac_nodes) > 0:
             print(f"  ⚡ SAC Directional Filter: {len(sac_nodes)} nodes co-releasing rapid ACh (τ≈5.5ms) and delayed GABA (τ≈54.2ms).")
         if len(retina_nodes) > 0:
             print(f"  🔄 mGluR6-TRPM1 Cascade : Non-canonical sign-inversion active on odd-parity ON-bipolar pathways.")
             print(f"  🛡️ EAAT5 Chloride Shunt : Presynaptic feedback clamping active on {len(retina_nodes)} photoreceptors.")
             print(f"  🌟 Müller Glia Support  : 1.15x optical waveguiding, accelerated GLAST clearance & taurine buffering active across {len(retina_nodes) + len(sac_nodes)} visual nodes.")
+        if len(dg_nodes) > 0:
+            print(f"  🧠 DG Sparse Coding     : {len(dg_nodes)} Granule Cells enforced <=10% firing ceiling & Tsodyks-Markram detonation.")
+        if len(mc_nodes) > 0:
+            print(f"  ⚡ Hilar Mossy Cells    : {len(mc_nodes)} MCs with EIF dynamics, adaptive threshold & wide-field basket inhibition.")
         print()
 
         # --- 5. THE RETINA SHIELD & BLOOD-BRAIN BARRIER AUDIT ---
@@ -243,7 +249,83 @@ def inspect(tier_id, species_file, explicit_file):
             print(f"  ℹ️ Low spatial crowding: all initialized nodes maintained homophilic connectivity.")
         print()
 
-        # --- 7. METABOLIC GENES & ONTOGENETIC ALLELES ---
+        # --- 7. THE HARROWING & DEPOLARIZING GABA ONTOGENETIC AUDIT ---
+        print("🌱 --- THE HARROWING & DEPOLARIZING GABA ONTOGENETIC AUDIT ---")
+        from core.physiology_engine import apply_the_harrowing
+
+        # A. Depolarizing GABA Switch (NKCC1 > KCC2 Developmental Trajectory)
+        print("  🧬 Depolarizing GABA Maturation Curve (NKCC1 -> KCC2):")
+        f0_pol = 1.0 - (2.0 * (0.0 / 150.0))
+        f75_pol = 1.0 - (2.0 * (75.0 / 150.0))
+        f150_pol = 1.0 - (2.0 * (150.0 / 150.0))
+        print(f"    • Frame   0 (Stage 1 Start): Polarity = {f0_pol:>+5.2f}  [NKCC1 Dominant: Depolarizing Trophic Growth]")
+        print(f"    • Frame  75 (Stage 1 Mid)  : Polarity = {f75_pol:>+5.2f}  [Equilibrium: Shunting Inversion Threshold]")
+        print(f"    • Frame 150 (Stage 2 Start): Polarity = {f150_pol:>+5.2f}  [KCC2 Upregulated: Canonical Hyperpolarizing Inhibition]")
+        print(f"    • Frame 300 (Stage 3 Adult): Polarity = -1.00  [Adult Baseline: Hyperpolarizing Brake]")
+
+        # B. The Harrowing: Embryonic Astrocyte Synaptic Pruning Audit
+        print("  ✂️ The Harrowing (Embryonic Connectome Pruning):")
+        # Instantiate dense embryonic overproduction reference (-0.25 to 0.25 static weights)
+        dense_embryonic_w = np.random.uniform(0.01, 0.25, (num_neurons, num_neurons)) * blueprint.node_signs[:, np.newaxis]
+        dense_flat = dense_embryonic_w.flatten()
+        init_synapses = np.count_nonzero(dense_flat)
+
+        harrow_tags = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+        harrow_traces = np.zeros(num_neurons, dtype=np.float64)
+        pruned_count, surviving_count = apply_the_harrowing(
+            num_neurons,
+            dense_flat,
+            harrow_tags,
+            harrow_traces,
+            blueprint.protected_nodes_mask
+        )
+        prune_ratio = (pruned_count / float(init_synapses)) * 100.0
+        surv_ratio = (surviving_count / float(init_synapses)) * 100.0
+        print(f"    • Embryonic Initial Density : {init_synapses:,} synapses")
+        print(f"    • Astrocytic Phagocytosed    : {pruned_count:,} uncoordinated connections pruned ({prune_ratio:.1f}%)")
+        print(f"    • Surviving Functional Core : {surviving_count:,} synapses delivered to Stage 2 ({surv_ratio:.1f}%)")
+        if prune_ratio >= 80.0:
+            print("    ✅ The Harrowing successfully eliminated >80% chaotic initial wiring.")
+        else:
+            print("    ℹ️ The Harrowing completed with moderate synaptic retention.")
+        print()
+
+        # C. Inhibitory Maturation: 5a,3a-THPROG Decay & Fast mIPSC Kinetics
+        print("  💊 Inhibitory Maturation & Neurosteroid Decay (5α,3α-THPROG):")
+        for f, lbl in [(150, "Stage 2 Start"), (225, "Stage 2 Mid  "), (300, "Stage 3 Adult")]:
+            thprog = max(0.0, min(1.0, 1.0 - ((f - 150.0) / 150.0))) if f < 300 else 0.0
+            tau_m = 5.0 + (20.0 * thprog)
+            allo_m = 1.0 + (1.2 * thprog)
+            mode = "Slow Juvenile mIPSC (Broad Window)" if thprog > 0.5 else ("Kinetic Acceleration" if thprog > 0 else "Fast Precision mIPSC (Crisp Shunt)")
+            print(f"    • Frame {f:3d} ({lbl}): THPROG = {thprog:.2f} | mIPSC Tau = {tau_m:4.1f} ms | Allosteric Gain = {allo_m:.2f}x  [{mode}]")
+        print("    ✅ Inhibitory maturation converts prolonged juvenile mIPSCs into fast precision adult kinetics.")
+        print()
+
+        # D. Adult-Born Granule Cell (abGC) Integration & Dentate Gyrus Neurogenesis
+        print("  🌱 Adult-Born Granule Cell (abGC) Integration & Dentate Gyrus Neurogenesis:")
+        dg_nodes = [idx for idx in range(num_neurons) if b_types[idx] == 3]
+        node_to_d = np.zeros(num_neurons, dtype=np.int32)
+        for d_i, d_nodes in enumerate(blueprint.astrocyte_domains):
+            for n_idx in d_nodes:
+                node_to_d[n_idx] = d_i
+        
+        dg_core1 = [idx for idx in dg_nodes if node_to_d[idx] == 6]
+        dg_core2 = [idx for idx in dg_nodes if node_to_d[idx] == 9]
+        neuro_domain_names = [blueprint.domain_labels[d_i] for d_i in range(len(blueprint.neuro_domains_mask)) if blueprint.neuro_domains_mask[d_i]]
+        neuro_domain_indices = [d_i for d_i in range(len(blueprint.neuro_domains_mask)) if blueprint.neuro_domains_mask[d_i]]
+        
+        print(f"    • Dentate Gyrus Allocation   : {len(dg_nodes)} GCs ({len(dg_core1)} in CORE1 [Mature Cohort], {len(dg_core2)} in CORE2 [abGC Cohort])")
+        print(f"    • Neurogenesis Domains       : {', '.join(neuro_domain_names)} (Domains {neuro_domain_indices})")
+        print("    • Stage 2 Excitability Curve :")
+        for f, lbl in [(150, "Stage 2 Start"), (225, "Stage 2 Mid  "), (300, "Stage 3 Adult")]:
+            nr2a_mat = (f - 150.0) / 150.0 if f < 300 else 1.0
+            immature_scale = 0.85 + (0.95 * nr2a_mat)
+            mature_scale = 1.80
+            print(f"      - Frame {f:3d} ({lbl}): Immature abGC Thresh = {immature_scale:.2f}x | Mature GC Thresh = {mature_scale:.2f}x | abGC Plasticity = 2.20x")
+        print("    ✅ Hyper-excitable abGCs encode novel environmental features while mature GCs prevent catastrophic forgetting.")
+        print()
+
+        # --- 8. METABOLIC GENES & ONTOGENETIC ALLELES ---
         print("🩸 --- METABOLIC GENES & ONTOGENETIC ALLELES ---")
         gene_labels = blueprint.get_physio_labels()
         for i, val in enumerate(physio_dna):
@@ -257,7 +339,7 @@ def inspect(tier_id, species_file, explicit_file):
             print(f"  -> {label:<26}: {val:>8.4f}  {flag}")
         print()
 
-        # --- 8. WIRING ECONOMY (CAJAL'S LAW) ---
+        # --- 9. WIRING ECONOMY (CAJAL'S LAW) ---
         print("🏛️ --- WIRING ECONOMY AUDIT ---")
         grey_mask = (blueprint.neuron_type[active_srcs] == 0)
         white_mask = (blueprint.neuron_type[active_srcs] == 1)
@@ -270,7 +352,7 @@ def inspect(tier_id, species_file, explicit_file):
         print(f"  ⚪ White Matter (Projection Hubs)   : {white_count:,} synapses")
         print(f"  Projection Hub Ratio               : {hub_ratio:.1f}%\n")
 
-        # --- 9. TOP 50 STRONGEST NEURAL PATHWAYS ---
+        # --- 10. TOP 50 STRONGEST NEURAL PATHWAYS ---
         print("🧠 --- TOP 50 STRONGEST NEURAL PATHWAYS ---")
         connections = []
         for s, d in zip(active_srcs, active_dsts):

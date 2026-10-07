@@ -1,9 +1,14 @@
+import os
+import sys
+
+# Ensure root directory is in sys.path
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import argparse
 import statistics
 import numpy as np
 import multiprocessing as mp
 import fcntl
-import sys
 import math
 
 from systems.evolution_engine import UniversalEvolutionEngine
@@ -13,6 +18,7 @@ from core.genetics import generate_dna, mutate_dna
 from models.organism import OrganismBlueprint
 from core.curriculum import Curriculum
 from models.environment import EnvironmentBlueprint
+from systems.telemetry import TelemetryLogger
 
 LOCK_FILE = "headless.lock"
 
@@ -31,9 +37,12 @@ def acquire_lock():
 
 parser = argparse.ArgumentParser(description="Headless Evolutionary Trainer")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to train (0-5).")
-parser.add_argument('--species', type=str, default="species_org_v1.json", help="Path to species JSON.")
+parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON.")
+parser.add_argument('--telemetry', action="store_true", help="Enable diagnostic telemetry logging.")
 args, _ = parser.parse_known_args()
 TARGET_TIER = args.tier
+ENABLE_TELEMETRY = args.telemetry
+diag_logger = TelemetryLogger() if ENABLE_TELEMETRY else None
 
 blueprint = OrganismBlueprint(json_path=args.species)
 curriculum = Curriculum(blueprint=blueprint)
@@ -74,7 +83,10 @@ def evaluate_wrapper(dna):
         # ZERO-ALLOCATION FAST LOOP:
         # Replaces all np.mean() reductions and float conversions
         while not env.is_dead:
-            is_dead, _, meal_triggered, bird_attacking = env.step(fast_mode=True)
+            is_dead, _, meal_triggered, bird_attacking = env.step_sequential(fast_mode=True)
+            
+            if diag_logger and env.frames_lived % 20 == 0:
+                diag_logger.log_diagnostic_frame(env, blueprint, env.frames_lived)
             
             if meal_triggered:
                 food_eaten_count += 1

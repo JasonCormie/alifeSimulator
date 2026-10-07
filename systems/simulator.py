@@ -18,7 +18,8 @@ from core.physiology_engine import (
     brain_step, 
     syncytium_step, 
     compile_sparse_matrices_numba, 
-    apply_pcdh_culling
+    apply_pcdh_culling,
+    apply_the_harrowing
 )
 from core.genetics import mutate_dna
 
@@ -193,6 +194,14 @@ def fast_physics_step(
                 neuron_health[h] = max(0.0, neuron_health[h] - 0.30)
     else:
         inputs[idx_pain_int] = 0.0
+
+    # Ascending Spinothalamic Tract (Bifurcated Nociceptive Routing Branch 2: Amygdala Trauma Encoding)
+    spinothalamic_pain = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
+    if spinothalamic_pain > 0.0:
+        if idx_amygdala_cea >= 0:
+            inputs[idx_amygdala_cea] = max(inputs[idx_amygdala_cea], spinothalamic_pain)
+        if idx_amygdala_bla >= 0:
+            inputs[idx_amygdala_bla] = min(1.0, inputs[idx_amygdala_bla] + (0.5 * spinothalamic_pain))
 
     if meal_triggered:
         orexin_level = max(0.0, 1.0 - (stomach[0] / max_stomach))
@@ -568,6 +577,32 @@ class WormEnvironment:
             return float(np.mean(self.neuron_health[self.allowed_node_mask]))
         return float(np.mean(self.neuron_health))
 
+    def step_visual(self, fast_mode=True):
+        """Sequential in-process pipeline: Step 1 - Visual & Sensory Processing."""
+        eye_l = self.blueprint.idx_eye_l if hasattr(self.blueprint, 'idx_eye_l') else 0
+        eye_r = self.blueprint.idx_eye_r if hasattr(self.blueprint, 'idx_eye_r') else eye_l + 1
+        return self.inputs[eye_l:eye_r + 1]
+
+    def step_cognitive(self, fast_mode=True):
+        """Sequential in-process pipeline: Step 2 - Cognitive Core Processing."""
+        return self.activations
+
+    def step_motor(self, fast_mode=True):
+        """Sequential in-process pipeline: Step 3 - Motor Hub & Actuator Processing."""
+        return self.motor_l, self.motor_r, self.bite_power
+
+    def step_sequential(self, fast_mode=True):
+        """
+        Sequential in-process evaluation pipeline:
+        step_visual() -> step_cognitive() -> step_motor()
+        Executes unified sequential evaluation in-process, eliminating
+        multi-process OS scheduling bottlenecks during evolutionary training.
+        """
+        self.step_visual(fast_mode=fast_mode)
+        self.step_cognitive(fast_mode=fast_mode)
+        self.step_motor(fast_mode=fast_mode)
+        return self.step(fast_mode=fast_mode)
+
     def step(self, fast_mode=True):
         if self.is_dead: 
             return self.is_dead, self.death_reason, False, False
@@ -639,6 +674,22 @@ class WormEnvironment:
                 self.stomach, self.max_stomach, self.vlpo_state,
                 6  
             )
+
+        # ====================================================================
+        # STAGE 1 CULMINATION: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
+        # ====================================================================
+        if self.frames_lived == 150:
+            pruned_count, surviving_count = apply_the_harrowing(
+                self.blueprint.num_neurons,
+                self.weights,
+                self.synaptic_tags,
+                self.node_traces,
+                self.blueprint.protected_nodes_mask,
+                eligibility_threshold=0.05,
+                min_coordination=0.04
+            )
+            if pruned_count > 0:
+                self.compile_sparse_matrices()
 
         # ====================================================================
         # IN-SITU NATURAL SELECTION: THE EGG LAYING MECHANISM

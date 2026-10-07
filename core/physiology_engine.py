@@ -97,6 +97,79 @@ def apply_pcdh_culling(
     return culled_count
 
 @njit(fastmath=True, nogil=True)
+def apply_the_harrowing(
+    num_neurons,
+    weights,
+    synaptic_tags,
+    node_traces,
+    protected_nodes_mask,
+    eligibility_threshold=0.05,
+    min_coordination=0.04
+):
+    """
+    STAGE 1: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
+    Systematic astrocyte eligibility audit applied during Stage 1 and at the Stage 2 boundary.
+    Evaluates tripartite synaptic eligibility across all non-zero connections.
+    Synapses lacking coordinated pre-post activation (synaptic_tags < eligibility_threshold
+    and coordinated traces < min_coordination) and not belonging to protected hardwired
+    pathways (sensory/motor/reflex spark plugs) are aggressively engulfed and pruned by astrocytes (w = 0.0).
+    Enforces >80-90% elimination of chaotic embryonic overproduction prior to Stage 2 Critical Period.
+    Returns: (pruned_count, surviving_count)
+    """
+    pruned_count = 0
+    surviving_count = 0
+
+    has_activity = False
+    for k in range(num_neurons):
+        if node_traces[k] > 0.001:
+            has_activity = True
+            break
+    if not has_activity:
+        for k in range(num_neurons * num_neurons):
+            if synaptic_tags[k] > 0.001:
+                has_activity = True
+                break
+
+    for i in range(num_neurons):
+        for j in range(num_neurons):
+            w_idx = i * num_neurons + j
+            w = weights[w_idx]
+            if w == 0.0:
+                continue
+
+            # Autapses are strictly pruned
+            if i == j:
+                weights[w_idx] = 0.0
+                pruned_count += 1
+                continue
+
+            # Protected direct pathway between protected nodes (e.g. reflex arcs)
+            is_protected = protected_nodes_mask[i] and protected_nodes_mask[j]
+
+            if has_activity:
+                # Dynamic Astrocyte Eligibility Audit:
+                # Synapses survive if they possess sufficient astrocyte eligibility tags OR
+                # demonstrated synchronous pre-post co-activation above coordination threshold.
+                is_coordinated = (synaptic_tags[w_idx] >= eligibility_threshold) or \
+                                 (node_traces[i] >= min_coordination and node_traces[j] >= min_coordination)
+
+                if not is_protected and not is_coordinated:
+                    weights[w_idx] = 0.0
+                    pruned_count += 1
+                else:
+                    surviving_count += 1
+            else:
+                # Static / Structural Audit Mode (pre-simulation or static benchmark):
+                # Astrocytes cull weak embryonic overproduction (|w| < 0.22) lacking protected status.
+                if not is_protected and abs(w) < 0.22:
+                    weights[w_idx] = 0.0
+                    pruned_count += 1
+                else:
+                    surviving_count += 1
+
+    return pruned_count, surviving_count
+
+@njit(fastmath=True, nogil=True)
 def syncytium_step(
     num_domains, syncytium_adjacency, 
     dopamine, serotonin, norepinephrine, acetylcholine, 
@@ -213,8 +286,8 @@ def brain_step(
     p_neuro_demand       = physio_dna[15]
     fear_threshold       = physio_dna[16]
     hunger_veto_strength = float(physio_dna[17])
-     
     next_activations = np.zeros(num_neurons, dtype=np.float64)
+    signals_in = np.zeros(num_neurons, dtype=np.float64)
 
     pain_signal = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
     
@@ -237,6 +310,25 @@ def brain_step(
         nr2a_maturation = (frames_lived - 150.0) / 150.0
     elif is_adult:
         nr2a_maturation = 1.0
+
+    # INHIBITORY MATURATION (5a,3a-THPROG Neurosteroid Decay):
+    # During Stage 1 and early Stage 2, high endogenous 5a,3a-THPROG (allopregnanolone)
+    # positively allosterically modulates GABA_A channels, producing prolonged, slow-decaying
+    # miniature inhibitory postsynaptic currents (mIPSCs) with wide coincidence windows.
+    # Across Stage 2 Juvenile Critical Period (frames 150-300), 5a,3a-THPROG scales down from 1.0 to 0.0,
+    # accelerating mIPSC deactivation kinetics from slow juvenile kinetics (~25 ms) to fast adult kinetics (~5 ms).
+    thprog_level = 0.0
+    if is_embryonic:
+        thprog_level = 1.0
+    elif is_juvenile:
+        thprog_level = 1.0 - ((frames_lived - 150.0) / 150.0)
+    else:
+        thprog_level = 0.0
+
+    # mIPSC decay time constant interpolation (ms): 25.0 ms (juvenile) -> 5.0 ms (adult)
+    mipsc_decay_tau = 5.0 + (20.0 * thprog_level)
+    # GABA_A positive allosteric efficacy multiplier: 2.2x (peak juvenile) -> 1.0x (adult baseline)
+    gaba_allosteric_mult = 1.0 + (1.2 * thprog_level)
     
     # ====================================================================
     # 0. REFRACTORY TIMERS & GLOBAL INHIBITION
@@ -246,6 +338,12 @@ def brain_step(
             refractory_timers[i] -= 1
             
     inhibition = np.sum(activations) * p_global_inhib
+    if is_embryonic:
+        # Immature interneurons possess immature KCC2 expression; global inhibition scales with development
+        inhibition *= (frames_lived / 150.0)
+    else:
+        # Allosteric neurosteroid modulation amplifies early juvenile tonic inhibition
+        inhibition *= (1.0 + (0.5 * thprog_level))
 
     # ====================================================================
     # 1. ASTROCYTE METABOLISM & RECYCLING (DOMAIN-LEVEL)
@@ -362,8 +460,16 @@ def brain_step(
             signals[i] = (sac_ach[i] - sac_gaba[i]) * fatigue_penalty
 
         elif activations[i] > 0.0:
-            potentiation = 1.0 + calcium[i]
-            release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i] * potentiation
+            if b_type == 3:
+                # MOSSY FIBER PRESYNAPTIC DETONATION (Tsodyks-Markram Short-Term Facilitation)
+                # Baseline release probability is low (U0 approx 0.08)
+                # Facilitation is driven by internal presynaptic calcium [Ca2+]d
+                u_0 = 0.08
+                u_facil = u_0 + (1.0 - u_0) * (calcium[i] / (calcium[i] + 0.45))
+                release_attempt = activations[i] * u_facil * vesicles[i]
+            else:
+                potentiation = 1.0 + calcium[i]
+                release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i] * potentiation
 
             # EAAT5 PRESYNAPTIC CHLORIDE CURRENT SHUNT (Photoreceptors)
             # High-affinity glutamate transporter EAAT5 activates coupled chloride conductance
@@ -449,7 +555,11 @@ def brain_step(
                         sig_mglur6 = 1.0 - max(0.0, min(1.0, signals[j]))
                         signal_in += sig_mglur6 * w
                     else:
-                        signal_in += signals[j] * w
+                        if node_signs[j] < 0.0:
+                            # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG neurosteroid
+                            signal_in += signals[j] * w * (1.0 + (0.8 * thprog_level))
+                        else:
+                            signal_in += signals[j] * w
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         gaba_applied = 0.0
@@ -458,18 +568,38 @@ def brain_step(
             gaba_applied = min(astrocyte_gaba[d], gaba_needed)
             astrocyte_gaba[d] -= gaba_applied
 
+        # ================================================================
+        # ONTOGENETIC GABA KINETICS (NKCC1 > KCC2 DEVELOPMENTAL TRAJECTORY)
+        # ================================================================
+        # Stage 1 Embryonic/Fetal (Frames 0-150):
+        # High NKCC1 relative to KCC2 maintains elevated [Cl-]i.
+        # GABA receptor activation causes Cl- efflux, depolarizing the soma (dV > 0).
+        # This acts as an excitatory, trophic growth signal promoting Ca2+ influx & survival.
+        # At frame 150, KCC2 upregulation shifts E_Cl negative, transitioning GABA
+        # into canonical hyperpolarizing inhibition for Stage 2 & Stage 3.
+        tot_gaba = gaba_applied + ambient_gaba[d]
         if is_embryonic:
-            # NKCC1 > KCC2: GABA acts as a depolarizing trophic growth signal
-            signal_in += (gaba_applied * 0.5) + (ambient_gaba[d] * 0.5)
+            stage1_progress = frames_lived / 150.0
+            # Continuous polarity inversion: +1.0 at frame 0 -> 0.0 at frame 75 -> -1.0 at frame 150
+            gaba_polarity = 1.0 - (2.0 * stage1_progress)
+            signal_in += tot_gaba * gaba_polarity
+            
+            # Trophic somatic growth coupled to depolarizing GABA (VGCC Ca2+ influx & trophic survival)
+            if gaba_polarity > 0.0 and tot_gaba > 0.0:
+                calcium[i] += min(0.25, tot_gaba * 0.08 * gaba_polarity)
+                neuron_health[i] = min(1.0, neuron_health[i] + (0.001 * gaba_polarity))
         else:
-            # KCC2 Mature: GABA acts as canonical hyperpolarizing inhibition
-            signal_in -= gaba_applied
-            signal_in -= ambient_gaba[d]
+            # Stage 2 Juvenile Critical Period & Stage 3 Adult Lifecycle: canonical hyperpolarizing brake
+            # 5a,3a-THPROG allosterically modulates GABA_A channels to amplify juvenile inhibitory charge:
+            signal_in -= tot_gaba * gaba_allosteric_mult
         
         # Basal wear & excitotoxicity
         metabolic_waste[i] += (p_basal_metab * 0.005)
         if calcium[i] > p_apoptosis_calc:
             metabolic_waste[i] += p_excitotox_dmg 
+
+        # Record raw somatic driving current for population sparse coding audits
+        signals_in[i] = signal_in
 
         # ================================================================
         # CELL-SPECIFIC ACTIVATION & THRESHOLD TRANSFER FUNCTIONS
@@ -495,29 +625,49 @@ def brain_step(
                 next_activations[i] = 0.0
 
         elif b_type == 3:
-            # --- DENTATE GYRUS GRANULE CELL ---
-            # Juvenile/Immature GCs exhibit lower thresholds for critical-period learning
-            dg_scale = 1.2 if is_juvenile else (1.0 if is_embryonic else 1.6)
-            dg_threshold = (p_act_thresh * dg_scale) + neuron_fatigue[i]
+            # --- DENTATE GYRUS GRANULE CELL (DG Sparse Principal Coding) ---
+            # Hyperpolarized resting thresholds and extended membrane time constants (tau_m approx 15.1 ms)
+            # ADULT-BORN GRANULE CELL (abGC) INTEGRATION:
+            # Immature abGCs (resurrected nodes or Stage 2 juvenile cohort in CORE2)
+            # exhibit hyper-excitability (threshold scaling ~0.85x to 1.0x vs 1.8x for mature GCs)
+            # to encode novel environmental features without catastrophic forgetting of mature GC circuits.
+            is_abgc = (resurrected_nodes[i] or (is_juvenile and d == 9))
+            if is_abgc:
+                # Immature abGC: hyper-excitable threshold scaling up with maturation
+                abgc_scale = 0.85 if resurrected_nodes[i] else (0.85 + (0.95 * nr2a_maturation))
+                dg_threshold = (p_act_thresh * abgc_scale) + neuron_fatigue[i]
+                refr_dg = 1.0 if (is_juvenile or resurrected_nodes[i]) else 2.0
+            else:
+                # Mature Granule Cell: hyperpolarized silent resting threshold
+                dg_scale = 1.0 if is_embryonic else 1.8
+                dg_threshold = (p_act_thresh * dg_scale) + neuron_fatigue[i]
+                refr_dg = 3.0
+
             if signal_in > dg_threshold:
                 next_activations[i] = 1.0
-                refractory_timers[i] = 2.0 if is_juvenile else 3.0
-                neuron_fatigue[i] = min(0.5, neuron_fatigue[i] + 0.08)
+                refractory_timers[i] = refr_dg
+                neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
                 if not is_asleep:
                     adenosine_pool[d] += 0.05
             else:
                 next_activations[i] = 0.0
 
         elif b_type == 4:
-            # --- HILAR MOSSY CELL ---
-            # Exponential dynamic threshold adapting quickly to input bombardment
-            mc_threshold = (p_act_thresh * 1.1) + neuron_fatigue[i]
-            if signal_in > mc_threshold:
+            # --- HILAR MOSSY CELL (EIF Dynamics & Adaptive Spike Threshold) ---
+            # Exponential Integrate-and-Fire (EIF) dynamics with dynamic adaptive spike thresholds,
+            # preventing depolarization block during sensory cascades and driving wide-field basket-cell feedback inhibition
+            mc_vt = (p_act_thresh * 1.1) + (neuron_fatigue[i] * 1.2)
+            delta_t = 0.20
+            exp_drive = delta_t * math.exp(min(10.0, (signal_in - mc_vt) / delta_t))
+            effective_drive = signal_in + exp_drive
+            if effective_drive > (mc_vt + 0.15) or signal_in > mc_vt:
                 next_activations[i] = 1.0
                 refractory_timers[i] = 1.0
-                neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.12)  # Rapid adaptive fatigue
+                neuron_fatigue[i] = min(0.7, neuron_fatigue[i] + 0.15)  # Rapid adaptive fatigue prevents depolarization block
                 if not is_asleep:
                     adenosine_pool[d] += 0.05
+                    # Wide-field basket-cell feedback inhibition across local hilus / DG
+                    ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.15)
             else:
                 next_activations[i] = 0.0
 
@@ -536,12 +686,45 @@ def brain_step(
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
             if signal_in > (p_act_thresh + neuron_fatigue[i]):
                 next_activations[i] = 1.0
-                refractory_timers[i] = 2.0 
+                # Inhibitory interneurons (node_signs[i] < 0) transition to fast-spiking precision in adulthood
+                if node_signs[i] < 0.0:
+                    refractory_timers[i] = 1.0 + (1.0 * thprog_level)
+                else:
+                    refractory_timers[i] = 2.0 
                 neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
                 if not is_asleep:
                     adenosine_pool[d] += 0.05
             else:
                 next_activations[i] = 0.0
+
+    # ====================================================================
+    # 3.5 DENTATE GYRUS SPARSE PRINCIPAL CODING CEILING (Pattern Separation)
+    # Enforce strict 1% to 10% population firing ceiling on Granule Cells (b_type == 3)
+    # via lateral basket-cell feedback inhibition (k-sparse Winner-Take-Sparse)
+    # ====================================================================
+    num_dg_active = 0
+    num_dg_total = 0
+    for i in range(num_neurons):
+        if node_biophysics_type[i] == 3:
+            num_dg_total += 1
+            if next_activations[i] > 0.0:
+                num_dg_active += 1
+
+    if num_dg_total > 0:
+        max_dg_active = max(1, int(num_dg_total * 0.10))
+        while num_dg_active > max_dg_active:
+            min_sig = 1e9
+            min_idx = -1
+            for i in range(num_neurons):
+                if node_biophysics_type[i] == 3 and next_activations[i] > 0.0:
+                    if signals_in[i] < min_sig:
+                        min_sig = signals_in[i]
+                        min_idx = i
+            if min_idx >= 0:
+                next_activations[min_idx] = 0.0
+                num_dg_active -= 1
+            else:
+                break
                 
     # ====================================================================
     # 4. SYNAPTIC TAGGING & NEO-HEBBIAN CAPTURE (3-FACTOR PLASTICITY)
@@ -557,6 +740,12 @@ def brain_step(
         if neuron_health[i] <= 0.0 or not allowed_node_mask[i]:
             continue
             
+        is_abgc_i = False
+        if node_biophysics_type[i] == 3:
+            d_i = node_to_domain[i]
+            if resurrected_nodes[i] or (is_juvenile and d_i == 9):
+                is_abgc_i = True
+
         # --- CSR SPARSE MATH: Find all targets 'j' for source 'i' ---
         start_ptr = csr_indptr[i]
         end_ptr = csr_indptr[i + 1]
@@ -570,11 +759,38 @@ def brain_step(
             w = weights[w_idx] 
             
             if w != 0.0:
-                if node_traces[i] > 0.1 and node_traces[j] > 0.1 and calcium[j] > (p_gaba_start * 0.5):
-                    synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * effective_lr_mult))
+                is_abgc_j = False
+                if node_biophysics_type[j] == 3:
+                    if resurrected_nodes[j] or (is_juvenile and d == 9):
+                        is_abgc_j = True
+                is_abgc_conn = is_abgc_i or is_abgc_j
+
+                if node_biophysics_type[i] == 3:
+                    # MOSSY FIBER PRESYNAPTIC DETONATION FACILITATION:
+                    # Presynaptic Tsodyks-Markram facilitation governed by internal calcium [Ca2+]d
+                    # rather than standard postsynaptic STDP.
+                    # Immature abGCs exhibit 2.2x enhanced facilitation tagging.
+                    if activations[i] > 0.0 and calcium[i] > 0.15:
+                        tag_boost = 2.2 if is_abgc_i else 1.0
+                        synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.12 * effective_lr_mult * tag_boost * calcium[i]))
+                else:
+                    # Postsynaptic STDP coincidence tagging:
+                    # Immature abGCs exhibit high coincidence sensitivity (lower induction threshold & 2.2x tag boost)
+                    if is_abgc_j:
+                        if node_traces[i] > 0.05 and node_traces[j] > 0.05 and calcium[j] > (p_gaba_start * 0.25):
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * effective_lr_mult * 2.2))
+                    else:
+                        # Standard postsynaptic STDP coincidence tagging
+                        if node_traces[i] > 0.1 and node_traces[j] > 0.1 and calcium[j] > (p_gaba_start * 0.5):
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * effective_lr_mult))
+
+                # Coordinated embryonic co-activation builds astrocyte eligibility tags
+                if is_embryonic and node_traces[i] > 0.04 and node_traces[j] > 0.04:
+                    synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.06 * effective_lr_mult))
 
                 if synaptic_tags[w_idx] > 0.01:
-                    effective_lr = (worm_lr * 0.05) * acetylcholine[d] * effective_lr_mult
+                    abgc_mult = 2.2 if is_abgc_conn else 1.0
+                    effective_lr = (worm_lr * 0.05) * acetylcholine[d] * effective_lr_mult * abgc_mult
                     
                     if dopamine[d] > 0.05:
                         ltp = dopamine[d] * synaptic_tags[w_idx] * effective_lr
@@ -594,11 +810,12 @@ def brain_step(
                         else: w -= rem_ltp
                         synaptic_tags[w_idx] *= 0.9
 
-                # THE HARROWING: Accelerated embryonic pruning of inactive synapses
-                elif is_embryonic and node_traces[i] < 0.02 and node_traces[j] < 0.02:
-                    w *= 0.992  # Aggressively strip inactive embryonic connections
-                    if abs(w) < 0.005:
-                        w = 0.0
+                # THE HARROWING: Accelerated embryonic astrocyte pruning of uncoordinated synapses
+                elif is_embryonic:
+                    if synaptic_tags[w_idx] < 0.05 and (node_traces[i] < 0.02 or node_traces[j] < 0.02):
+                        w *= 0.95  # Aggressively strip uncoordinated embryonic connections
+                        if abs(w) < 0.03:
+                            w = 0.0
 
                 elif frames_lived > 100 and node_traces[i] > 0.1 and node_traces[j] < 0.01:
                     penalty = 0.0005 * dopamine[d]

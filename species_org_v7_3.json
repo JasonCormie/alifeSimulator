@@ -90,6 +90,7 @@
             "OUT_R_1": 1007
         }
     },
+    "neurogenesis_domains": [6, 9],
     "astrocyte_domains": {
         "RETINA_L": [
             0,

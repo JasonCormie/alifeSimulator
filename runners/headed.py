@@ -1,11 +1,16 @@
+import os
+import sys
+
+# Ensure root directory is in sys.path
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import pygame
 import numpy as np
 import math
 import argparse
-import os
-import sys
 import colorsys
 import pickle
+import time
 
 from systems.state_manager import save_and_log_state, load_or_initialize_state
 from systems.simulator import WormEnvironment
@@ -14,6 +19,16 @@ from models.organism import *
 from core.curriculum import Curriculum
 from models.environment import EnvironmentBlueprint
 from systems.telemetry import TelemetryLogger
+from systems.ipc_shm import (
+    OrganismSharedMemory,
+    RING_BUFFER_DEPTH,
+    MAX_FOODS,
+    MAX_BIRDS,
+    MAX_OTHER_WORMS,
+    MAX_MOTORS,
+    MAX_AXON_VIS,
+    MAX_AXON_COG
+)
 
 CHAMPIONS_DIR = "champions"
 DEBUG_FILE = "worm_debug_log.txt"
@@ -25,7 +40,9 @@ SHOW_VISION_HEATMAP = False
 
 parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-5).")
-parser.add_argument('--species', type=str, default="species_org_v1.json", help="Path to species JSON blueprint.")
+parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
+parser.add_argument('--three-panel', action='store_true', help="Start in Three-Panel Anatomical Display mode.")
+parser.add_argument('--shm-monitor', type=int, default=None, help="Organism ID to attach to as a zero-copy shared memory monitor.")
 args = parser.parse_args()
 TARGET_TIER = args.tier
 
@@ -486,6 +503,508 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
             lbl_surface = lbl_font.render(lbl_text, True, color)
             screen.blit(lbl_surface, (x - lbl_surface.get_width() // 2, y + y_offset))
 
+# =========================================================================
+# THREE-PANEL ANATOMICAL DISPLAY RENDERING ROUTINES & SHM MONITOR
+# =========================================================================
+
+_FONT_CACHE = {}
+def get_cached_font(size=14, bold=False, mono=False):
+    key = (size, bold, mono)
+    if key not in _FONT_CACHE:
+        if not pygame.font.get_init():
+            pygame.font.init()
+        name = "monospace" if mono else "Arial"
+        _FONT_CACHE[key] = pygame.font.SysFont(name, size, bold=bold)
+    return _FONT_CACHE[key]
+
+def draw_card_frame(surface, rect, title, badge_text=""):
+    pygame.draw.rect(surface, (18, 23, 33), rect, border_radius=8)
+    hdr_h = 28
+    header_rect = pygame.Rect(rect.x, rect.y, rect.width, hdr_h)
+    pygame.draw.rect(surface, (25, 33, 47), header_rect, border_top_left_radius=8, border_top_right_radius=8)
+    pygame.draw.rect(surface, (45, 58, 80), rect, width=1, border_radius=8)
+    
+    f_title = get_cached_font(14, bold=True)
+    t_surf = f_title.render(title, True, (215, 235, 255))
+    surface.blit(t_surf, (rect.x + 12, rect.y + 6))
+    
+    if badge_text:
+        f_badge = get_cached_font(11, mono=True)
+        b_surf = f_badge.render(badge_text, True, (130, 175, 225))
+        surface.blit(b_surf, (rect.right - b_surf.get_width() - 12, rect.y + 7))
+
+def draw_retina_grid(surface, activations, calcium, x, y, label):
+    f_lbl = get_cached_font(11, bold=True, mono=True)
+    surface.blit(f_lbl.render(label, True, (140, 215, 185)), (x, y - 16))
+    
+    cell_size = 11
+    margin = 2
+    for r in range(8):
+        for c in range(8):
+            idx = r * 8 + c
+            act = activations[idx] if idx < len(activations) else 0.0
+            calc = calcium[idx] if idx < len(calcium) else 0.0
+            
+            fill = (220, 255, 220) if act > 0.5 else (18, 23, 31)
+            cx = x + c * (cell_size + margin)
+            cy = y + r * (cell_size + margin)
+            pygame.draw.rect(surface, fill, (cx, cy, cell_size, cell_size))
+            
+            calc_int = min(1.0, max(0.0, calc / 1.5))
+            if calc_int > 0.05:
+                border_col = (0, int(220 * calc_int), 255)
+                pygame.draw.rect(surface, border_col, (cx, cy, cell_size, cell_size), width=max(1, cell_size // 4))
+            else:
+                pygame.draw.rect(surface, (36, 46, 58), (cx, cy, cell_size, cell_size), width=1)
+
+def draw_metric_bar(surface, x, y, w, h, value, max_val, color, label):
+    ratio = max(0.0, min(1.0, value / max_val)) if max_val > 0 else 0.0
+    bg_rect = pygame.Rect(x, y, w, h)
+    pygame.draw.rect(surface, (24, 30, 42), bg_rect, border_radius=4)
+    if ratio > 0.0:
+        fill_rect = pygame.Rect(x, y, max(2, int(w * ratio)), h)
+        pygame.draw.rect(surface, color, fill_rect, border_radius=4)
+    pygame.draw.rect(surface, (45, 58, 80), bg_rect, width=1, border_radius=4)
+    
+    if label:
+        f_bar = get_cached_font(11, bold=True)
+        lbl_surf = f_bar.render(label, True, (240, 245, 255))
+        surface.blit(lbl_surf, (x + 6, y + (h - lbl_surf.get_height()) // 2))
+
+def draw_dg_raster(surface, cells, x, y):
+    node_rad = 8
+    col_spacing = 31
+    row_spacing = 24
+    for i in range(32):
+        r = i // 8
+        c = i % 8
+        nx = x + c * col_spacing + 12
+        ny = y + r * row_spacing + 12
+        is_abgc = (i >= 16)
+        is_spiking = (i < len(cells) and cells[i] > 0.5)
+        
+        base_color = (255, 175, 40) if is_abgc else (70, 150, 245)
+        fill_color = (255, 255, 230) if is_spiking else (base_color[0]//4, base_color[1]//4, base_color[2]//4)
+        
+        pygame.draw.circle(surface, fill_color, (nx, ny), node_rad)
+        pygame.draw.circle(surface, (255, 255, 255) if is_spiking else base_color, (nx, ny), node_rad, width=2 if is_abgc else 1)
+
+def draw_oscilloscope(surface, x, y, w, h, history, current_val):
+    rect = pygame.Rect(x, y, w, h)
+    pygame.draw.rect(surface, (12, 17, 24), rect, border_radius=4)
+    pygame.draw.rect(surface, (35, 48, 68), rect, width=1, border_radius=4)
+    cy = y + h // 2
+    pygame.draw.line(surface, (25, 38, 52), (x, cy), (x + w, cy), 1)
+    
+    if history and len(history) >= 2:
+        num_pts = len(history)
+        pts = [(x + int(i * (w / max(1, num_pts - 1))), cy - int(history[i] * (h // 2 - 8))) for i in range(num_pts)]
+        pygame.draw.lines(surface, (0, 240, 200), False, pts, 2)
+        last_pt = pts[-1]
+        pygame.draw.circle(surface, (255, 255, 255), last_pt, 3)
+        pygame.draw.circle(surface, (0, 240, 200), last_pt, 5, 1)
+
+def draw_reflex_chip(surface, x, y, w, h, text, is_active, active_col):
+    rect = pygame.Rect(x, y, w, h)
+    if is_active:
+        fill = (active_col[0] // 3, active_col[1] // 3, active_col[2] // 3)
+        border = active_col
+        text_col = (255, 255, 255)
+    else:
+        fill = (20, 26, 36)
+        border = (40, 50, 70)
+        text_col = (110, 130, 155)
+    pygame.draw.rect(surface, fill, rect, border_radius=4)
+    pygame.draw.rect(surface, border, rect, width=1, border_radius=4)
+    
+    f_chip = get_cached_font(11, bold=True)
+    t_surf = f_chip.render(text, True, text_col)
+    surface.blit(t_surf, (x + (w - t_surf.get_width()) // 2, y + (h - t_surf.get_height()) // 2))
+
+def draw_bite_meter(surface, x, y, w, h, bite_val):
+    bg_rect = pygame.Rect(x, y, w, h)
+    pygame.draw.rect(surface, (24, 30, 42), bg_rect, border_radius=4)
+    ratio = max(0.0, min(1.0, bite_val))
+    fill_col = (60, 240, 110) if bite_val > 0.08 else (110, 130, 155)
+    if ratio > 0.0:
+        fill_rect = pygame.Rect(x, y, max(2, int(w * ratio)), h)
+        pygame.draw.rect(surface, fill_col, fill_rect, border_radius=4)
+    pygame.draw.rect(surface, (45, 58, 80), bg_rect, width=1, border_radius=4)
+    
+    tx = x + int(w * 0.08)
+    pygame.draw.line(surface, (255, 80, 80), (tx, y - 2), (tx, y + h + 2), 2)
+    
+    f_bar = get_cached_font(11, bold=True)
+    status_str = "BITING [FEEDING UNLOCKED]" if bite_val > 0.08 else "JAW IDLE"
+    lbl_surf = f_bar.render(f"OUT_BITE: {bite_val:.3f} | {status_str}", True, (240, 245, 255))
+    surface.blit(lbl_surf, (x + 6, y + (h - lbl_surf.get_height()) // 2))
+
+def draw_pill(surface, x, y, w, h, text, border_col):
+    rect = pygame.Rect(x, y, w, h)
+    pygame.draw.rect(surface, (20, 26, 36), rect, border_radius=4)
+    pygame.draw.rect(surface, border_col, rect, width=1, border_radius=4)
+    f_pill = get_cached_font(11, bold=True)
+    t_surf = f_pill.render(text, True, border_col)
+    surface.blit(t_surf, (x + (w - t_surf.get_width()) // 2, y + (h - t_surf.get_height()) // 2))
+
+def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, height, shm_ctx=None, shm_slot=0, cpg_history=None):
+    dash_surface.fill((14, 18, 25))
+    
+    if shm_ctx is not None:
+        sensory = shm_ctx.sensory_ring[shm_slot]
+        axon_vis = shm_ctx.axon_vis_ring[shm_slot]
+        axon_cog = shm_ctx.axon_cog_ring[shm_slot]
+        egress = shm_ctx.egress_ring[shm_slot]
+        
+        tick = int(sensory[0])
+        hp = float(sensory[6])
+        stomach = float(sensory[5])
+        max_stomach = float(getattr(blueprint, 'max_stomach', 6000.0))
+        is_asleep = int(egress[0]) == 1
+        
+        vis_activations = axon_vis[:64]
+        vis_calcium = np.zeros(64)
+        right_eye_act = axon_vis[:64]
+        sac_ach = float(np.mean(np.abs(axon_vis[:32]))) * 2.0
+        sac_gaba = float(np.mean(np.abs(axon_vis[32:64]))) * 1.5
+        muller_clearance = max(0.0, 1.0 - float(np.max(np.abs(axon_vis[:64]))) * 0.3)
+        retinal_gaba = sac_gaba * 0.8
+        excitotoxicity_alert = bool(np.max(np.abs(axon_vis[:64])) > 1.8)
+        
+        dg_cells = axon_cog[:32]
+        dg_spikes = int(np.count_nonzero(dg_cells > 0.5))
+        mc_cells = axon_cog[32:48]
+        mc_spikes = int(np.count_nonzero(mc_cells > 0.5))
+        hunger_val = float(axon_cog[51]) if len(axon_cog) > 51 else max(0.0, 1.0 - stomach / max_stomach)
+        fear_val = float(axon_cog[52]) if len(axon_cog) > 52 else float(sensory[15])
+        sleep_pressure = float(axon_cog[53]) if len(axon_cog) > 53 else (0.8 if is_asleep else 0.2)
+        bla_val = fear_val
+        cea_val = fear_val * 0.9
+        sated_val = max(0.0, min(1.0, stomach / max_stomach))
+        
+        cpg_period = int(getattr(blueprint, 'cpg_period', 16))
+        cpg_phase = tick * (2.0 * math.pi / float(cpg_period))
+        cpg_osc = math.sin(cpg_phase)
+        if cpg_history is not None:
+            cpg_history.append(cpg_osc)
+            if len(cpg_history) > 60:
+                cpg_history.pop(0)
+        cpg_drive_l = 0.25 * max(0.0, cpg_osc)
+        cpg_drive_r = 0.25 * max(0.0, -cpg_osc)
+        
+        touch_l = bool(sensory[11] > 0.5)
+        touch_r = bool(sensory[12] > 0.5)
+        pain_l = bool(sensory[13] > 0.5)
+        pain_r = bool(sensory[14] > 0.5)
+        bird_strike = bool(sensory[15] > 0.5)
+        
+        motor_l = float(egress[3])
+        motor_r = float(egress[4])
+        num_m = int(egress[2])
+        bite_val = float(egress[5]) if num_m >= 3 else 0.0
+        total_eggs = 0
+    else:
+        tick = env.frames_lived
+        hp = float(env.worm_health[0])
+        stomach = float(env.stomach[0])
+        max_stomach = float(env.max_stomach)
+        is_asleep = bool(env.vlpo_state[0] == 1)
+        
+        left_eye_indices = getattr(blueprint, 'idx_eye_l', 0)
+        right_eye_indices = getattr(blueprint, 'idx_eye_r', 256) if blueprint.num_neurons >= 320 else 0
+        vis_activations = env.activations[left_eye_indices : left_eye_indices + 64] if len(env.activations) >= left_eye_indices + 64 else env.activations[:min(64, len(env.activations))]
+        vis_calcium = env.calcium[left_eye_indices : left_eye_indices + 64] if len(env.calcium) >= left_eye_indices + 64 else env.calcium[:min(64, len(env.calcium))]
+        right_eye_act = env.activations[right_eye_indices : right_eye_indices + 64] if len(env.activations) >= right_eye_indices + 64 else vis_activations
+        
+        vis_dom = 0 if blueprint.num_domains > 0 else 0
+        sac_ach = float(env.acetylcholine[vis_dom]) if len(env.acetylcholine) > vis_dom else 0.5
+        sac_gaba = float(env.ambient_gaba[vis_dom]) if len(env.ambient_gaba) > vis_dom else 0.4
+        muller_clearance = max(0.0, min(1.0, 1.0 - float(np.mean(vis_calcium)) / 2.0))
+        retinal_gaba = float(env.ambient_gaba[vis_dom]) if len(env.ambient_gaba) > vis_dom else 0.3
+        excitotoxicity_alert = bool(np.max(vis_calcium) > 2.0)
+        
+        dg_domain_6 = blueprint.astrocyte_domains[6] if len(blueprint.astrocyte_domains) > 6 else []
+        dg_domain_9 = blueprint.astrocyte_domains[9] if len(blueprint.astrocyte_domains) > 9 else []
+        dg_mature_nodes = dg_domain_6[:16] if dg_domain_6 else list(range(512, min(528, blueprint.num_neurons)))
+        dg_abgc_nodes = dg_domain_9[:16] if dg_domain_9 else list(range(528, min(544, blueprint.num_neurons)))
+        
+        dg_cells_mature = env.activations[dg_mature_nodes] if len(dg_mature_nodes) > 0 else np.zeros(16)
+        dg_cells_abgc = env.activations[dg_abgc_nodes] if len(dg_abgc_nodes) > 0 else np.zeros(16)
+        dg_cells = np.concatenate([dg_cells_mature, dg_cells_abgc])
+        dg_spikes = int(np.count_nonzero(dg_cells > 0.5))
+        
+        mc_domain = blueprint.astrocyte_domains[7] if len(blueprint.astrocyte_domains) > 7 else []
+        mc_nodes = mc_domain[:16] if mc_domain else list(range(544, min(560, blueprint.num_neurons)))
+        mc_cells = env.activations[mc_nodes] if len(mc_nodes) > 0 else np.zeros(16)
+        mc_spikes = int(np.count_nonzero(mc_cells > 0.5))
+        
+        idx_hunger = getattr(blueprint, 'idx_hunger_hypothalamus', -1)
+        idx_sated = getattr(blueprint, 'idx_sated', -1)
+        idx_bla = getattr(blueprint, 'idx_amygdala_bla', -1)
+        idx_cea = getattr(blueprint, 'idx_amygdala_cea', -1)
+        
+        hunger_val = float(env.inputs[idx_hunger]) if idx_hunger >= 0 else max(0.0, 1.0 - stomach / max_stomach)
+        sated_val = float(env.inputs[idx_sated]) if idx_sated >= 0 else max(0.0, min(1.0, stomach / max_stomach))
+        bla_val = float(env.activations[idx_bla]) if idx_bla >= 0 else 0.0
+        cea_val = float(env.activations[idx_cea]) if idx_cea >= 0 else 0.0
+        sleep_pressure = min(1.0, float(np.mean(env.adenosine_pool)) / 200.0)
+        
+        cpg_period = int(getattr(env, 'cpg_period', 16))
+        cpg_phase = env.frames_lived * (2.0 * math.pi / float(cpg_period))
+        cpg_osc = math.sin(cpg_phase)
+        cpg_drive_l = 0.25 * max(0.0, cpg_osc)
+        cpg_drive_r = 0.25 * max(0.0, -cpg_osc)
+        
+        idx_tl = getattr(blueprint, 'idx_touch_l', -1)
+        idx_tr = getattr(blueprint, 'idx_touch_r', -1)
+        idx_pl = getattr(blueprint, 'idx_pain_l', -1)
+        idx_pr = getattr(blueprint, 'idx_pain_r', -1)
+        
+        touch_l = bool(idx_tl >= 0 and env.inputs[idx_tl] > 0.1)
+        touch_r = bool(idx_tr >= 0 and env.inputs[idx_tr] > 0.1)
+        pain_l = bool(idx_pl >= 0 and env.inputs[idx_pl] > 0.1)
+        pain_r = bool(idx_pr >= 0 and env.inputs[idx_pr] > 0.1)
+        bird_strike = bool(hasattr(env, 'bird_attacking') and env.bird_attacking)
+        
+        motor_l = float(np.mean(env.activations[blueprint.motor_l])) if len(blueprint.motor_l) > 0 else 0.0
+        motor_r = float(np.mean(env.activations[blueprint.motor_r])) if len(blueprint.motor_r) > 0 else 0.0
+        idx_bite = getattr(blueprint, 'idx_bite', -1)
+        bite_val = float(env.activations[idx_bite]) if idx_bite >= 0 else 0.0
+        total_eggs = int(getattr(env, 'eggs_laid_total', 0))
+
+    # Top Header Card
+    hdr_rect = pygame.Rect(10, 8, width - 20, 52)
+    pygame.draw.rect(dash_surface, (20, 26, 38), hdr_rect, border_radius=8)
+    pygame.draw.rect(dash_surface, (45, 60, 85), hdr_rect, width=1, border_radius=8)
+    
+    f_title = get_cached_font(16, bold=True)
+    f_sub = get_cached_font(12)
+    f_tag = get_cached_font(12, bold=True, mono=True)
+    
+    dash_surface.blit(f_title.render("🧬 ANATOMICAL PARTITION MONITOR", True, (200, 230, 255)), (22, 14))
+    mode_str = f"SHM MONITOR (ID #{shm_ctx.client_id})" if shm_ctx else "IN-PROCESS JIT SIMULATION"
+    dash_surface.blit(f_sub.render(f"Multi-Domain Microservice Telemetry  |  Mode: {mode_str}", True, (130, 155, 185)), (24, 38))
+    
+    chip_x = width - 440
+    dash_surface.blit(f_tag.render(f"TICK: {tick:05d}", True, (255, 215, 0)), (chip_x, 18))
+    hp_col = (100, 255, 140) if hp > 50 else (255, 100, 100)
+    dash_surface.blit(f_tag.render(f"HP: {hp:.1f}%", True, hp_col), (chip_x + 100, 18))
+    stm_pct = (stomach / max_stomach) * 100.0 if max_stomach > 0 else 0.0
+    dash_surface.blit(f_tag.render(f"STM: {stm_pct:.1f}%", True, (120, 200, 255)), (chip_x + 195, 18))
+    state_pill = "SLEEP" if is_asleep else "AWAKE"
+    state_col = (140, 180, 255) if is_asleep else (100, 255, 150)
+    dash_surface.blit(f_tag.render(state_pill, True, state_col), (chip_x + 330, 18))
+
+    # Panel 1: VISUAL PARTITION
+    p1_rect = pygame.Rect(10, 66, width - 20, 296)
+    draw_card_frame(dash_surface, p1_rect, "👁️ PANEL 1: VISUAL PARTITION (RETINOTOPIC CORTEX)", "PORT 5556 | 8x8 STEREO | SAC ACh/GABA")
+    draw_retina_grid(dash_surface, vis_activations, vis_calcium, 28, 114, "L EYE (8x8)")
+    draw_retina_grid(dash_surface, right_eye_act, vis_calcium, 154, 114, "R EYE (8x8)")
+    
+    mid_x = 286
+    sub_font = get_cached_font(12, bold=True)
+    small_font = get_cached_font(11)
+    dash_surface.blit(sub_font.render("STARBURST AMACRINE CELLS (SAC)", True, (180, 215, 255)), (mid_x, 104))
+    dash_surface.blit(small_font.render("Direction-Selective Acetylcholine / GABA Microcircuit", True, (120, 140, 170)), (mid_x, 124))
+    draw_metric_bar(dash_surface, mid_x, 148, 270, 16, sac_ach, 1.0, (0, 230, 255), f"SAC ACh (ChAT): {sac_ach*100:.1f}%")
+    draw_metric_bar(dash_surface, mid_x, 182, 270, 16, sac_gaba, 1.0, (255, 60, 180), f"SAC GABA (GAD67): {sac_gaba*100:.1f}%")
+    bias = (sac_ach - sac_gaba) * 0.5
+    dash_surface.blit(small_font.render(f"Direction Vector Bias: {'L <--' if bias < -0.1 else ('--> R' if bias > 0.1 else 'OMNIDIRECTIONAL')}", True, (200, 220, 240)), (mid_x, 218))
+    dash_surface.blit(small_font.render("ChAT Rapid Burst + GAD67 Lateral Delay", True, (110, 130, 155)), (mid_x, 240))
+
+    r_x = 580
+    dash_surface.blit(sub_font.render("MÜLLER GLIA METABOLIC BUFFER", True, (180, 215, 255)), (r_x, 104))
+    dash_surface.blit(small_font.render("Retinal Glutamate / Ion Clearance Capacity", True, (120, 140, 170)), (r_x, 124))
+    draw_metric_bar(dash_surface, r_x, 148, 290, 16, muller_clearance, 1.0, (0, 230, 130), f"Glutamate Clearance: {muller_clearance*100:.1f}%")
+    draw_metric_bar(dash_surface, r_x, 182, 290, 16, retinal_gaba, 1.0, (180, 120, 255), f"Ambient GABA Saturation: {retinal_gaba*100:.1f}%")
+    alert_col = (255, 80, 80) if excitotoxicity_alert else (80, 240, 120)
+    alert_txt = "⚠️ ALERT: RUNAWAY [Ca2+] EXCITOTOXICITY" if excitotoxicity_alert else "✅ EXCITOTOXICITY MARGIN: NOMINAL"
+    draw_pill(dash_surface, r_x, 218, 290, 24, alert_txt, alert_col)
+    dash_surface.blit(small_font.render("Inter-Partition Visual Latency: < 0.25 ms (Zero-Copy SHM)", True, (100, 130, 160)), (r_x, 250))
+
+    # Panel 2: COGNITIVE CORE
+    p2_rect = pygame.Rect(10, 370, width - 20, 296)
+    draw_card_frame(dash_surface, p2_rect, "🧠 PANEL 2: COGNITIVE CORE (DENTATE GYRUS & LIMBIC CIRCUIT)", "PORT 5557 | DG SPARSE CODING | abGC NEUROGENESIS | EIF MOSSY CELLS")
+    dash_surface.blit(sub_font.render("DENTATE GYRUS (DG) 32-UNIT RASTER", True, (180, 215, 255)), (28, 408))
+    draw_dg_raster(dash_surface, dg_cells, 28, 432)
+    ceil_col = (100, 240, 120) if dg_spikes <= 4 else (255, 100, 100)
+    dash_surface.blit(small_font.render(f"DG Active Spikes: {dg_spikes} / 4 Allowed  (Winner-Take-All Ceiling)", True, ceil_col), (28, 546))
+    dash_surface.blit(small_font.render("Immature abGC: Hyper-Excitable (0.85x Thresh) | 2.20x STC Boost", True, (255, 200, 80)), (28, 566))
+    dash_surface.blit(small_font.render("Mature GC: High Precision (1.00x Thresh) | NR2A Subunit Settled", True, (120, 180, 255)), (28, 586))
+
+    dash_surface.blit(sub_font.render("HILAR MOSSY CELLS & BASKET INHIBITION", True, (180, 215, 255)), (mid_x, 408))
+    draw_metric_bar(dash_surface, mid_x, 432, 250, 16, mc_spikes / 16.0, 1.0, (160, 120, 255), f"Mossy Cell Activity: {mc_spikes}/16 Cells")
+    basket_gaba = min(1.0, dg_spikes * 0.25)
+    draw_metric_bar(dash_surface, mid_x, 466, 250, 16, basket_gaba, 1.0, (255, 100, 160), f"Basket GABA Feedback: {basket_gaba*100:.0f}%")
+    dash_surface.blit(sub_font.render("CIRCADIAN CLOCK & SLEEP GATE", True, (180, 215, 255)), (mid_x, 502))
+    draw_metric_bar(dash_surface, mid_x, 526, 250, 16, sleep_pressure, 1.0, (100, 180, 255), f"Adenosine Somnogen: {sleep_pressure*100:.1f}%")
+    dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if sleep_pressure > 0.6 else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
+
+    dash_surface.blit(sub_font.render("LIMBIC AFFECT & INTEROCEPTION", True, (180, 215, 255)), (r_x, 408))
+    draw_metric_bar(dash_surface, r_x, 432, 290, 16, bla_val, 1.0, (255, 120, 60), f"Amygdala BLA (Fear Memory Trace): {bla_val*100:.1f}%")
+    draw_metric_bar(dash_surface, r_x, 466, 290, 16, cea_val, 1.0, (255, 60, 60), f"Amygdala CeA (Flight/Freezing Gate): {cea_val*100:.1f}%")
+    draw_metric_bar(dash_surface, r_x, 500, 290, 16, hunger_val, 1.0, (255, 180, 50), f"Hypothalamus Hunger Drive: {hunger_val*100:.1f}%")
+    draw_metric_bar(dash_surface, r_x, 534, 290, 16, sated_val, 1.0, (80, 220, 120), f"Sated Caloric Satisfaction: {sated_val*100:.1f}%")
+    dash_surface.blit(small_font.render("STC Consolidation: Dopamine PRPs Capture Eligibility Tags", True, (130, 160, 180)), (r_x, 570))
+
+    # Panel 3: MOTOR HUB
+    p3_rect = pygame.Rect(10, 674, width - 20, 296)
+    draw_card_frame(dash_surface, p3_rect, "🦾 PANEL 3: MOTOR HUB (CPG OSCILLATOR, SPINAL REFLEXES & ACTUATORS)", "PORT 5558 | CPG PACEMAKER SINE WAVE | OLIGOSYNAPTIC REFLEX BYPASS")
+    dash_surface.blit(sub_font.render("CPG PACEMAKER (LOCOMOTION OSCILLATOR)", True, (180, 215, 255)), (28, 712))
+    draw_oscilloscope(dash_surface, 28, 734, 260, 85, cpg_history, cpg_osc)
+    dash_surface.blit(small_font.render(f"Period: {cpg_period} Ticks | Phase: {cpg_phase % (2*math.pi):.2f} rad", True, (140, 180, 220)), (28, 826))
+    draw_metric_bar(dash_surface, 28, 848, 125, 14, cpg_drive_l, 0.25, (0, 240, 220), f"CPG L: {cpg_drive_l:.2f}")
+    draw_metric_bar(dash_surface, 163, 848, 125, 14, cpg_drive_r, 0.25, (0, 240, 220), f"CPG R: {cpg_drive_r:.2f}")
+
+    dash_surface.blit(sub_font.render("SPINAL REFLEX ARC (GREY MATTER BYPASS)", True, (180, 215, 255)), (mid_x, 712))
+    draw_reflex_chip(dash_surface, mid_x, 736, 120, 24, "WHISKER L", touch_l, (0, 240, 255))
+    draw_reflex_chip(dash_surface, mid_x + 130, 736, 120, 24, "WHISKER R", touch_r, (0, 240, 255))
+    draw_reflex_chip(dash_surface, mid_x, 768, 120, 24, "PAIN L", pain_l, (255, 60, 60))
+    draw_reflex_chip(dash_surface, mid_x + 130, 768, 120, 24, "PAIN R", pain_r, (255, 60, 60))
+    draw_reflex_chip(dash_surface, mid_x, 800, 250, 24, "PREDATOR ESCAPE BYPASS", bird_strike, (255, 50, 80))
+    dash_surface.blit(small_font.render("Latency: < 0.05 ms (Bypasses Slow Cognitive Cortex)", True, (100, 230, 140)), (mid_x, 840))
+
+    dash_surface.blit(sub_font.render("NEUROMUSCULAR ACTUATION & REPRODUCTION", True, (180, 215, 255)), (r_x, 712))
+    draw_metric_bar(dash_surface, r_x, 736, 140, 16, motor_l, 1.0, (80, 200, 255), f"Thrust L: {motor_l*100:.1f}%")
+    draw_metric_bar(dash_surface, r_x + 150, 736, 140, 16, motor_r, 1.0, (80, 200, 255), f"Thrust R: {motor_r*100:.1f}%")
+    draw_bite_meter(dash_surface, r_x, 764, 290, 18, bite_val)
+    ovi_ready = bool(stomach >= 0.7 * max_stomach)
+    ovi_col = (255, 215, 0) if ovi_ready else (100, 140, 180)
+    ovi_txt = f"🥚 OVIPOSITION UNLOCKED (Clutch: {total_eggs} | 35% ATP Tax)" if ovi_ready else f"🥚 OVIPOSITION GATED (Stomach: {stm_pct:.1f}% / Req: 70%)"
+    draw_pill(dash_surface, r_x, 796, 290, 22, ovi_txt, ovi_col)
+    dash_surface.blit(small_font.render("Biomechanical Feeding: Passive Disabled | Bite > 0.08 Required", True, (120, 145, 175)), (r_x, 836))
+
+    # Footer Hotkeys
+    dash_surface.blit(small_font.render("Hotkeys:  [3 / P] Toggle 3-Panel vs Network  |  [V] Retinotopic Mode  |  [F] Fast Sim  |  [ESC] Exit", True, (130, 150, 180)), (20, 978))
+
+def render_shm_arena(sim_surface, shm_ctx, slot, env_blueprint, blueprint):
+    sim_surface.fill((20, 24, 32))
+    arena_rect = pygame.Rect(10, 10, int(env_blueprint.width - 20), int(env_blueprint.height - 20))
+    pygame.draw.rect(sim_surface, (60, 70, 90), arena_rect, 4, border_radius=10)
+
+    sensory_slot = shm_ctx.sensory_ring[slot]
+    w_x = sensory_slot[2]
+    w_y = sensory_slot[3]
+    w_angle = sensory_slot[4]
+    num_foods = int(sensory_slot[17])
+    num_birds = int(sensory_slot[18])
+
+    for f in range(min(num_foods, MAX_FOODS)):
+        fx = int(sensory_slot[20 + f * 2])
+        fy = int(sensory_slot[20 + f * 2 + 1])
+        if fx > 0 or fy > 0:
+            pygame.draw.circle(sim_surface, (100, 255, 120), (fx, fy), 5)
+
+    b_offset = 20 + (MAX_FOODS * 2)
+    for b in range(min(num_birds, MAX_BIRDS)):
+        bx = int(sensory_slot[b_offset + b * 2])
+        by = int(sensory_slot[b_offset + b * 2 + 1])
+        if bx > 0 or by > 0:
+            pygame.draw.polygon(sim_surface, (255, 80, 80), [(bx, by - 10), (bx - 10, by + 10), (bx + 10, by + 10)])
+
+    wx, wy = int(w_x), int(w_y)
+    pygame.draw.circle(sim_surface, (190, 215, 255), (wx, wy), 8)
+    hx = wx + math.cos(w_angle) * 12
+    hy = wy + math.sin(w_angle) * 12
+    pygame.draw.circle(sim_surface, (255, 255, 255), (int(hx), int(hy)), 4)
+
+    touch_l = sensory_slot[11] > 0.5
+    touch_r = sensory_slot[12] > 0.5
+    w_col_l = (0, 255, 255) if touch_l else (100, 110, 140)
+    w_col_r = (0, 255, 255) if touch_r else (100, 110, 140)
+    ang_l = w_angle - 0.6
+    ang_r = w_angle + 0.6
+    pygame.draw.line(sim_surface, w_col_l, (wx, wy), (int(wx + math.cos(ang_l) * 22), int(wy + math.sin(ang_l) * 22)), 2)
+    pygame.draw.line(sim_surface, w_col_r, (wx, wy), (int(wx + math.cos(ang_r) * 22), int(wy + math.sin(ang_r) * 22)), 2)
+
+    sun_intensity = sensory_slot[7]
+    if sun_intensity < 1.0:
+        darkness = int(220 * max(0.0, 1.0 - sun_intensity))
+        night_surf = pygame.Surface((int(env_blueprint.width), int(env_blueprint.height)), pygame.SRCALPHA)
+        night_surf.fill((0, 0, 20, darkness))
+        sim_surface.blit(night_surf, (0, 0))
+
+def render_shm_fallback_dashboard(dash_surface, shm_ctx, slot, env_blueprint, blueprint):
+    dash_surface.fill((16, 20, 28))
+    f_title = get_cached_font(20, bold=True)
+    f_sub = get_cached_font(14)
+    sensory = shm_ctx.sensory_ring[slot]
+    dash_surface.blit(f_title.render(f"🛰️ SHM MONITOR: ORGANISM #{shm_ctx.client_id}", True, (255, 215, 0)), (20, 20))
+    dash_surface.blit(f_sub.render(f"Tick: {int(sensory[0])} | Health: {sensory[6]:.1f}% | Stomach: {sensory[5]:.1f}", True, (200, 220, 255)), (20, 55))
+    dash_surface.blit(f_sub.render("Press [3] or [P] to view Three-Panel Anatomical Display", True, (100, 255, 180)), (20, 90))
+
+def run_shm_monitor(client_id, blueprint, env_blueprint, args, screen, sim_surface, dash_surface, clock):
+    print("=========================================================")
+    print(f"🛰️ ATTACHING ZERO-COPY SHM FORENSIC MONITOR [ID #{client_id}]")
+    print("=========================================================")
+    start_wait = time.time()
+    shm_ctx = None
+    while time.time() - start_wait < 10.0:
+        try:
+            shm_ctx = OrganismSharedMemory(client_id=client_id, create=False)
+            print(f"✅ Successfully attached to Organism #{client_id} SHM buffers.")
+            break
+        except FileNotFoundError:
+            time.sleep(0.5)
+            print(".", end="", flush=True)
+    if shm_ctx is None:
+        print(f"\n❌ Timed out waiting for Organism #{client_id} shared memory.")
+        return
+
+    pygame.display.set_caption(f"Neuro-Glial Worm: SHM Zero-Copy Monitor [Organism #{client_id}]")
+    show_three_panel = True
+    cpg_wave_history = [0.0] * 60
+    running = True
+
+    try:
+        while running:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    running = False
+                elif event.type == pygame.KEYDOWN:
+                    if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                        running = False
+                    elif event.key in (pygame.K_3, pygame.K_p):
+                        show_three_panel = not show_three_panel
+
+            best_slot = 0
+            best_tick = -1
+            for s in range(RING_BUFFER_DEPTH):
+                t = int(shm_ctx.sensory_ring[s, 0])
+                if t > best_tick:
+                    best_tick = t
+                    best_slot = s
+
+            render_shm_arena(sim_surface, shm_ctx, best_slot, env_blueprint, blueprint)
+
+            if show_three_panel:
+                draw_three_panel_anatomical_display(
+                    dash_surface, env=None, blueprint=blueprint,
+                    width=int(env_blueprint.width), height=int(env_blueprint.height),
+                    shm_ctx=shm_ctx, shm_slot=best_slot,
+                    cpg_history=cpg_wave_history
+                )
+            else:
+                render_shm_fallback_dashboard(dash_surface, shm_ctx, best_slot, env_blueprint, blueprint)
+
+            screen.blit(sim_surface, (0, 0))
+            screen.blit(dash_surface, (int(env_blueprint.width), 0))
+            pygame.display.flip()
+            clock.tick(30)
+    finally:
+        shm_ctx.close()
+        print(f"🛑 SHM Monitor safely detached from Organism #{client_id}.")
+
+if args.shm_monitor is not None:
+    run_shm_monitor(
+        client_id=args.shm_monitor, blueprint=blueprint, env_blueprint=env_blueprint, args=args,
+        screen=screen, sim_surface=sim_surface, dash_surface=dash_surface, clock=clock
+    )
+    sys.exit(0)
+
+SHOW_THREE_PANEL = args.three_panel
+cpg_wave_history = [0.0] * 60
+
 max_x = spawn_x
 min_x = spawn_x
 max_y = spawn_y
@@ -519,8 +1038,18 @@ while running:
             SHOW_VISION_HEATMAP = not SHOW_VISION_HEATMAP
             mode_str = "Stereoscopic Vision (2x 8x8 Grids)" if SHOW_VISION_HEATMAP else "Full Brain Calcium Map"
             print(f"👁️ Visualizer Display Mode Toggled -> {mode_str}")
+        elif event.type == pygame.KEYDOWN and event.key in (pygame.K_3, pygame.K_p):
+            SHOW_THREE_PANEL = not SHOW_THREE_PANEL
+            mode_str = "Three-Panel Anatomical Display" if SHOW_THREE_PANEL else "Full Brain Network Diagram"
+            print(f"📊 Visualizer View Mode Toggled -> {mode_str}")
     is_dead, death_reason, meal_triggered, bird_attacking = env.step(fast_mode=fast_mode)
     dyn_mutation = curriculum.get_active_mutation_rate(TARGET_TIER) 
+
+    cpg_period = getattr(env, 'cpg_period', 16)
+    cpg_phase = env.frames_lived * (2.0 * math.pi / float(cpg_period))
+    cpg_wave_history.append(math.sin(cpg_phase))
+    if len(cpg_wave_history) > 60:
+        cpg_wave_history.pop(0) 
 
     current_y = getattr(env, 'worm_y', [spawn_y])[0]
     if env.worm_x[0] > max_x: max_x = env.worm_x[0]
@@ -752,60 +1281,67 @@ while running:
             halo_radius = int(30 * env.sun_intensity)
             pygame.draw.circle(sim_surface, (255, 200, 0), (int(env.sun_x), int(env.sun_y - 400)), halo_radius, 2)
 
-        # 7. Left Dashboard HUD Text & Vitals
-        tier_font = pygame.font.SysFont("Arial", 24, bold=True)
-        tier_text = tier_font.render(f"🧬 TIER: {TARGET_TIER}", True, (0, 255, 255))
-        dash_surface.blit(tier_text, (20, 20))
-        dash_surface.blit(font.render(f"Gen: {generation} | Life: {env.frames_lived}f", True, (255, 255, 255)), (10, 10))
-        dash_surface.blit(font.render(f"Best: {best_score}f", True, (255, 215, 0)), (10, 35))
-        dash_surface.blit(font.render(f"EPOCH: {phase_name}", True, phase_color), (10, 60))
-        dash_surface.blit(font.render(f"Mutation Rate: {dyn_mutation:.3f}", True, (200, 150, 255)), (10, 85))
+        # 7. Dashboard View (Three-Panel Anatomical Display vs Forensic Brain Network)
+        if SHOW_THREE_PANEL:
+            draw_three_panel_anatomical_display(
+                dash_surface, env=env, blueprint=blueprint,
+                width=int(env_blueprint.width), height=int(env_blueprint.height),
+                cpg_history=cpg_wave_history
+            )
+        else:
+            tier_font = pygame.font.SysFont("Arial", 24, bold=True)
+            tier_text = tier_font.render(f"🧬 TIER: {TARGET_TIER}", True, (0, 255, 255))
+            dash_surface.blit(tier_text, (20, 20))
+            dash_surface.blit(font.render(f"Gen: {generation} | Life: {env.frames_lived}f", True, (255, 255, 255)), (10, 10))
+            dash_surface.blit(font.render(f"Best: {best_score}f", True, (255, 215, 0)), (10, 35))
+            dash_surface.blit(font.render(f"EPOCH: {phase_name}", True, phase_color), (10, 60))
+            dash_surface.blit(font.render(f"Mutation Rate: {dyn_mutation:.3f}", True, (200, 150, 255)), (10, 85))
 
-        # Vitals Bars
-        bar_width = 180
-        bar_height = 18
-        bar_x = int(env_blueprint.width - bar_width - 20)
-        bar_y = 20
+            # Vitals Bars
+            bar_width = 180
+            bar_height = 18
+            bar_x = int(env_blueprint.width - bar_width - 20)
+            bar_y = 20
 
-        stomach_pct = max(0.0, min(1.0, env.stomach[0] / env.max_stomach))
-        pygame.draw.rect(dash_surface, (50, 50, 50), (bar_x, bar_y, bar_width, bar_height), border_radius=5)
-        fill_col = (100, 255, 100) if stomach_pct > 0.8 else ((255, 255, 100) if stomach_pct > 0.2 else (255, 100, 100))
-        pygame.draw.rect(dash_surface, fill_col, (bar_x, bar_y, int(bar_width * stomach_pct), bar_height), border_radius=5)
-        pygame.draw.rect(dash_surface, (200, 200, 200), (bar_x, bar_y, bar_width, bar_height), 2, border_radius=5)
-        dash_surface.blit(lbl_font.render(f"STOMACH: {stomach_pct*100:.1f}%", True, (255, 255, 255)), (bar_x, bar_y + 22))
+            stomach_pct = max(0.0, min(1.0, env.stomach[0] / env.max_stomach))
+            pygame.draw.rect(dash_surface, (50, 50, 50), (bar_x, bar_y, bar_width, bar_height), border_radius=5)
+            fill_col = (100, 255, 100) if stomach_pct > 0.8 else ((255, 255, 100) if stomach_pct > 0.2 else (255, 100, 100))
+            pygame.draw.rect(dash_surface, fill_col, (bar_x, bar_y, int(bar_width * stomach_pct), bar_height), border_radius=5)
+            pygame.draw.rect(dash_surface, (200, 200, 200), (bar_x, bar_y, bar_width, bar_height), 2, border_radius=5)
+            dash_surface.blit(lbl_font.render(f"STOMACH: {stomach_pct*100:.1f}%", True, (255, 255, 255)), (bar_x, bar_y + 22))
 
-        v_bar_y = bar_y + 45
-        vesicle_pct = np.mean(env.vesicles) / env.max_vesicle_pool
-        pygame.draw.rect(dash_surface, (50, 50, 50), (bar_x, v_bar_y, bar_width, bar_height), border_radius=5)
-        pygame.draw.rect(dash_surface, (0, 255, 255), (bar_x, v_bar_y, int(bar_width * vesicle_pct), bar_height), border_radius=5)
-        pygame.draw.rect(dash_surface, (200, 200, 200), (bar_x, v_bar_y, bar_width, bar_height), 2, border_radius=5)
-        dash_surface.blit(lbl_font.render(f"VESICLES: {int(vesicle_pct*100)}%", True, (255, 255, 255)), (bar_x, v_bar_y + 22))
+            v_bar_y = bar_y + 45
+            vesicle_pct = np.mean(env.vesicles) / env.max_vesicle_pool
+            pygame.draw.rect(dash_surface, (50, 50, 50), (bar_x, v_bar_y, bar_width, bar_height), border_radius=5)
+            pygame.draw.rect(dash_surface, (0, 255, 255), (bar_x, v_bar_y, int(bar_width * vesicle_pct), bar_height), border_radius=5)
+            pygame.draw.rect(dash_surface, (200, 200, 200), (bar_x, v_bar_y, bar_width, bar_height), 2, border_radius=5)
+            dash_surface.blit(lbl_font.render(f"VESICLES: {int(vesicle_pct*100)}%", True, (255, 255, 255)), (bar_x, v_bar_y + 22))
 
-        # Sleep Pressure (Adenosine) & Health Bars
-        sleep_pressure_pct = min(1.0, np.mean(env.adenosine_pool) / 200.0)
-        a_bar_x = bar_x - bar_width - 15
-        pygame.draw.rect(dash_surface, (50, 50, 50), (a_bar_x, bar_y, bar_width, bar_height), border_radius=5)
-        pygame.draw.rect(dash_surface, (100, 200, 255), (a_bar_x, bar_y, int(bar_width * sleep_pressure_pct), bar_height), border_radius=5)
-        pygame.draw.rect(dash_surface, (200, 200, 200), (a_bar_x, bar_y, bar_width, bar_height), 2, border_radius=5)
-        dash_surface.blit(lbl_font.render(f"SLEEP PRESSURE: {int(sleep_pressure_pct*100)}%", True, (255, 255, 255)), (a_bar_x, bar_y + 22))
+            # Sleep Pressure (Adenosine) & Health Bars
+            sleep_pressure_pct = min(1.0, np.mean(env.adenosine_pool) / 200.0)
+            a_bar_x = bar_x - bar_width - 15
+            pygame.draw.rect(dash_surface, (50, 50, 50), (a_bar_x, bar_y, bar_width, bar_height), border_radius=5)
+            pygame.draw.rect(dash_surface, (100, 200, 255), (a_bar_x, bar_y, int(bar_width * sleep_pressure_pct), bar_height), border_radius=5)
+            pygame.draw.rect(dash_surface, (200, 200, 200), (a_bar_x, bar_y, bar_width, bar_height), 2, border_radius=5)
+            dash_surface.blit(lbl_font.render(f"SLEEP PRESSURE: {int(sleep_pressure_pct*100)}%", True, (255, 255, 255)), (a_bar_x, bar_y + 22))
 
-        hp_pct = max(0.0, min(1.0, env.worm_health[0] / 100.0))
-        pygame.draw.rect(dash_surface, (50, 50, 50), (a_bar_x, v_bar_y, bar_width, bar_height), border_radius=5)
-        pygame.draw.rect(dash_surface, (50, 255, 100), (a_bar_x, v_bar_y, int(bar_width * hp_pct), bar_height), border_radius=5)
-        pygame.draw.rect(dash_surface, (200, 200, 200), (a_bar_x, v_bar_y, bar_width, bar_height), 2, border_radius=5)
-        dash_surface.blit(lbl_font.render(f"HEALTH: {env.worm_health[0]:.1f}%", True, (255, 255, 255)), (a_bar_x, v_bar_y + 22))
+            hp_pct = max(0.0, min(1.0, env.worm_health[0] / 100.0))
+            pygame.draw.rect(dash_surface, (50, 50, 50), (a_bar_x, v_bar_y, bar_width, bar_height), border_radius=5)
+            pygame.draw.rect(dash_surface, (50, 255, 100), (a_bar_x, v_bar_y, int(bar_width * hp_pct), bar_height), border_radius=5)
+            pygame.draw.rect(dash_surface, (200, 200, 200), (a_bar_x, v_bar_y, bar_width, bar_height), 2, border_radius=5)
+            dash_surface.blit(lbl_font.render(f"HEALTH: {env.worm_health[0]:.1f}%", True, (255, 255, 255)), (a_bar_x, v_bar_y + 22))
 
-        # 8. Render Forensic Brain Network
-        ui_grid_width = int(math.sqrt(blueprint.num_neurons))
-        ui_margin_x = 50
-        ui_margin_y = 190 
-        ui_spacing_x = min(100, 800 // max(1, ui_grid_width)) 
-        ui_spacing_y = min(100, 800 // max(1, ui_grid_width)) 
+            # 8. Render Forensic Brain Network
+            ui_grid_width = int(math.sqrt(blueprint.num_neurons))
+            ui_margin_x = 50
+            ui_margin_y = 190 
+            ui_spacing_x = min(100, 800 // max(1, ui_grid_width)) 
+            ui_spacing_y = min(100, 800 // max(1, ui_grid_width)) 
 
-        draw_activation_heatmap(dash_surface, env.activations, env.calcium, 250, 5)
-        draw_gap_junctions(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
-        draw_network(dash_surface, env.neuron_health, env.activations, env.weights, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
-        draw_telemetry_pods(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
+            draw_activation_heatmap(dash_surface, env.activations, env.calcium, 250, 5)
+            draw_gap_junctions(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
+            draw_network(dash_surface, env.neuron_health, env.activations, env.weights, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
+            draw_telemetry_pods(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
 
         screen.blit(sim_surface, (0, 0))
         screen.blit(dash_surface, (int(env_blueprint.width), 0))

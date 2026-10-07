@@ -83,6 +83,11 @@ class OrganismBlueprint:
         # Allow explicit override from JSON if provided, otherwise preserve detected reflex sensors
         self.reflex_sensors = species_data.get("reflex_sensors", detected_reflex)
 
+        # Clamp all node arrays to valid neuron indices (< self.num_neurons)
+        self.sensory_and_cpg_nodes = [n for n in self.sensory_and_cpg_nodes if 0 <= n < self.num_neurons]
+        self.motor_nodes = [n for n in self.motor_nodes if 0 <= n < self.num_neurons]
+        self.reflex_sensors = [n for n in self.reflex_sensors if 0 <= n < self.num_neurons]
+
         # Thermal receptors
         hot_nodes = [idx for name, idx in sensory.items() if "TEMP_HOT" in name]
         cold_nodes = [idx for name, idx in sensory.items() if "TEMP_COLD" in name]
