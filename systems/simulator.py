@@ -113,7 +113,9 @@ def fast_physics_step(
     tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
     
     # Active Bite Mechanics
-    bite_power, has_bite_actuator, idx_bite, bite_force
+    bite_power, has_bite_actuator, idx_bite, bite_force,
+    # Phase 5.6 Sleep-Wake & Satiety
+    rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -208,6 +210,8 @@ def fast_physics_step(
             inputs[idx_amygdala_bla] = min(1.0, inputs[idx_amygdala_bla] + (0.5 * spinothalamic_pain))
 
     if meal_triggered:
+        if satiety_cck is not None:
+            satiety_cck[0] = min(1.0, satiety_cck[0] + 0.35)
         orexin_level = max(0.0, 1.0 - (stomach[0] / max_stomach))
         desperation_multiplier = 1.0 + (orexin_level * 2.0)
         dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
@@ -242,7 +246,8 @@ def fast_physics_step(
         vlpo_state, idx_pain_l, idx_pain_r, idx_pain_int, 
         motor_domain_mask,
         p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, 
-        circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices
+        circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
+        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
     )
 
     if vlpo_state[0] == 1:
@@ -314,6 +319,9 @@ def fast_physics_step(
     else:
         next_bite_power = 1.0
 
+    if satiety_cck is not None:
+        next_bite_power *= max(0.2, 1.0 - (satiety_cck[0] * 0.6))
+
     return (
         is_dead, death_reason_code, meal_triggered, 
         touch_l, touch_r, pain_l, pain_r, bird_attacking, 
@@ -382,6 +390,13 @@ class WormEnvironment:
         self.vlpo_state = np.zeros(1, dtype=np.int32)
         self.coma_counter = np.zeros(1, dtype=np.int64)
         self.worm_health = np.array([100.0], dtype=np.float32)
+
+        # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
+        self.rem_ach = np.zeros(1, dtype=np.float64)
+        self.satiety_cck = np.zeros(1, dtype=np.float64)
+        self.satiety_leptin = np.full(1, max(0.0, min(1.0, self.starting_yolk / self.max_stomach)), dtype=np.float64)
+        self.satiety_ghrelin = np.zeros(1, dtype=np.float64)
+        self.a1_receptors = np.zeros(nd, dtype=np.float64)
 
         anatomy = blueprint.raw_json.get("anatomy", {}).get("sensory", {})
         self.idx_eye_l = anatomy.get("EYE_L", 0)
@@ -681,7 +696,8 @@ class WormEnvironment:
             self.sac_gaba,
             self.circadian_phase, self.blueprint.idx_scn, 
             self.blueprint.tactile_sensor_nodes, self.blueprint.tactile_sensor_angles, self.blueprint.tactile_sensor_radii,
-            self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force
+            self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force,
+            self.rem_ach, self.satiety_cck, self.satiety_leptin, self.satiety_ghrelin, self.a1_receptors
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door
@@ -730,7 +746,7 @@ class WormEnvironment:
         REPRODUCTIVE_TAX = 0.35 * self.max_stomach
 
         MIN_MATURATION_AGE = int(p_emb + p_juv)  # Stage 3 Adult Lifecycle
-        if self.frames_lived >= MIN_MATURATION_AGE and self.stomach[0] >= SURPLUS_THRESHOLD and self.egg_cooldown <= 0:
+        if self.frames_lived >= MIN_MATURATION_AGE and self.stomach[0] >= SURPLUS_THRESHOLD and self.satiety_leptin[0] >= 0.70 and self.egg_cooldown <= 0:
             self.stomach[0] -= REPRODUCTIVE_TAX
             self.egg_cooldown = 250  # Enforce resting period between clutches
 

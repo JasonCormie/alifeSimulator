@@ -112,6 +112,12 @@ def run_cognitive_core():
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
     circadian_phase = np.zeros(1, dtype=np.float64)
+    # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
+    rem_ach = np.zeros(1, dtype=np.float64)
+    satiety_cck = np.zeros(1, dtype=np.float64)
+    satiety_leptin = np.full(1, max(0.0, min(1.0, stomach[0] / blueprint.max_stomach)), dtype=np.float64)
+    satiety_ghrelin = np.zeros(1, dtype=np.float64)
+    a1_receptors = np.zeros(num_domains, dtype=np.float64)
 
     resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
     resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
@@ -304,6 +310,8 @@ def run_cognitive_core():
 
                     # Dopamine surge upon feeding
                     if meal_triggered_b or (stomach[0] > previous_stomach):
+                        if satiety_cck is not None:
+                            satiety_cck[0] = min(1.0, satiety_cck[0] + 0.35)
                         orexin_level = max(0.0, 1.0 - (stomach[0] / blueprint.max_stomach))
                         desperation_mult = 1.0 + (orexin_level * 2.0)
                         dopamine[:] += ((3.0 / num_domains) * desperation_mult)
@@ -347,7 +355,8 @@ def run_cognitive_core():
                             vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
                             blueprint.motor_domain_mask,
                             blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
-                            circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices
+                            circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
+                            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
                         )
 
                         # Accumulate actuator activations across sub-steps with serotonin motor damping

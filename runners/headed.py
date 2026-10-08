@@ -232,7 +232,7 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
                     is_open = False
                 
                 if is_open:
-                    if env.vlpo_state[0] == 1:
+                    if env.vlpo_state[0] > 0:
                         color = (100, 200, 255)
                         width = 10
                     else:
@@ -714,7 +714,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
         hp = float(env.worm_health[0])
         stomach = float(env.stomach[0])
         max_stomach = float(env.max_stomach)
-        is_asleep = bool(env.vlpo_state[0] == 1)
+        is_asleep = bool(env.vlpo_state[0] > 0)
         
         left_eye_indices = getattr(blueprint, 'idx_eye_l', 0)
         right_eye_indices = getattr(blueprint, 'idx_eye_r', 256) if blueprint.num_neurons >= 320 else 0
@@ -797,8 +797,12 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
     dash_surface.blit(f_tag.render(f"HP: {hp:.1f}%", True, hp_col), (chip_x + 100, 18))
     stm_pct = (stomach / max_stomach) * 100.0 if max_stomach > 0 else 0.0
     dash_surface.blit(f_tag.render(f"STM: {stm_pct:.1f}%", True, (120, 200, 255)), (chip_x + 195, 18))
-    state_pill = "SLEEP" if is_asleep else "AWAKE"
-    state_col = (140, 180, 255) if is_asleep else (100, 255, 150)
+    if is_asleep:
+        state_pill = "REM" if env.vlpo_state[0] == 2 else "NREM"
+        state_col = (200, 140, 255) if env.vlpo_state[0] == 2 else (100, 200, 255)
+    else:
+        state_pill = "AWAKE"
+        state_col = (100, 255, 150)
     dash_surface.blit(f_tag.render(state_pill, True, state_col), (chip_x + 330, 18))
 
     # Panel 1: VISUAL PARTITION
@@ -1099,12 +1103,12 @@ def run_main_visualizer():
                     mel = np.mean(env.melatonin)
                     sleep_pressure = np.mean(env.adenosine_pool)
                     # Determine Sleep State
-                    is_asleep_bool = env.vlpo_state[0] == 1
+                    is_asleep_bool = bool(env.vlpo_state[0] > 0)
                     is_asleep_str = "YES" if is_asleep_bool else "NO"
-
-                    if is_asleep_bool:
-                     # ---> FIX: Read the ACh Latch to accurately determine REM state!
-                        rem_state = "REM" if ach > 0.5 else "NREM"
+                    if env.vlpo_state[0] == 2:
+                        rem_state = "REM"
+                    elif env.vlpo_state[0] == 1:
+                        rem_state = "NREM"
                     else:
                         rem_state = "AWAKE"
 

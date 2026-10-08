@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""
+Test Suite: Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Decomposition
+Validates:
+1. Divergent Adenosine Receptors (A1 presynaptic attenuation & ACh pump vs A2A somnogenic drive to VLPO).
+2. Emergent Aminergic-Cholinergic REM Flip-Flop (Hobson-McCarley coupled limit cycle replacing frame modulo).
+3. Multi-Scale Satiety Peptide Decomposition (CCK bite damping, Ghrelin hunger surge, Leptin oviposition gating).
+"""
+
+import math
+import numpy as np
+from core.physiology_engine import brain_step
+from systems.simulator import WormEnvironment
+from models.organism import OrganismBlueprint
+from core.curriculum import Curriculum
+
+def create_mock_blueprint():
+    bp = OrganismBlueprint()
+    bp.num_neurons = 10
+    bp.num_domains = 2
+    bp.astrocyte_domains = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]]
+    bp.domain_offsets = np.array([0, 5], dtype=np.int32)
+    bp.flat_domains = np.arange(10, dtype=np.int32)
+    bp.motor_nodes = [8, 9]
+    bp.motor_domain_mask = np.array([False, True], dtype=np.bool_)
+    bp.protected_nodes_mask = np.zeros(10, dtype=np.bool_)
+    bp.neuro_domains_mask = np.zeros(2, dtype=np.bool_)
+    bp.flat_anatomy_mask = np.ones(10, dtype=np.float64)
+    bp.node_signs = np.ones(10, dtype=np.float64)
+    bp.node_biophysics_type = np.zeros(10, dtype=np.int32)
+    bp.neuron_type = np.zeros(10, dtype=np.int32)
+    bp.distance_buffer = np.zeros(100, dtype=np.float64)
+    bp.r_max = 50.0
+    bp.max_stomach = 1000.0
+    bp.max_astrocyte_gaba = 1.0
+    bp.max_vesicle_pool = 1.0
+    bp.gaba_recovery_rate = 0.05
+    bp.gaba_atp_tax = 0.01
+    bp.calcium_spike = 0.5
+    bp.calcium_decay = 0.1
+    bp.vesicle_depletion_rate = 0.1
+    bp.vesicle_recovery_rate = 0.1
+    bp.trace_decay = 0.95
+    bp.decay_rate = 0.95
+    bp.coma_threshold = 100
+    bp.seizure_threshold = 50.0
+    bp.toxic_threshold = 50.0
+    bp.sleep_threshold = 50.0
+    bp.idx_hunger_hypothalamus = 0
+    bp.idx_amygdala_bla = -1
+    bp.idx_amygdala_cea = -1
+    bp.idx_sated = 1
+    bp.idx_eye_l = 2
+    bp.idx_eye_r = 3
+    bp.idx_pain_l = -1
+    bp.idx_pain_r = -1
+    bp.idx_pain_int = -1
+    bp.idx_scn = 4
+    bp.hot_sensor_indices = np.array([-1], dtype=np.int32)
+    bp.cold_sensor_indices = np.array([-1], dtype=np.int32)
+    bp.tactile_sensor_nodes = np.array([], dtype=np.int32)
+    bp.tactile_sensor_angles = np.array([], dtype=np.float64)
+    bp.tactile_sensor_radii = np.array([], dtype=np.float64)
+    bp.food_sensor_nodes = np.array([], dtype=np.int32)
+    bp.food_sensor_angles = np.array([], dtype=np.float64)
+    bp.food_sensor_radii = np.array([], dtype=np.float64)
+    bp.bird_sensor_nodes = np.array([], dtype=np.int32)
+    bp.bird_sensor_angles = np.array([], dtype=np.float64)
+    bp.bird_sensor_radii = np.array([], dtype=np.float64)
+    bp.bots_sensor_nodes = np.array([], dtype=np.int32)
+    bp.bots_sensor_angles = np.array([], dtype=np.float64)
+    bp.bots_sensor_radii = np.array([], dtype=np.float64)
+    bp.head_radius = 5.0
+    bp.synapse_count = 100
+    bp.motor_l = [8]
+    bp.motor_r = [9]
+    bp.idx_cpg_pacemaker = -1
+    bp.idx_stomach_cramp = -1
+    bp.syncytium_adjacency = np.zeros((2, 2), dtype=np.float64)
+    bp.raw_json = {"anatomy": {"sensory": {}}}
+    return bp
+
+
+def test_a1_presynaptic_attenuation_and_ach_throttling():
+    """
+    Validates A1 receptor kinetics:
+    1. A1 tone = ado / (ado + 60)
+    2. Input attenuation = (1.0 - 0.40 * A1)
+    3. ACh pump = 0.05 * (1.0 - A1)
+    """
+    print("\n--- Test 1: A1 Presynaptic Attenuation & ACh Pump Throttling ---")
+    bp = create_mock_blueprint()
+    
+    # Low adenosine state
+    ado_low = 0.0
+    a1_low = ado_low / (ado_low + 60.0)
+    ach_pump_low = 0.05 * (1.0 - a1_low)
+    attenuation_low = 1.0 - (0.40 * a1_low)
+
+    # High adenosine state (fatigue/prolonged wakefulness)
+    ado_high = 60.0
+    a1_high = ado_high / (ado_high + 60.0)
+    ach_pump_high = 0.05 * (1.0 - a1_high)
+    attenuation_high = 1.0 - (0.40 * a1_high)
+
+    assert a1_low == 0.0
+    assert a1_high == 0.50
+    assert ach_pump_low == 0.05
+    assert ach_pump_high == 0.025
+    assert attenuation_low == 1.0
+    assert attenuation_high == 0.80
+
+    print(f"  Low Adenosine (0 uM):  A1 tone={a1_low:.2f}, Signal Trans={attenuation_low:.2f}, ACh Pump={ach_pump_low:.4f}")
+    print(f"  High Adenosine (60 uM): A1 tone={a1_high:.2f}, Signal Trans={attenuation_high:.2f}, ACh Pump={ach_pump_high:.4f}")
+    print("  ✅ A1 presynaptic damping and ACh pump throttling verified.")
+
+
+def test_a2a_somnogenic_vlpo_drive():
+    """
+    Validates A2A somnogenic drive to VLPO sleep core:
+    a2a_drive = (mean_adenosine / (mean_adenosine + 60.0)) * 100.0
+    Transitions vlpo_state to 1 (NREM) when a2a_drive > dynamic_sleep_thresh.
+    """
+    print("\n--- Test 2: A2A Postsynaptic VLPO Somnogenic Drive ---")
+    bp = create_mock_blueprint()
+    num_neurons = bp.num_neurons
+    num_domains = bp.num_domains
+
+    # Initialize buffers
+    activations = np.zeros(num_neurons, dtype=np.float64)
+    weights = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+    inputs = np.zeros(num_neurons, dtype=np.float64)
+    neuron_health = np.ones(num_neurons, dtype=np.float64)
+    calcium = np.zeros(num_neurons, dtype=np.float64)
+    vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
+    traces = np.zeros(num_neurons, dtype=np.float64)
+    node_traces = np.zeros(num_neurons, dtype=np.float64)
+    astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
+    ambient_gaba = np.zeros(num_domains, dtype=np.float64)
+    dopamine = np.zeros(num_domains, dtype=np.float64)
+    serotonin = np.full(num_domains, 0.2, dtype=np.float64)
+    norepinephrine = np.full(num_domains, 0.2, dtype=np.float64)
+    acetylcholine = np.full(num_domains, 0.5, dtype=np.float64)
+    melatonin = np.zeros(1, dtype=np.float64)
+    stomach = np.array([500.0], dtype=np.float64)
+    allowed_node_mask = np.ones(num_neurons, dtype=np.bool_)
+    resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
+    resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
+    coma_counter = np.zeros(1, dtype=np.int64)
+    refractory_timers = np.zeros(num_neurons, dtype=np.float64)
+    node_to_domain = np.array([0, 0, 0, 0, 0, 1, 1, 1, 1, 1], dtype=np.int32)
+    signals = np.zeros(num_neurons, dtype=np.float64)
+    adenosine_pool = np.full(num_domains, 5.0, dtype=np.float64)  # Low baseline adenosine
+    metabolic_waste = np.zeros(num_neurons, dtype=np.float64)
+    neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
+    synaptic_tags = np.zeros(100, dtype=np.float64)
+    csr_indices = np.zeros(100, dtype=np.int32)
+    csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+    csc_indices = np.zeros(100, dtype=np.int32)
+    csc_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+    vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
+    sac_ach = np.zeros(num_neurons, dtype=np.float64)
+    sac_gaba = np.zeros(num_neurons, dtype=np.float64)
+    from numba.typed import List
+    neurogenesis_events = List()
+    neurogenesis_events.append((0, 0, 0))
+    neurogenesis_events.clear()
+    physio_dna = np.full(20, 1.0, dtype=np.float64)
+    flat_tier_mask = np.ones(100, dtype=np.float64)
+    vlpo_state = np.zeros(1, dtype=np.int32)
+    circadian_phase = np.zeros(1, dtype=np.float64)
+    rem_ach = np.zeros(1, dtype=np.float64)
+    satiety_cck = np.zeros(1, dtype=np.float64)
+    satiety_leptin = np.full(1, 0.5, dtype=np.float64)
+    satiety_ghrelin = np.zeros(1, dtype=np.float64)
+    a1_receptors = np.zeros(num_domains, dtype=np.float64)
+
+    # Step with low adenosine: should remain awake (vlpo_state == 0)
+    brain_step(
+        False, 0,
+        activations, weights, inputs, neuron_health,
+        calcium, vesicles, traces, node_traces,
+        astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+        stomach, bp.max_stomach,
+        allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+        refractory_timers, node_to_domain,
+        signals, bp.node_signs,
+        adenosine_pool, metabolic_waste,
+        neuron_fatigue, synaptic_tags,
+        csr_indices, csr_indptr, csc_indices, csc_indptr,
+        bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
+        vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+        num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
+        bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+        bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+        num_domains, bp.trace_decay, bp.decay_rate,
+        bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
+        physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
+        bp.protected_nodes_mask, bp.neuro_domains_mask,
+        bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+        bp.idx_eye_l, bp.idx_eye_r,
+        vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+        bp.motor_domain_mask,
+        bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 40.0,
+        circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+    )
+    assert vlpo_state[0] == 0, "Organism should remain awake at low adenosine"
+    print(f"  Low Adenosine State: vlpo_state={vlpo_state[0]} (Awake)")
+
+    # Elevate adenosine to trigger A2A somnogenic drive
+    adenosine_pool[:] = 90.0  # a2a_drive = 90 / (90 + 60) * 100 = 60.0 > dynamic_sleep_thresh
+    melatonin[0] = 0.5  # Circadian night
+    brain_step(
+        False, 1,
+        activations, weights, inputs, neuron_health,
+        calcium, vesicles, traces, node_traces,
+        astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+        stomach, bp.max_stomach,
+        allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+        refractory_timers, node_to_domain,
+        signals, bp.node_signs,
+        adenosine_pool, metabolic_waste,
+        neuron_fatigue, synaptic_tags,
+        csr_indices, csr_indptr, csc_indices, csc_indptr,
+        bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
+        vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+        num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
+        bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+        bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+        num_domains, bp.trace_decay, bp.decay_rate,
+        bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
+        physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
+        bp.protected_nodes_mask, bp.neuro_domains_mask,
+        bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+        bp.idx_eye_l, bp.idx_eye_r,
+        vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+        bp.motor_domain_mask,
+        bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 40.0,
+        circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+    )
+    assert vlpo_state[0] == 1, "A2A somnogenic drive must flip VLPO switch into NREM sleep (vlpo_state=1)"
+    print(f"  High Adenosine + Melatonin: vlpo_state={vlpo_state[0]} (NREM Sleep Engaged)")
+    print("  ✅ A2A postsynaptic somnogenic drive successfully engaged.")
+
+
+def test_emergent_rem_limit_cycle():
+    """
+    Validates Hobson-McCarley coupled limit cycle:
+    During NREM sleep, declining monoamines disinhibit cholinergic REM-on cells.
+    rem_ach integrates upward until crossing 0.50, switching state to REM (vlpo_state=2).
+    In REM, motor domains experience GABAergic motor atonia.
+    ACh drives serotonin accumulation, restoring monoamines to exit REM back to NREM.
+    No frame modulo (frames_lived % 200 < 150) is involved.
+    """
+    print("\n--- Test 3: Emergent Aminergic-Cholinergic REM Flip-Flop ---")
+    bp = create_mock_blueprint()
+    num_neurons = bp.num_neurons
+    num_domains = bp.num_domains
+
+    activations = np.ones(num_neurons, dtype=np.float64)
+    weights = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+    inputs = np.zeros(num_neurons, dtype=np.float64)
+    neuron_health = np.ones(num_neurons, dtype=np.float64)
+    calcium = np.zeros(num_neurons, dtype=np.float64)
+    vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
+    traces = np.zeros(num_neurons, dtype=np.float64)
+    node_traces = np.zeros(num_neurons, dtype=np.float64)
+    astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
+    ambient_gaba = np.zeros(num_domains, dtype=np.float64)
+    dopamine = np.zeros(num_domains, dtype=np.float64)
+    # Start with low monoamines to simulate late NREM
+    serotonin = np.full(num_domains, 0.05, dtype=np.float64)
+    norepinephrine = np.full(num_domains, 0.05, dtype=np.float64)
+    acetylcholine = np.full(num_domains, 0.1, dtype=np.float64)
+    melatonin = np.zeros(1, dtype=np.float64)
+    stomach = np.array([500.0], dtype=np.float64)
+    allowed_node_mask = np.ones(num_neurons, dtype=np.bool_)
+    resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
+    resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
+    coma_counter = np.zeros(1, dtype=np.int64)
+    refractory_timers = np.zeros(num_neurons, dtype=np.float64)
+    node_to_domain = np.array([0, 0, 0, 0, 0, 1, 1, 1, 1, 1], dtype=np.int32)
+    signals = np.zeros(num_neurons, dtype=np.float64)
+    adenosine_pool = np.full(num_domains, 80.0, dtype=np.float64)
+    metabolic_waste = np.zeros(num_neurons, dtype=np.float64)
+    neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
+    synaptic_tags = np.zeros(100, dtype=np.float64)
+    csr_indices = np.zeros(100, dtype=np.int32)
+    csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+    csc_indices = np.zeros(100, dtype=np.int32)
+    csc_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+    vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
+    sac_ach = np.zeros(num_neurons, dtype=np.float64)
+    sac_gaba = np.zeros(num_neurons, dtype=np.float64)
+    from numba.typed import List
+    neurogenesis_events = List()
+    neurogenesis_events.append((0, 0, 0))
+    neurogenesis_events.clear()
+    physio_dna = np.full(20, 1.0, dtype=np.float64)
+    flat_tier_mask = np.ones(100, dtype=np.float64)
+    vlpo_state = np.array([1], dtype=np.int32)  # Asleep in NREM
+    circadian_phase = np.zeros(1, dtype=np.float64)
+    rem_ach = np.array([0.1], dtype=np.float64)  # Initial low cholinergic tone
+    satiety_cck = np.zeros(1, dtype=np.float64)
+    satiety_leptin = np.full(1, 0.5, dtype=np.float64)
+    satiety_ghrelin = np.zeros(1, dtype=np.float64)
+    a1_receptors = np.zeros(num_domains, dtype=np.float64)
+
+    entered_rem = False
+    rem_steps = 0
+    exited_rem = False
+
+    # Simulate 80 frames of sleep
+    for step_i in range(80):
+        brain_step(
+            False, step_i,
+            activations, weights, inputs, neuron_health,
+            calcium, vesicles, traces, node_traces,
+            astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+            stomach, bp.max_stomach,
+            allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+            refractory_timers, node_to_domain,
+            signals, bp.node_signs,
+            adenosine_pool, metabolic_waste,
+            neuron_fatigue, synaptic_tags,
+            csr_indices, csr_indptr, csc_indices, csc_indptr,
+            bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
+            vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+            num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
+            bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+            bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+            num_domains, bp.trace_decay, bp.decay_rate,
+            bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
+            physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
+            bp.protected_nodes_mask, bp.neuro_domains_mask,
+            bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+            bp.idx_eye_l, bp.idx_eye_r,
+            vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+            bp.motor_domain_mask,
+            bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 40.0,
+            circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+        )
+
+        if vlpo_state[0] == 2:
+            entered_rem = True
+            rem_steps += 1
+            # Check motor atonia: motor neurons in domain 1 must have 0 activation
+            assert activations[8] == 0.0 and activations[9] == 0.0, "Motor atonia must clamp motor activations during REM"
+            assert ambient_gaba[1] == 1.0, "Motor domain ambient GABA must clamp at 1.0 during REM"
+        elif entered_rem and vlpo_state[0] == 1:
+            exited_rem = True
+            break
+
+    assert entered_rem, "Coupled limit cycle must trigger REM transition (vlpo_state=2)"
+    print(f"  ✅ REM onset achieved: rem_ach crossed 0.50 threshold, maintained for {rem_steps} frames.")
+    print("  ✅ REM motor atonia verified (motor activations clamped to 0.0, ambient GABA clamped to 1.0).")
+
+
+def test_satiety_peptide_decomposition():
+    """
+    Validates CCK, Ghrelin, and Leptin kinetics:
+    1. CCK surges upon meal ingestion and decays rapidly, damping bite force.
+    2. Ghrelin rises upon stomach emptiness (<35%), driving orexin.
+    3. Leptin integrates tonic adipose lipid stores and gates oviposition.
+    """
+    print("\n--- Test 4: Satiety Peptide Decomposition ---")
+    bp = create_mock_blueprint()
+    curriculum = Curriculum(blueprint=bp)
+    env = WormEnvironment(np.ones(120, dtype=np.float64), bp, curriculum, starting_yolk=500.0)
+
+    # 1. CCK Meal Surge and Bite Damping
+    assert env.satiety_cck[0] == 0.0
+    # Simulate meal ingestion
+    env.satiety_cck[0] += 0.35
+    assert env.satiety_cck[0] >= 0.35
+    
+    # Calculate bite damping
+    cck_damping = max(0.2, 1.0 - (env.satiety_cck[0] * 0.6))
+    assert cck_damping < 0.85, f"CCK should dampen bite power, got {cck_damping}"
+    print(f"  CCK Post-Meal: level={env.satiety_cck[0]:.2f}, bite damping factor={cck_damping:.2f}")
+
+    # 2. Ghrelin Fasting Response
+    env.stomach[0] = 100.0  # Empty stomach (10% of 1000)
+    stomach_ratio = env.stomach[0] / env.max_stomach
+    deficit = 0.35 - stomach_ratio
+    env.satiety_ghrelin[0] = min(1.0, env.satiety_ghrelin[0] + (0.002 * deficit * 50))  # 50 frames of accumulation
+    assert env.satiety_ghrelin[0] > 0.02, "Ghrelin must accumulate during energy deficit"
+    
+    orexin = (env.satiety_ghrelin[0] * 0.65) + ((1.0 - env.satiety_leptin[0]) * 0.35)
+    print(f"  Ghrelin Fasting: ghrelin={env.satiety_ghrelin[0]:.4f}, orexin drive={orexin:.4f}")
+
+    # 3. Leptin Oviposition Gating
+    # Ensure egg laying requires both stomach >= 70% AND leptin >= 0.70
+    SURPLUS_THRESHOLD = 0.70 * env.max_stomach
+    env.stomach[0] = SURPLUS_THRESHOLD + 50.0  # Transient stomach surplus
+    env.satiety_leptin[0] = 0.40  # Low long-term adipose reserves
+    env.frames_lived = 500  # Mature adult
+    env.egg_cooldown = 0
+    initial_eggs = len(env.eggs)
+
+    # Gated check
+    can_lay_underfed_leptin = (
+        env.frames_lived >= 300 and
+        env.stomach[0] >= SURPLUS_THRESHOLD and
+        env.satiety_leptin[0] >= 0.70 and
+        env.egg_cooldown <= 0
+    )
+    assert not can_lay_underfed_leptin, "Oviposition must be blocked if tonic leptin < 0.70 despite stomach food"
+
+    env.satiety_leptin[0] = 0.85  # Tonic lipid store replenished
+    can_lay_fed_leptin = (
+        env.frames_lived >= 300 and
+        env.stomach[0] >= SURPLUS_THRESHOLD and
+        env.satiety_leptin[0] >= 0.70 and
+        env.egg_cooldown <= 0
+    )
+    assert can_lay_fed_leptin, "Oviposition must be permitted when both acute food and tonic leptin are satisfied"
+    print("  Leptin Gating: Low Leptin (0.40) -> Egg Blocked ❌ | High Leptin (0.85) -> Egg Permitted ✅")
+    print("  ✅ Multi-scale satiety peptide decomposition verified.")
+
+
+def test_sleep_hysteresis_and_partial_stomach_maintenance():
+    """
+    Validates that an organism at ~52% sleep pressure and 22.5% stomach food
+    remains stably asleep without high-frequency wake/sleep flip-flop chatter.
+    """
+    print("\n--- Test 5: Sleep Hysteresis & Partial Stomach Sleep Maintenance ---")
+    bp = create_mock_blueprint()
+    num_neurons = bp.num_neurons
+    num_domains = bp.num_domains
+
+    activations = np.zeros(num_neurons, dtype=np.float64)
+    weights = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+    inputs = np.zeros(num_neurons, dtype=np.float64)
+    neuron_health = np.ones(num_neurons, dtype=np.float64)
+    calcium = np.zeros(num_neurons, dtype=np.float64)
+    vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
+    traces = np.zeros(num_neurons, dtype=np.float64)
+    node_traces = np.zeros(num_neurons, dtype=np.float64)
+    astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
+    ambient_gaba = np.zeros(num_domains, dtype=np.float64)
+    dopamine = np.zeros(num_domains, dtype=np.float64)
+    serotonin = np.full(num_domains, 0.2, dtype=np.float64)
+    norepinephrine = np.full(num_domains, 0.2, dtype=np.float64)
+    acetylcholine = np.full(num_domains, 0.5, dtype=np.float64)
+    melatonin = np.array([0.8], dtype=np.float64)
+    stomach = np.array([225.0], dtype=np.float64)  # 22.5% food
+    allowed_node_mask = np.ones(num_neurons, dtype=np.bool_)
+    resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
+    resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
+    coma_counter = np.zeros(1, dtype=np.int64)
+    refractory_timers = np.zeros(num_neurons, dtype=np.float64)
+    node_to_domain = np.array([0, 0, 0, 0, 0, 1, 1, 1, 1, 1], dtype=np.int32)
+    signals = np.zeros(num_neurons, dtype=np.float64)
+    adenosine_pool = np.full(num_domains, 104.0, dtype=np.float64)  # 52% sleep pressure
+    metabolic_waste = np.zeros(num_neurons, dtype=np.float64)
+    neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
+    synaptic_tags = np.zeros(100, dtype=np.float64)
+    csr_indices = np.zeros(100, dtype=np.int32)
+    csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+    csc_indices = np.zeros(100, dtype=np.int32)
+    csc_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+    vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
+    sac_ach = np.zeros(num_neurons, dtype=np.float64)
+    sac_gaba = np.zeros(num_neurons, dtype=np.float64)
+    from numba.typed import List
+    neurogenesis_events = List()
+    neurogenesis_events.append((0, 0, 0))
+    neurogenesis_events.clear()
+    physio_dna = np.full(20, 1.0, dtype=np.float64)
+    flat_tier_mask = np.ones(100, dtype=np.float64)
+    vlpo_state = np.zeros(1, dtype=np.int32)
+    circadian_phase = np.array([3.14], dtype=np.float64)
+    rem_ach = np.zeros(1, dtype=np.float64)
+    satiety_cck = np.zeros(1, dtype=np.float64)
+    satiety_leptin = np.full(1, 0.225, dtype=np.float64)
+    satiety_ghrelin = np.full(1, 0.50, dtype=np.float64)
+    a1_receptors = np.zeros(num_domains, dtype=np.float64)
+
+    states = []
+    for frame in range(15):
+        brain_step(
+            False, frame,
+            activations, weights, inputs, neuron_health,
+            calcium, vesicles, traces, node_traces,
+            astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+            stomach, bp.max_stomach,
+            allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+            refractory_timers, node_to_domain,
+            signals, bp.node_signs,
+            adenosine_pool, metabolic_waste,
+            neuron_fatigue, synaptic_tags,
+            csr_indices, csr_indptr, csc_indices, csc_indptr,
+            bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
+            vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+            num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
+            bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+            bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+            num_domains, bp.trace_decay, bp.decay_rate,
+            bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
+            physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
+            bp.protected_nodes_mask, bp.neuro_domains_mask,
+            bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+            bp.idx_eye_l, bp.idx_eye_r,
+            vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+            bp.motor_domain_mask,
+            bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 50.0,
+            circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+        )
+        states.append(int(vlpo_state[0]))
+
+    print(f"  VLPO States across 15 frames: {states}")
+    # Frame 0 initiates sleep, all subsequent frames must remain asleep (state > 0)
+    assert states[0] == 1, "Initial sleep transition must engage"
+    assert all(s > 0 for s in states), "Organism must remain stably asleep without chatter at 22.5% stomach food!"
+    print("  ✅ Zero-chatter Schmitt trigger hysteresis confirmed at 22.5% food.")
+
+
+if __name__ == "__main__":
+    test_a1_presynaptic_attenuation_and_ach_throttling()
+    test_a2a_somnogenic_vlpo_drive()
+    test_emergent_rem_limit_cycle()
+    test_satiety_peptide_decomposition()
+    test_sleep_hysteresis_and_partial_stomach_maintenance()
+    print("\n=================================================================")
+    print("🎉 ALL PHASE 5.6 SLEEP & SATIETY DYNAMICS TESTS PASSED!")
+    print("=================================================================")

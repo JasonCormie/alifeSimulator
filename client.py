@@ -104,6 +104,12 @@ def main():
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
     circadian_phase = np.zeros(1, dtype=np.float64)
+    # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
+    rem_ach = np.zeros(1, dtype=np.float64)
+    satiety_cck = np.zeros(1, dtype=np.float64)
+    satiety_leptin = np.full(1, max(0.0, min(1.0, stomach[0] / blueprint.max_stomach)), dtype=np.float64)
+    satiety_ghrelin = np.zeros(1, dtype=np.float64)
+    a1_receptors = np.zeros(num_domains, dtype=np.float64)
 
     resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
     resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
@@ -162,7 +168,8 @@ def main():
         vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
         blueprint.motor_domain_mask,
         blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
-        circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices
+        circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
+        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
     )
     print("✅ Local Numba matrix compiled. Ready to stream!")
 
@@ -343,6 +350,8 @@ def main():
                             inputs[blueprint.idx_stomach_cramp] = 1.0 if stomach_ratio < 5.0 else 0.0
 
                         if meal_triggered_b:
+                            if satiety_cck is not None:
+                                satiety_cck[0] = min(1.0, satiety_cck[0] + 0.35)
                             orexin_level = max(0.0, 1.0 - (stomach[0] / blueprint.max_stomach))
                             desperation_multiplier = 1.0 + (orexin_level * 2.0)
                             dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
@@ -385,7 +394,8 @@ def main():
                                 vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
                                 blueprint.motor_domain_mask,
                                 blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
-                                circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices
+                                circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
+                                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
                             )
 
                             # Accumulate exact activations for each motor node (thrusters and OUT_BITE)

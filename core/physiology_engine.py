@@ -317,7 +317,8 @@ def brain_step(
     protected_nodes_mask, neuro_domains_mask,
     idx_hunger_hypothalamus, idx_amygdala_bla, idx_amygdala_cea, idx_sated, idx_eye_l, idx_eye_r,
     vlpo_state, idx_pain_l, idx_pain_r, idx_pain_int, motor_domain_mask,
-    p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices
+    p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
+    rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -347,7 +348,30 @@ def brain_step(
     pain_signal = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
     
     max_stomach_val = max_stomach
-    orexin_level = max(0.0, min(1.0, 1.0 - (stomach[0] / max_stomach_val)))
+
+    # Multi-Scale Satiety Peptide Kinetics
+    if satiety_cck is not None:
+        satiety_cck[0] *= 0.95
+
+    if satiety_leptin is not None:
+        target_leptin = max(0.0, min(1.0, stomach[0] / max_stomach_val))
+        satiety_leptin[0] += 0.0005 * (target_leptin - satiety_leptin[0])
+        satiety_leptin[0] = max(0.0, min(1.0, satiety_leptin[0]))
+
+    if satiety_ghrelin is not None:
+        stomach_ratio = stomach[0] / max_stomach_val
+        if stomach_ratio < 0.35:
+            deficit = 0.35 - stomach_ratio
+            satiety_ghrelin[0] = min(1.0, satiety_ghrelin[0] + (0.002 * deficit))
+        else:
+            satiety_ghrelin[0] = max(0.0, satiety_ghrelin[0] - 0.005)
+
+    if satiety_ghrelin is not None and satiety_leptin is not None:
+        # Normalized orexin drive: 65% acute episodic ghrelin hunger + 35% tonic lipid depletion (1 - leptin)
+        orexin_level = max(0.0, min(1.0, (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35)))
+    else:
+        orexin_level = max(0.0, min(1.0, 1.0 - (stomach[0] / max_stomach_val)))
+
     is_asleep = (vlpo_state[0] > 0)
     is_nrem = (vlpo_state[0] == 1)
     is_rem = (vlpo_state[0] == 2)
@@ -588,11 +612,17 @@ def brain_step(
         
         noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier        
         
+        # Presynaptic A1 receptor dampening (Gi-coupled inhibition of cognitive transmission)
+        a1_val = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
+        a1_attenuation = 1.0 - (0.40 * a1_val)
+        if a1_receptors is not None:
+            a1_receptors[d] = a1_val
+
         # Müller Glia Direct Optical Waveguiding: Photon funneling to photoreceptor outer segments
         if b_type == 1:
-            signal_in = (inputs[i] * 1.15) + noise_val - inhibition
+            signal_in = ((inputs[i] * 1.15) + noise_val - inhibition) * a1_attenuation
         else:
-            signal_in = inputs[i] + noise_val - inhibition
+            signal_in = (inputs[i] + noise_val - inhibition) * a1_attenuation
         
         # --- CSC SPARSE MATH: Find all incoming signals 'j' targeted at 'i' ---
         start_ptr = csc_indptr[i]
@@ -1060,6 +1090,14 @@ def brain_step(
             
     mean_adenosine = active_domain_ado / max(1, active_domains_count)
 
+    # Domain-level A1 receptor tone update
+    if a1_receptors is not None:
+        for d in range(num_domains):
+            a1_receptors[d] = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
+
+    # Postsynaptic A2A Receptor Somnogenic Drive (Gs-coupled activation of VLPO core):
+    a2a_drive = (mean_adenosine / (mean_adenosine + 60.0)) * 100.0
+
     if not is_asleep: 
         for d in range(num_domains):
             adenosine_pool[d] += 0.02
@@ -1080,35 +1118,71 @@ def brain_step(
         
         dynamic_sleep_thresh = max(20.0, p_sleep_thresh + hunger_panic + thermal_modifier + histamine_arousal - circadian_relief)
         
-        if mean_adenosine > dynamic_sleep_thresh:
+        # Dual trigger: Postsynaptic A2A saturation drive OR high raw adenosine threshold
+        if (a2a_drive > dynamic_sleep_thresh) or (mean_adenosine > dynamic_sleep_thresh):
             vlpo_state[0] = 1
             is_asleep = True
             is_nrem = True
             is_rem = False
 
+        if rem_ach is not None:
+            rem_ach[0] = max(0.0, rem_ach[0] * 0.95)
+
     else: 
-        if frames_lived % 200 < 150:
-            vlpo_state[0] = 1
-            is_nrem = True
-            is_rem = False
+        # Emergent Aminergic-Cholinergic REM Flip-Flop (Hobson-McCarley coupled limit cycle)
+        if rem_ach is not None:
+            mean_ne = 0.0
+            mean_5ht = 0.0
+            for d in range(num_domains):
+                mean_ne += norepinephrine[d]
+                mean_5ht += serotonin[d]
+            mean_monoamines = (mean_ne + mean_5ht) / (2.0 * max(1, num_domains))
+
+            # REM-on disinhibition as monoamines decay
+            target_rem_ach = 1.0 / (1.0 + math.exp(15.0 * (mean_monoamines - 0.22)))
+            rem_ach[0] += 0.08 * (target_rem_ach - rem_ach[0])
+
+            if rem_ach[0] >= 0.50:
+                vlpo_state[0] = 2
+                is_nrem = False
+                is_rem = True
+                for d in range(num_domains):
+                    norepinephrine[d] *= 0.85
+            else:
+                vlpo_state[0] = 1
+                is_nrem = True
+                is_rem = False
         else:
-            vlpo_state[0] = 2
-            is_nrem = False
-            is_rem = True
+            if frames_lived % 200 < 150:
+                vlpo_state[0] = 1
+                is_nrem = True
+                is_rem = False
+            else:
+                vlpo_state[0] = 2
+                is_nrem = False
+                is_rem = True
         
         melatonin[0] = max(0.0, melatonin[0] - 0.01)
         
         # Smooth sinusoidal infraslow noradrenergic vasomotor oscillations (~50 frames rhythm)
         # Drives coordinated vascular pumping through interstitial space during NREM sleep.
-        infraslow_wave = 0.25 * (1.0 + math.sin(frames_lived * (2.0 * math.pi / 50.0)))
-        for d in range(num_domains):
-            norepinephrine[d] = max(norepinephrine[d], infraslow_wave)
+        if is_nrem:
+            rem_gate = max(0.0, 1.0 - rem_ach[0] * 1.8) if rem_ach is not None else 1.0
+            infraslow_wave = 0.25 * (1.0 + math.sin(frames_lived * (2.0 * math.pi / 50.0))) * rem_gate
+            for d in range(num_domains):
+                norepinephrine[d] = max(norepinephrine[d], infraslow_wave)
 
-        if mean_adenosine <= 5.0 or stomach[0] <= 0.0 or orexin_level > 0.95 or avg_cold > 0.7:
+        # Sleep Termination Hysteresis (Schmitt Trigger):
+        # Once asleep, VLPO actively suppresses waking centers. Sleep persists until adenosine debt
+        # is cleared (<8.0), or emergency arousal triggers (terminal starvation, hypothermia, acute trauma).
+        is_starving_terminal = (stomach[0] <= 15.0) or (orexin_level > 0.90 and stomach[0] < 50.0)
+        if mean_adenosine <= 8.0 or is_starving_terminal or avg_cold > 0.75 or pain_signal > 0.6:
             for d in range(num_domains): 
                 adenosine_pool[d] = max(0.0, adenosine_pool[d])
                 acetylcholine[d] = 0.2
                 ambient_gaba[d] = 0.0
+            if rem_ach is not None:
+                rem_ach[0] = 0.0
             vlpo_state[0] = 0
             is_asleep = False
             is_nrem = False
@@ -1138,13 +1212,13 @@ def brain_step(
         acetylcholine[d] = max(0.0, acetylcholine[d] * 0.96)
         
         if not is_asleep:
-            ach_brake = min(0.9, adenosine_pool[d] / 200.0)
-            ach_pump = 0.05 * (1.0 - ach_brake)
+            a1_tone = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
+            ach_pump = 0.05 * (1.0 - a1_tone)
             stomach[0] = max(0.0, stomach[0] - (ach_pump * 0.02))
             acetylcholine[d] += ach_pump
             
             if motor_domain_mask[d] and ambient_gaba[d] > 0.1:
-                ambient_gaba[d] *= 0.5 
+                ambient_gaba[d] *= 0.5  
                 
         elif is_nrem:
             acetylcholine[d] *= 0.9
