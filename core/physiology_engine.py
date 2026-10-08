@@ -487,7 +487,8 @@ def brain_step(
                 activations[i] = 1.0
 
         if stomach[0] > 0.0:
-            vesicles[i] = min(max_vesicle_pool, vesicles[i] + vesicle_recovery_rate)
+            recov = vesicle_recovery_rate * 5.0 if b_type == 1 else vesicle_recovery_rate
+            vesicles[i] = min(max_vesicle_pool, vesicles[i] + recov)
 
         # CELL-SPECIFIC CALCIUM INFLUX & VESICULAR ZINC
         if b_type == 3:
@@ -546,6 +547,9 @@ def brain_step(
                 u_0 = 0.08
                 u_facil = u_0 + (1.0 - u_0) * (calcium[i] / (calcium[i] + 0.45))
                 release_attempt = activations[i] * u_facil * vesicles[i]
+            elif b_type == 1:
+                # Photoreceptor ribbon synapse: non-potentiated continuous tonic release with EAAT5 negative feedback
+                release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i]
             else:
                 potentiation = 1.0 + calcium[i]
                 release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i] * potentiation
@@ -618,9 +622,12 @@ def brain_step(
         if a1_receptors is not None:
             a1_receptors[d] = a1_val
 
-        # Müller Glia Direct Optical Waveguiding: Photon funneling to photoreceptor outer segments
+        # Müller Glia Direct Optical Waveguiding & Inverted Photoreceptor Dark Current
         if b_type == 1:
-            signal_in = ((inputs[i] * 1.15) + noise_val - inhibition) * a1_attenuation
+            eff_photons = min(1.0, inputs[i] * 1.15)
+            # Constitutive inward dark current maintains depolarized state (1.0) in darkness;
+            # Photic stimulation (rhodopsin -> transducin -> PDE -> cGMP hydrolysis) causes graded hyperpolarization.
+            signal_in = 1.0 - eff_photons
         else:
             signal_in = (inputs[i] + noise_val - inhibition) * a1_attenuation
         
@@ -633,19 +640,43 @@ def brain_step(
                 weight_idx = j * num_neurons + i
                 w = weights[weight_idx]
                 if w != 0.0:  # Tombstone check
-                    if node_biophysics_type[j] == 1 and (i % 2 == 1):
-                        # mGluR6-TRPM1 SIGN-INVERTING CASCADE (ON-Bipolar Inversion)
-                        # Metabotropic mGluR6 deactivation opens TRPM1 non-selective cation channels,
-                        # inverting graded hyperpolarization into depolarizing ON drive
-                        sig_mglur6 = 1.0 - max(0.0, min(1.0, signals[j]))
-                        signal_in += sig_mglur6 * w
+                    d_src = node_to_domain[j]
+                    b_type_j = node_biophysics_type[j]
+
+                    # RETINAL GABA_C (GABA_rho) NON-DESENSITIZING PRE-SYNAPTIC SHUNT
+                    # Expressed on bipolar axon terminals in retina and visual processing domains (0, 1, 2, 3)
+                    # Ambient GABA provides continuous, non-desensitizing presynaptic gain control
+                    gaba_c_shunt = 1.0
+                    if (0 <= d_src <= 3) or (0 <= d <= 3):
+                        gaba_c_shunt = 1.0 / (1.0 + (1.5 * ambient_gaba[d_src]))
+
+                    if b_type_j == 1:
+                        # Photoreceptor transmission to Bipolar cells:
+                        if (i % 2 == 1):
+                            # mGluR6-TRPM1 SIGN-INVERTING CASCADE (ON-Bipolar Inversion)
+                            # In darkness, photoreceptor releases tonic glutamate (signals[j] ~ 1.0),
+                            # activating mGluR6 and closing TRPM1 cation channels (drive -> 0.0).
+                            # Photic stimulation hyperpolarizes photoreceptors (signals[j] -> 0.0),
+                            # deactivating mGluR6 and reopening TRPM1 cation channels (drive -> 1.0).
+                            sig_on = 1.0 - max(0.0, min(1.0, signals[j]))
+                            signal_in += sig_on * w * gaba_c_shunt
+                        else:
+                            # IONOTROPIC AMPA/KAINATE RECEPTORS (OFF-Bipolar Pathway)
+                            # Photoreceptor tonic glutamate in darkness directly depolarizes OFF-bipolar cells.
+                            # Photic stimulation hyperpolarizes photoreceptors, silencing OFF-bipolar cells.
+                            sig_off = max(0.0, min(1.0, signals[j]))
+                            signal_in += sig_off * w * gaba_c_shunt
                     else:
                         sig_j = signals[j]
-                        if node_biophysics_type[j] == 3:
+                        if b_type_j == 3:
                             # Mossy fiber bouton vesicular zinc (Zn2+) non-competitively antagonizes
                             # NMDA postsynaptic excitation sensitive to GluN2A maturation
                             zn_antagonism = 1.0 / (1.0 + (vesicular_zinc[j] * 1.5 * nr2a_maturation))
                             sig_j = signals[j] * zn_antagonism
+
+                        # Apply GABA_C shunting to visual domain interneuron transmission
+                        if 0 <= d_src <= 3:
+                            sig_j *= gaba_c_shunt
 
                         if node_signs[j] < 0.0:
                             # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG neurosteroid
@@ -683,7 +714,8 @@ def brain_step(
         else:
             # Stage 2 Juvenile Critical Period & Stage 3 Adult Lifecycle: canonical hyperpolarizing brake
             # 5a,3a-THPROG allosterically modulates GABA_A channels to amplify juvenile inhibitory charge:
-            signal_in -= tot_gaba * gaba_allosteric_mult
+            if b_type != 1:
+                signal_in -= tot_gaba * gaba_allosteric_mult
         
         # Basal wear & excitotoxicity
         metabolic_waste[i] += (p_basal_metab * 0.005)
