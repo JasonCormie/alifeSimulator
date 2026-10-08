@@ -640,11 +640,18 @@ def brain_step(
                         sig_mglur6 = 1.0 - max(0.0, min(1.0, signals[j]))
                         signal_in += sig_mglur6 * w
                     else:
+                        sig_j = signals[j]
+                        if node_biophysics_type[j] == 3:
+                            # Mossy fiber bouton vesicular zinc (Zn2+) non-competitively antagonizes
+                            # NMDA postsynaptic excitation sensitive to GluN2A maturation
+                            zn_antagonism = 1.0 / (1.0 + (vesicular_zinc[j] * 1.5 * nr2a_maturation))
+                            sig_j = signals[j] * zn_antagonism
+
                         if node_signs[j] < 0.0:
                             # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG neurosteroid
-                            signal_in += signals[j] * w * (1.0 + (0.8 * thprog_level))
+                            signal_in += sig_j * w * (1.0 + (0.8 * thprog_level))
                         else:
-                            signal_in += signals[j] * w
+                            signal_in += sig_j * w
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         gaba_applied = 0.0
@@ -734,6 +741,8 @@ def brain_step(
                 neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
                 if not is_asleep:
                     adenosine_pool[d] += 0.05
+                    # Granule cell local collateral feedback onto basket cells:
+                    ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.08)
             else:
                 next_activations[i] = 0.0
 
@@ -753,6 +762,10 @@ def brain_step(
                     adenosine_pool[d] += 0.05
                     # Wide-field basket-cell feedback inhibition across local hilus / DG
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.15)
+                    if num_domains > 6:
+                        ambient_gaba[6] = min(10.0, ambient_gaba[6] + 0.10)
+                    if num_domains > 9:
+                        ambient_gaba[9] = min(10.0, ambient_gaba[9] + 0.10)
             else:
                 next_activations[i] = 0.0
 
@@ -784,32 +797,72 @@ def brain_step(
 
     # ====================================================================
     # 3.5 DENTATE GYRUS SPARSE PRINCIPAL CODING CEILING (Pattern Separation)
-    # Enforce strict 1% to 10% population firing ceiling on Granule Cells (b_type == 3)
-    # via lateral basket-cell feedback inhibition (k-sparse Winner-Take-Sparse)
+    # Emergent Lateral Basket-Cell Feedback Shunting & Curriculum Invariance
     # ====================================================================
+    num_dg_unlocked = 0
+    num_dg_blueprint = 0
     num_dg_active = 0
-    num_dg_total = 0
     for i in range(num_neurons):
         if node_biophysics_type[i] == 3:
-            num_dg_total += 1
-            if next_activations[i] > 0.0:
-                num_dg_active += 1
+            num_dg_blueprint += 1
+            if allowed_node_mask[i] and neuron_health[i] > 0.0:
+                num_dg_unlocked += 1
+                if next_activations[i] > 0.0:
+                    num_dg_active += 1
 
-    if num_dg_total > 0:
-        max_dg_active = max(1, int(num_dg_total * 0.10))
-        while num_dg_active > max_dg_active:
-            min_sig = 1e9
-            min_idx = -1
+    if num_dg_unlocked > 0:
+        # Curriculum-tier invariant budget:
+        # If all blueprint DG cells are unlocked (full brain / adult / test_cognitive_partition):
+        # strictly enforce <= 10% population firing ceiling.
+        # If running under early developmental curriculum (unlocked < blueprint):
+        # preserve minimal functional basis (up to 6 cells) so sparse cohorts are not starved.
+        if num_dg_unlocked >= num_dg_blueprint:
+            max_dg_active = max(1, int(num_dg_unlocked * 0.10))
+        else:
+            max_dg_active = max(min(6, num_dg_unlocked), int(num_dg_unlocked * 0.10))
+
+        if num_dg_active > max_dg_active:
+            # Lateral basket-cell shunting:
+            # Deterministic O(N) selection of top max_dg_active cells via fixed-size stack
+            top_k = min(32, max_dg_active)
+            top_indices = np.zeros(32, dtype=np.int32)
+            top_vals = np.full(32, -1e9, dtype=np.float64)
+            count_top = 0
+
+            for i in range(num_neurons):
+                if node_biophysics_type[i] == 3 and allowed_node_mask[i] and neuron_health[i] > 0.0:
+                    if next_activations[i] > 0.0:
+                        val = signals_in[i]
+                        if count_top < top_k:
+                            pos = count_top
+                            while pos > 0 and top_vals[pos - 1] < val:
+                                top_vals[pos] = top_vals[pos - 1]
+                                top_indices[pos] = top_indices[pos - 1]
+                                pos -= 1
+                            top_vals[pos] = val
+                            top_indices[pos] = i
+                            count_top += 1
+                        elif val > top_vals[top_k - 1]:
+                            pos = top_k - 1
+                            while pos > 0 and top_vals[pos - 1] < val:
+                                top_vals[pos] = top_vals[pos - 1]
+                                top_indices[pos] = top_indices[pos - 1]
+                                pos -= 1
+                            top_vals[pos] = val
+                            top_indices[pos] = i
+
+            # Shunt all DG cells below the top_k cutoff
             for i in range(num_neurons):
                 if node_biophysics_type[i] == 3 and next_activations[i] > 0.0:
-                    if signals_in[i] < min_sig:
-                        min_sig = signals_in[i]
-                        min_idx = i
-            if min_idx >= 0:
-                next_activations[min_idx] = 0.0
-                num_dg_active -= 1
-            else:
-                break
+                    is_in_top = False
+                    for k_idx in range(count_top):
+                        if top_indices[k_idx] == i:
+                            is_in_top = True
+                            break
+                    if not is_in_top:
+                        next_activations[i] = 0.0
+                        refractory_timers[i] = 0.0
+                        neuron_fatigue[i] = max(0.0, neuron_fatigue[i] - 0.10)
                 
     # ====================================================================
     # 4. SYNAPTIC TAGGING & NEO-HEBBIAN CAPTURE (3-FACTOR PLASTICITY)
