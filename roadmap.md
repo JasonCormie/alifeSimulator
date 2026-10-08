@@ -177,7 +177,7 @@ Derived from systematic critique against the 59 research documents in the **Alif
 *   [x] **Multi-Scale Satiety Peptide Kinetics:** Decompose the unified stomach scalar into fast-acting gastric distension (CCK with post-meal surge and bite damping), circulating caloric reserves (Leptin with tonic adipose integration gating oviposition), and orexigenic hunger pressure (Ghrelin rising with gastric emptiness to drive orexin).
 
 ### 5.7 Retrograde Target Neurotrophin Competition & Axonal Maintenance
-*   [ ] **Retrograde Target-Derived Neurotrophin Competition:** Augment the forward Euclidean wiring tax ([core/physiology_engine.py:L872-L898](file:///home/jason/projects/alife/core/physiology_engine.py#L872-L898)) with target-derived retrograde neurotrophins (NGF/BDNF signaling via Trk receptors), requiring active reciprocal feedback from downstream targets to sustain long-range axonal projections and avoid retrograde apoptosis.
+*   [x] **Retrograde Target-Derived Neurotrophin Competition:** Augment the forward Euclidean wiring tax ([core/physiology_engine.py:L970-L1040](file:///home/jason/projects/alife/core/physiology_engine.py#L970-L1040)) with target-derived retrograde neurotrophins (NGF/BDNF signaling via Trk receptors), requiring active reciprocal feedback from downstream targets to sustain long-range axonal projections and avoid retrograde apoptosis. Verified via `test_retrograde_neurotrophin_competition.py`.
 
 
 

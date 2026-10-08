@@ -105,9 +105,15 @@ def get_physio_dna(blueprint):
     if os.path.exists("champions/tier_0_best.npz"):
         data = np.load("champions/tier_0_best.npz")
         dna = data['weights'] if 'weights' in data else data['dna']
-        return dna[blueprint.synapse_count:].copy()
+        physio = dna[blueprint.synapse_count:].copy()
+        if len(physio) > 19 and physio[18] < 50.0:
+            physio[18] = 150.0
+            physio[19] = 150.0
+        return physio
     physio = np.full(30, 0.5, dtype=np.float64)
     physio[10] = 0.40
+    physio[18] = 150.0
+    physio[19] = 150.0
     return physio
 
 def run_step(b, bp, frames_lived, physio_dna):

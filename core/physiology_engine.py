@@ -968,27 +968,11 @@ def brain_step(
     # ====================================================================
     # 5. TROPHIC STARVATION & WIRING ECONOMY
     # ====================================================================
-    living_cells = 0.0
-    for i in range(num_neurons):
-        if neuron_health[i] > 0.0 and allowed_node_mask[i]:
-            living_cells += 1.0
-            if not protected_nodes_mask[i]:
-                if node_traces[i] > 0.02:
-                    neuron_health[i] = min(1.0, neuron_health[i] + 0.001)
-                else:
-                    if frames_lived > 200:
-                        neuron_health[i] -= 0.00005
-                        if neuron_health[i] <= 0.0:
-                            neuron_health[i] = 0.0  
-                            node_traces[i] = 0.0
-                            # Kill node structurally, keeping it fast for numpy but dead for biology
-                            weights[i * num_neurons : (i + 1) * num_neurons] = 0.0
-                            weights[i :: num_neurons] = 0.0
-
-    if stomach[0] > 0.0:
-        base_drain = p_basal_metab * (living_cells / float(max(1, num_neurons)))
-        cognitive_load_multiplier = 1.0 + (orexin_level * 0.5)
-        stomach[0] = max(0.0, stomach[0] - (base_drain * cognitive_load_multiplier))
+    # 5. RETROGRADE TARGET NEUROTROPHIN COMPETITION & WIRING ECONOMY
+    # ====================================================================
+    competition_active = (frames_lived > (emb_dur + 50.0))
+    retrograde_nt_soma = np.zeros(num_neurons, dtype=np.float64)
+    has_outgoing_axon = np.zeros(num_neurons, dtype=np.bool_)
 
     for d_idx in range(len(domain_offsets) - 1):
         start = domain_offsets[d_idx]
@@ -999,40 +983,58 @@ def brain_step(
             i = flat_domains[idx]
             domain_demand += node_traces[i]
             
-            if frames_lived > 200:
-                # --- CSR SPARSE MATH: Evaluate distance tax only on existing outgoing wires ---
+            if competition_active and allowed_node_mask[i] and neuron_health[i] > 0.0:
                 start_ptr = csr_indptr[i]
                 end_ptr = csr_indptr[i + 1]
                 for ptr in range(start_ptr, end_ptr):
                     j = csr_indices[ptr]
                     w_idx = i * num_neurons + j
-                    if weights[w_idx] != 0.0:
+                    w = weights[w_idx]
+                    if w != 0.0:
+                        # Grey matter hard spatial cutoff
                         if neuron_type[i] == 0 and distance_buffer[w_idx] > r_max:
                             weights[w_idx] = 0.0
-                        elif neuron_type[i] == 1:
-                            wire_length = distance_buffer[w_idx]
-                            
-                            # Fast multiplication avoiding pow() / ** in compiled Numba
-                            wire_len_sq = wire_length * wire_length
-                            
-                            # Quadratic metabolic drain:
-                            # d = 4  -> 1.0 + 0.015 * 16   = 1.24x multiplier
-                            # d = 10 -> 1.0 + 0.015 * 100  = 2.50x multiplier
-                            # d = 20 -> 1.0 + 0.015 * 400  = 7.00x multiplier
-                            # d = 30 -> 1.0 + 0.015 * 900  = 14.50x multiplier
-                            # d = 40 -> 1.0 + 0.015 * 1600 = 25.00x multiplier
-                            
+                            continue
+
+                        has_outgoing_axon[i] = True
+                        wire_length = distance_buffer[w_idx]
+                        wire_len_sq = wire_length * wire_length
+                        
+                        # White matter Euclidean metabolic distance tax
+                        if neuron_type[i] == 1:
                             distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * wire_len_sq)
                             stomach[0] = max(0.0, stomach[0] - distance_tax)
-                            
-                            # Activity requirement scales super-linearly with distance:
-                            # Long highways require strong, synchronous co-activation to resist pruning
-                            required_demand = 0.02 * (1.0 + 0.005 * wire_len_sq)
-                            coactivity = (node_traces[i] + node_traces[j]) / 2.0
-                            if coactivity < required_demand:
-                                weights[w_idx] *= 0.995
-                                if abs(weights[w_idx]) < 0.005:
-                                    weights[w_idx] = 0.0 # Tombstone created
+
+                        # 1. Target Neurotrophin Synthesis (NT_j):
+                        # Target j secretes limited survival factors proportional to functional activity & Ca2+
+                        nt_j = 0.0
+                        if neuron_health[j] > 0.0 and allowed_node_mask[j]:
+                            nt_j = min(1.0, 0.20 + (0.80 * node_traces[j]) + (0.30 * calcium[j]))
+
+                        # 2. Multi-Afferent Convergence Competition for Target NT_j:
+                        # Afferents to target j compete based on synaptic strength and presynaptic correlation
+                        efficacy_ij = abs(w) * max(0.01, node_traces[i])
+                        total_demand_j = 0.0
+                        csc_start = csc_indptr[j]
+                        csc_end = csc_indptr[j + 1]
+                        for csc_ptr in range(csc_start, csc_end):
+                            k = csc_indices[csc_ptr]
+                            if neuron_health[k] > 0.0 and allowed_node_mask[k]:
+                                w_kj = weights[k * num_neurons + j]
+                                if w_kj != 0.0:
+                                    total_demand_j += abs(w_kj) * max(0.01, node_traces[k])
+
+                        # Captured retrograde neurotrophic signal internalized via Trk receptors
+                        retrograde_nt_ij = nt_j * (efficacy_ij / (total_demand_j + 0.05))
+                        retrograde_nt_soma[i] += retrograde_nt_ij
+
+                        # 3. Axon-Specific Viability vs. Retraction:
+                        # Distance-scaled maintenance overhead must be balanced by retrograde trophic return
+                        wire_cost = 0.015 * (1.0 + (0.005 * wire_len_sq)) if neuron_type[i] == 1 else 0.010
+                        if retrograde_nt_ij < wire_cost:
+                            weights[w_idx] *= 0.992
+                            if abs(weights[w_idx]) < 0.005:
+                                weights[w_idx] = 0.0  # Axon severed (tombstoned)
 
         if domain_demand > 0.0:
             energy_cost = domain_demand * (p_astro_cost * 0.05)
@@ -1041,6 +1043,9 @@ def brain_step(
                 heal_amount = decay_rate * p_heal_mult
                 for i in range(start, end):
                     n_idx = flat_domains[i]
+                    # Astrocyte capitalism: withhold resources from axons lacking target neurotrophic return
+                    if competition_active and has_outgoing_axon[n_idx] and retrograde_nt_soma[n_idx] < 0.05:
+                        continue
                     neuron_health[n_idx] = min(1.0, neuron_health[n_idx] + (node_traces[n_idx] / domain_demand) * heal_amount)
                     
                 # Adult Neurogenesis
@@ -1060,6 +1065,39 @@ def brain_step(
                                 resurrected_nodes[node_id] = True
                                 resurrected_domains[node_id] = d_idx
                                 break
+
+    # Somatic Retrograde Integration & Programmed Apoptosis:
+    living_cells = 0.0
+    for i in range(num_neurons):
+        if neuron_health[i] > 0.0 and allowed_node_mask[i]:
+            living_cells += 1.0
+            if not protected_nodes_mask[i] and not resurrected_nodes[i]:
+                if competition_active:
+                    if has_outgoing_axon[i]:
+                        # Parent neuron survival depends on retrograde Trk signaling from downstream targets
+                        if retrograde_nt_soma[i] >= 0.05:
+                            neuron_health[i] = min(1.0, neuron_health[i] + 0.0015)
+                        else:
+                            # Unliganded dependence receptors recruit pro-apoptotic cascades
+                            neuron_health[i] -= 0.00010
+                    else:
+                        # Orphan neurons with no efferents undergo retrograde starvation
+                        neuron_health[i] -= 0.00010
+                else:
+                    # Embryonic grace period: basal trace maintenance
+                    if node_traces[i] > 0.02:
+                        neuron_health[i] = min(1.0, neuron_health[i] + 0.001)
+
+                if neuron_health[i] <= 0.0:
+                    neuron_health[i] = 0.0  
+                    node_traces[i] = 0.0
+                    weights[i * num_neurons : (i + 1) * num_neurons] = 0.0
+                    weights[i :: num_neurons] = 0.0
+
+    if stomach[0] > 0.0:
+        base_drain = p_basal_metab * (living_cells / float(max(1, num_neurons)))
+        cognitive_load_multiplier = 1.0 + (orexin_level * 0.5)
+        stomach[0] = max(0.0, stomach[0] - (base_drain * cognitive_load_multiplier))
 
     # ====================================================================
     # 6. APOPTOSIS, SYNAPTIC RENORMALIZATION & SFA RECOVERY

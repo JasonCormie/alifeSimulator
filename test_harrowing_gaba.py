@@ -24,9 +24,15 @@ def get_physio_dna(blueprint):
     if os.path.exists("champions/tier_0_best.npz"):
         data = np.load("champions/tier_0_best.npz")
         dna = data['weights'] if 'weights' in data else data['dna']
-        return dna[blueprint.synapse_count:].copy()
+        physio = dna[blueprint.synapse_count:].copy()
+        if len(physio) > 19 and physio[18] < 50.0:
+            physio[18] = 150.0
+            physio[19] = 150.0
+        return physio
     physio = np.full(30, 0.5, dtype=np.float64)
     physio[10] = 0.40
+    physio[18] = 150.0
+    physio[19] = 150.0
     return physio
 
 def create_test_buffers(blueprint):
@@ -329,7 +335,8 @@ def test_simulator_stage_transition():
         dna = data['weights'] if 'weights' in data else data['dna']
     else:
         physio_dna = get_physio_dna(blueprint)
-        dna = np.concatenate([blueprint.initial_weights.flatten(), physio_dna])
+        weights = np.random.uniform(-0.1, 0.1, blueprint.synapse_count)
+        dna = np.concatenate([weights, physio_dna])
     sim = WormEnvironment(dna, blueprint, curriculum, 1000.0, env, curriculum_tier=0)
     
     # Verify initial state

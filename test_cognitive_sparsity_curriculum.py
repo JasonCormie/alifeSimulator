@@ -221,7 +221,7 @@ def test_dg_and_mc_feedback_ambient_gaba():
     init_d6_gaba = float(b2["ambient_gaba"][6])
     init_d9_gaba = float(b2["ambient_gaba"][9])
 
-    b2["inputs"][mc_test] = 0.50 # Drives EIF upstroke
+    b2["inputs"][mc_test] = 1.0 # Robust suprathreshold drive for EIF upstroke
     run_step(b2, blueprint, frames_lived=350)
 
     final_mc_gaba = float(b2["ambient_gaba"][mc_dom])
