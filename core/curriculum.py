@@ -128,7 +128,7 @@ class Curriculum:
             mutation_multiplier=1.0,
             spawn_radius=150,
             unlocked_nodes=self._resolve_nodes(["SMELL_FOOD_L_1", "SMELL_FOOD_L_2", "SMELL_FOOD_R_1", "SMELL_FOOD_R_2", "OUT_L_1", "OUT_L_2", "OUT_R_1", "OUT_R_2", "OUT_BITE", "TOUCH_M_L", "TOUCH_M_R" ]) 
-             + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.00, 0.10),
+             + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=14000,
@@ -145,14 +145,14 @@ class Curriculum:
             mutation_multiplier=0.75,
             spawn_radius=300, 
             unlocked_nodes=self._resolve_nodes(["CPG_PACEMAKER", "SCN_CLOCK", "TEMP_HOT_R", "TEMP_COLD_R", "TEMP_HOT_L", "TEMP_COLD_L"]) 
-             + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.10, 0.20)
-             + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.00, 0.10),
+             + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.30, 0.40)
+             + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.00, 0.20),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=18000,
             base_patience=400,
             hero_threshold=20000,
-            starting_yolk=1500.0
+            starting_yolk=1000.0
         )
     
         # Tier 2: Spatial Boundaries (Touch + Pain + Sight)
@@ -172,7 +172,7 @@ class Curriculum:
             stagnation_patience=20000,
             base_patience=400,
             hero_threshold=20000,
-            starting_yolk=2000.0
+            starting_yolk=1000.0
         )
 
         # Tier 3: Metabolic Awareness (Hunger & Satiety)
@@ -191,7 +191,7 @@ class Curriculum:
             stagnation_patience=22000,
             base_patience=400,
             hero_threshold=20000,
-            starting_yolk=2000.0
+            starting_yolk=1000.0
         )
         
         # Tier 4: Dynamic Threats (Bird Smell + Amygdala)

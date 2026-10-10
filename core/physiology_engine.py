@@ -42,7 +42,8 @@ def apply_pcdh_culling(
     node_biophysics_type,
     r_crowd=18.0,
     crowd_capacity=6,
-    survival_coeff=0.08
+    survival_coeff=0.08,
+    phylogenetic_mask=None
 ):
     """
     STAGE 1: EMBRYONIC PCDH-GAMMA HOMOPHILIC CULLING
@@ -51,12 +52,21 @@ def apply_pcdh_culling(
     Neurons in overcrowded clusters lacking sufficient homophilic matching
     contacts fail to maintain AKT survival signals, triggering Bax-mediated
     apoptosis and synaptic severance prior to behavioral evaluation.
+
+    Phylogenetic Memory Protection:
+    Neurons inherited from prior curriculum tiers (or designated via phylogenetic_mask)
+    are mature, functional circuits that already survived ancestral selection.
+    They are exempt from Bax apoptosis triggered by newly unlocked embryonic clusters,
+    preserving established ancestral topologies while allowing new delta nodes to
+    undergo competitive pruning.
     """
     culled_count = 0
 
     for i in range(num_neurons):
-        # Never cull protected nodes (sensory, motor, limbic) or already dead nodes
+        # Never cull protected nodes (sensory, motor, limbic), phylogenetic ancestors, or already dead nodes
         if protected_nodes_mask[i] or neuron_health[i] <= 0.0:
+            continue
+        if phylogenetic_mask is not None and phylogenetic_mask[i]:
             continue
 
         b_type_i = node_biophysics_type[i]
@@ -1064,7 +1074,7 @@ def brain_step(
                         # Distance-scaled maintenance overhead must be balanced by retrograde trophic return
                         wire_cost = 0.015 * (1.0 + (0.005 * wire_len_sq)) if neuron_type[i] == 1 else 0.010
                         if retrograde_nt_ij < wire_cost:
-                            weights[w_idx] *= 0.992
+                            weights[w_idx] *= 0.998
                             if abs(weights[w_idx]) < 0.005:
                                 weights[w_idx] = 0.0  # Axon severed (tombstoned)
 

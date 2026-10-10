@@ -127,6 +127,12 @@ def run_cognitive_core():
     tier_mask_2d = np.outer(allowed_node_mask, allowed_node_mask)
     flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
 
+    phylogenetic_mask = np.zeros(num_neurons, dtype=np.bool_)
+    if args.tier > 0:
+        ancestor_nodes = curriculum.get_all_unlocked_nodes_up_to(args.tier - 1)
+        phylogenetic_mask[ancestor_nodes] = True
+    neuron_health[~allowed_node_mask] = 0.0
+
     # Map node indices to astrocyte domain
     node_to_domain = np.zeros(num_neurons, dtype=np.int32)
     for domain_idx, nodes in enumerate(blueprint.astrocyte_domains):
@@ -151,7 +157,8 @@ def run_cognitive_core():
         blueprint.node_biophysics_type,
         r_crowd=18.0,
         crowd_capacity=6,
-        survival_coeff=0.08
+        survival_coeff=0.08,
+        phylogenetic_mask=phylogenetic_mask
     )
 
     if culled_count > 0:

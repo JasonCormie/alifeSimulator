@@ -439,6 +439,13 @@ class WormEnvironment:
         self.allowed_node_mask = np.zeros(blueprint.num_neurons, dtype=np.bool_)
         allowed_nodes = self.curriculum.get_all_unlocked_nodes_up_to(self.curriculum_tier)
         self.allowed_node_mask[allowed_nodes] = True
+
+        # Phylogenetic Protection Mask:
+        # Protects nodes inherited from previous curriculum tiers from PCDH culling
+        self.phylogenetic_mask = np.zeros(self.blueprint.num_neurons, dtype=np.bool_)
+        if self.curriculum_tier > 0:
+            ancestor_nodes = self.curriculum.get_all_unlocked_nodes_up_to(self.curriculum_tier - 1)
+            self.phylogenetic_mask[ancestor_nodes] = True
         
         tier_mask_2d = np.outer(self.allowed_node_mask, self.allowed_node_mask)
         self.flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
@@ -531,7 +538,7 @@ class WormEnvironment:
 
         self.initial_weights = self.weights.copy()
 
-        # 1. Execute Embryonic Pcdh-gamma Homophilic Culling
+        # 1. Execute Embryonic Pcdh-gamma Homophilic Culling with Phylogenetic Protection
         culled_nodes = apply_pcdh_culling(
             self.blueprint.num_neurons,
             self.weights,
@@ -541,7 +548,8 @@ class WormEnvironment:
             self.blueprint.node_biophysics_type,
             r_crowd=18.0,
             crowd_capacity=6,
-            survival_coeff=0.08
+            survival_coeff=0.08,
+            phylogenetic_mask=self.phylogenetic_mask
         )
 
         self.compile_sparse_matrices()
@@ -551,9 +559,10 @@ class WormEnvironment:
         self.is_dead = False
         self.death_reason = "NONE"
         self.neuron_health.fill(1.0)
+        self.neuron_health[~self.allowed_node_mask] = 0.0
         self.weights = self.initial_weights.copy()
         
-        # 1. Execute Embryonic Pcdh-gamma Homophilic Culling
+        # 1. Execute Embryonic Pcdh-gamma Homophilic Culling with Phylogenetic Protection
         culled_nodes = apply_pcdh_culling(
             self.blueprint.num_neurons,
             self.weights,
@@ -563,7 +572,8 @@ class WormEnvironment:
             self.blueprint.node_biophysics_type,
             r_crowd=18.0,
             crowd_capacity=6,
-            survival_coeff=0.08
+            survival_coeff=0.08,
+            phylogenetic_mask=self.phylogenetic_mask
         )
 
         # 2. Recompile sparse matrices to reflect pruned nodes & dead connections

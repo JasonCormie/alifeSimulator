@@ -1,15 +1,19 @@
+#!/usr/bin/env python3
 import numpy as np
 import os
+import sys
 import argparse
 import json
+import glob
 from models.organism import OrganismBlueprint
+from core.curriculum import Curriculum
 
 # ==========================================================
 # 1. ARGUMENT PARSING
 # ==========================================================
 parser = argparse.ArgumentParser(description="DNA Forensics & Microservice Lab")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to inspect.")
-parser.add_argument('--species', type=str, default="species_org_v7_2.json", help="Path to species JSON blueprint.")
+parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
 parser.add_argument('--file', type=str, default="", help="Optional explicit path to .npz champion file.")
 args = parser.parse_args()
 
@@ -59,7 +63,33 @@ def inspect(tier_id, species_file, explicit_file):
         blueprint = OrganismBlueprint(species_file)
         num_neurons = blueprint.num_neurons
         num_synapses = blueprint.synapse_count
+
+        # Schema Mismatch Auto-Resolution:
+        expected_len = num_synapses + len(blueprint.physio_start)
+        if len(dna) != expected_len:
+            print(f"⚠️ Schema Discrepancy Detected:")
+            print(f"   DNA array has {len(dna):,} entries, but '{species_file}' expects {expected_len:,} ({num_neurons} neurons).")
+            # Auto-detect matching species file
+            found_match = False
+            for cand_path in sorted(glob.glob("species*.json"), reverse=True):
+                try:
+                    cand_bp = OrganismBlueprint(cand_path)
+                    if cand_bp.synapse_count + len(cand_bp.physio_start) == len(dna):
+                        print(f"   💡 Auto-switched to matching species blueprint: '{cand_path}' ({cand_bp.num_neurons} neurons).\n")
+                        species_file = cand_path
+                        blueprint = cand_bp
+                        num_neurons = blueprint.num_neurons
+                        num_synapses = blueprint.synapse_count
+                        found_match = True
+                        break
+                except Exception:
+                    pass
+            if not found_match:
+                print(f"   ❌ Critical: Could not find matching blueprint for genome size {len(dna)}.")
+                return
+
         labels = blueprint.get_node_labels()
+        curriculum = Curriculum(blueprint=blueprint)
 
         # Load raw JSON for partition and profile definitions
         with open(species_file, "r") as f:
@@ -223,124 +253,180 @@ def inspect(tier_id, species_file, explicit_file):
 
         # --- 6. PCDH-GAMMA EMBRYONIC CULLING AUDIT ---
         print("🔬 --- PCDH-GAMMA EMBRYONIC CULLING AUDIT ---")
-        from core.physiology_engine import apply_pcdh_culling
+        try:
+            from core.physiology_engine import apply_pcdh_culling
 
-        test_weights = structural_weights.flatten().copy()
-        test_health = np.ones(num_neurons, dtype=np.float64)
+            # Audit under Tier-specific unlocked mask & phylogenetic protection
+            tier_unlocked = curriculum.get_all_unlocked_nodes_up_to(tier_id)
+            tier_mask = np.zeros(num_neurons, dtype=bool)
+            tier_mask[tier_unlocked] = True
 
-        culled_embryonic = apply_pcdh_culling(
-            num_neurons,
-            test_weights,
-            test_health,
-            blueprint.distance_buffer,
-            blueprint.protected_nodes_mask,
-            b_types,
-            r_crowd=18.0,
-            crowd_capacity=6,
-            survival_coeff=0.08
-        )
+            phylogenetic_mask = np.zeros(num_neurons, dtype=bool)
+            if tier_id > 0:
+                ancestor_nodes = curriculum.get_all_unlocked_nodes_up_to(tier_id - 1)
+                phylogenetic_mask[ancestor_nodes] = True
 
-        living_embryonic = np.count_nonzero(test_health > 0.0)
-        cull_pct = (culled_embryonic / float(num_neurons)) * 100.0
+            test_weights = structural_weights.flatten().copy()
+            test_health = np.zeros(num_neurons, dtype=np.float64)
+            test_health[tier_mask] = 1.0
 
-        print(f"  Overcrowded Culled Nodes : {culled_embryonic:,} / {num_neurons:,} ({cull_pct:.1f}%)")
-        print(f"  Surviving Embryonic Nodes: {living_embryonic:,} nodes ready for Stage 2 Critical Period")
-        if culled_embryonic > 0:
-            print(f"  ✅ Population density balanced against cranium volume constraints.")
-        else:
-            print(f"  ℹ️ Low spatial crowding: all initialized nodes maintained homophilic connectivity.")
+            culled_embryonic = apply_pcdh_culling(
+                num_neurons,
+                test_weights,
+                test_health,
+                blueprint.distance_buffer,
+                blueprint.protected_nodes_mask,
+                b_types,
+                r_crowd=18.0,
+                crowd_capacity=6,
+                survival_coeff=0.08,
+                phylogenetic_mask=phylogenetic_mask
+            )
+
+            living_embryonic = np.count_nonzero(test_health > 0.0)
+            cull_pct = (culled_embryonic / float(max(1, len(tier_unlocked)))) * 100.0
+
+            print(f"  Tier {tier_id} Active Nodes     : {len(tier_unlocked):,} unlocked")
+            if tier_id > 0:
+                print(f"  Phylogenetic Ancestor Nodes: {np.sum(phylogenetic_mask):,} protected from embryonic Bax apoptosis")
+            print(f"  Overcrowded Culled Nodes : {culled_embryonic:,} / {len(tier_unlocked):,} ({cull_pct:.1f}%)")
+            print(f"  Surviving Embryonic Nodes: {living_embryonic:,} nodes ready for Stage 2 Critical Period")
+
+            # Check if vital hub interneurons were killed by PCDH crowding
+            culled_indices = [idx for idx in tier_unlocked if test_health[idx] <= 0.0 and not blueprint.protected_nodes_mask[idx]]
+            culled_with_edges = [idx for idx in culled_indices if np.sum(structural_weights[idx, :] != 0) > 0 or np.sum(structural_weights[:, idx] != 0) > 0]
+            if culled_with_edges:
+                print(f"  ⚠️ Warning: PCDH culling eliminated {len(culled_with_edges)} functional delta nodes with active synapses!")
+                print(f"     Culled functional nodes: {[labels.get(n, f'N_{n}') for n in culled_with_edges[:8]]}" + ("..." if len(culled_with_edges) > 8 else ""))
+            else:
+                print("  ✅ All phylogenetically inherited circuits and functional hubs survived PCDH embryonic density filtering.")
+        except ModuleNotFoundError as e:
+            print(f"  ℹ️ Skipping compiled PCDH culling audit ({e}). Run with `/home/jason/.venvs/worm/bin/python` for full audit.")
         print()
 
         # --- 7. THE HARROWING & DEPOLARIZING GABA ONTOGENETIC AUDIT ---
         print("🌱 --- THE HARROWING & DEPOLARIZING GABA ONTOGENETIC AUDIT ---")
-        from core.physiology_engine import apply_the_harrowing
-
         # A. Depolarizing GABA Switch (NKCC1 > KCC2 Developmental Trajectory)
-        print("  🧬 Depolarizing GABA Maturation Curve (NKCC1 -> KCC2):")
-        f0_pol = 1.0 - (2.0 * (0.0 / 150.0))
-        f75_pol = 1.0 - (2.0 * (75.0 / 150.0))
-        f150_pol = 1.0 - (2.0 * (150.0 / 150.0))
-        print(f"    • Frame   0 (Stage 1 Start): Polarity = {f0_pol:>+5.2f}  [NKCC1 Dominant: Depolarizing Trophic Growth]")
-        print(f"    • Frame  75 (Stage 1 Mid)  : Polarity = {f75_pol:>+5.2f}  [Equilibrium: Shunting Inversion Threshold]")
-        print(f"    • Frame 150 (Stage 2 Start): Polarity = {f150_pol:>+5.2f}  [KCC2 Upregulated: Canonical Hyperpolarizing Inhibition]")
-        print(f"    • Frame 300 (Stage 3 Adult): Polarity = -1.00  [Adult Baseline: Hyperpolarizing Brake]")
-
-        # B. The Harrowing: Embryonic Astrocyte Synaptic Pruning Audit
-        print("  ✂️ The Harrowing (Embryonic Connectome Pruning):")
-        # Instantiate dense embryonic overproduction reference (-0.25 to 0.25 static weights)
-        dense_embryonic_w = np.random.uniform(0.01, 0.25, (num_neurons, num_neurons)) * blueprint.node_signs[:, np.newaxis]
-        dense_flat = dense_embryonic_w.flatten()
-        init_synapses = np.count_nonzero(dense_flat)
-
-        harrow_tags = np.zeros(num_neurons * num_neurons, dtype=np.float64)
-        harrow_traces = np.zeros(num_neurons, dtype=np.float64)
-        pruned_count, surviving_count = apply_the_harrowing(
-            num_neurons,
-            dense_flat,
-            harrow_tags,
-            harrow_traces,
-            blueprint.protected_nodes_mask
-        )
-        prune_ratio = (pruned_count / float(init_synapses)) * 100.0
-        surv_ratio = (surviving_count / float(init_synapses)) * 100.0
-        print(f"    • Embryonic Initial Density : {init_synapses:,} synapses")
-        print(f"    • Astrocytic Phagocytosed    : {pruned_count:,} uncoordinated connections pruned ({prune_ratio:.1f}%)")
-        print(f"    • Surviving Functional Core : {surviving_count:,} synapses delivered to Stage 2 ({surv_ratio:.1f}%)")
-        if prune_ratio >= 80.0:
-            print("    ✅ The Harrowing successfully eliminated >80% chaotic initial wiring.")
-        else:
-            print("    ℹ️ The Harrowing completed with moderate synaptic retention.")
-        print()
-
-        # C. Inhibitory Maturation: 5a,3a-THPROG Decay & Fast mIPSC Kinetics
         p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
         p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
         p_adult = p_emb + p_juv
+        f0_pol = 1.0 - (2.0 * (0.0 / max(1.0, p_emb)))
+        f_mid_pol = 1.0 - (2.0 * ((0.5 * p_emb) / max(1.0, p_emb)))
+        f_end_pol = 1.0 - (2.0 * (p_emb / max(1.0, p_emb)))
+        print(f"  🧬 Depolarizing GABA Maturation Curve (NKCC1 -> KCC2):")
+        print(f"    • Frame   0 (Stage 1 Start): Polarity = {f0_pol:>+5.2f}  [NKCC1 Dominant: Depolarizing Trophic Growth]")
+        print(f"    • Frame {int(0.5*p_emb):3d} (Stage 1 Mid)  : Polarity = {f_mid_pol:>+5.2f}  [Equilibrium: Shunting Inversion Threshold]")
+        print(f"    • Frame {int(p_emb):3d} (Stage 2 Start): Polarity = {f_end_pol:>+5.2f}  [KCC2 Upregulated: Canonical Hyperpolarizing Inhibition]")
+        print(f"    • Frame {int(p_adult):3d} (Stage 3 Adult): Polarity = -1.00  [Adult Baseline: Hyperpolarizing Brake]")
+
+        # B. The Harrowing: Embryonic Astrocyte Synaptic Pruning Audit
+        try:
+            from core.physiology_engine import apply_the_harrowing
+            print("  ✂️ The Harrowing (Embryonic Connectome Pruning):")
+            dense_embryonic_w = np.random.uniform(0.01, 0.25, (num_neurons, num_neurons)) * blueprint.node_signs[:, np.newaxis]
+            dense_flat = dense_embryonic_w.flatten()
+            init_synapses = np.count_nonzero(dense_flat)
+
+            harrow_tags = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+            harrow_traces = np.zeros(num_neurons, dtype=np.float64)
+            pruned_count, surviving_count = apply_the_harrowing(
+                num_neurons,
+                dense_flat,
+                harrow_tags,
+                harrow_traces,
+                blueprint.protected_nodes_mask
+            )
+            prune_ratio = (pruned_count / float(init_synapses)) * 100.0
+            surv_ratio = (surviving_count / float(init_synapses)) * 100.0
+            print(f"    • Embryonic Initial Density : {init_synapses:,} synapses")
+            print(f"    • Astrocytic Phagocytosed    : {pruned_count:,} uncoordinated connections pruned ({prune_ratio:.1f}%)")
+            print(f"    • Surviving Functional Core : {surviving_count:,} synapses delivered to Stage 2 ({surv_ratio:.1f}%)")
+        except ModuleNotFoundError as e:
+            print(f"    ℹ️ Skipping Harrowing compiled audit ({e}).")
+
         sample_frames = [
             (int(p_emb), "Stage 2 Start"),
             (int(p_emb + 0.5 * p_juv), "Stage 2 Mid  "),
             (int(p_adult), "Stage 3 Adult")
         ]
-        print(f"  💊 Inhibitory Maturation & Neurosteroid Decay (5α,3α-THPROG) [Embryo: {p_emb:.1f}f, Juvenile: {p_juv:.1f}f, Adult: {p_adult:.1f}f]:")
+        print(f"\n  💊 Inhibitory Maturation & Neurosteroid Decay (5α,3α-THPROG) [Embryo: {p_emb:.1f}f, Juvenile: {p_juv:.1f}f, Adult: {p_adult:.1f}f]:")
         for f, lbl in sample_frames:
             thprog = max(0.0, min(1.0, 1.0 - ((f - p_emb) / max(1.0, p_juv)))) if f < p_adult else 0.0
             tau_m = 5.0 + (20.0 * thprog)
             allo_m = 1.0 + (1.2 * thprog)
             mode = "Slow Juvenile mIPSC (Broad Window)" if thprog > 0.5 else ("Kinetic Acceleration" if thprog > 0 else "Fast Precision mIPSC (Crisp Shunt)")
             print(f"    • Frame {f:3d} ({lbl}): THPROG = {thprog:.2f} | mIPSC Tau = {tau_m:4.1f} ms | Allosteric Gain = {allo_m:.2f}x  [{mode}]")
-        print("    ✅ Inhibitory maturation converts prolonged juvenile mIPSCs into fast precision adult kinetics.")
-        print()
 
-        # D. Adult-Born Granule Cell (abGC) Integration & Dentate Gyrus Neurogenesis
-        print("  🌱 Adult-Born Granule Cell (abGC) Integration & Dentate Gyrus Neurogenesis:")
+        # Adult-Born Granule Cell Integration
+        print(f"\n  🌱 Adult-Born Granule Cell (abGC) Integration & Dentate Gyrus Neurogenesis:")
         dg_nodes = [idx for idx in range(num_neurons) if b_types[idx] == 3]
         node_to_d = np.zeros(num_neurons, dtype=np.int32)
         for d_i, d_nodes in enumerate(blueprint.astrocyte_domains):
             for n_idx in d_nodes:
                 node_to_d[n_idx] = d_i
-        
         dg_core1 = [idx for idx in dg_nodes if node_to_d[idx] == 6]
         dg_core2 = [idx for idx in dg_nodes if node_to_d[idx] == 9]
         neuro_domain_names = [blueprint.domain_labels[d_i] for d_i in range(len(blueprint.neuro_domains_mask)) if blueprint.neuro_domains_mask[d_i]]
-        neuro_domain_indices = [d_i for d_i in range(len(blueprint.neuro_domains_mask)) if blueprint.neuro_domains_mask[d_i]]
-        
-        print(f"    • Dentate Gyrus Allocation   : {len(dg_nodes)} GCs ({len(dg_core1)} in CORE1 [Mature Cohort], {len(dg_core2)} in CORE2 [abGC Cohort])")
-        print(f"    • Neurogenesis Domains       : {', '.join(neuro_domain_names)} (Domains {neuro_domain_indices})")
-        print("    • Stage 2 Excitability Curve :")
-        for f, lbl in sample_frames:
-            nr2a_mat = (f - p_emb) / max(1.0, p_juv) if f < p_adult else 1.0
-            immature_scale = 0.85 + (0.95 * nr2a_mat)
-            mature_scale = 1.80
-            print(f"      - Frame {f:3d} ({lbl}): Immature abGC Thresh = {immature_scale:.2f}x | Mature GC Thresh = {mature_scale:.2f}x | abGC Plasticity = 2.20x")
-        print("    ✅ Hyper-excitable abGCs encode novel environmental features while mature GCs prevent catastrophic forgetting.")
+        print(f"    • Dentate Gyrus Allocation   : {len(dg_nodes)} GCs ({len(dg_core1)} in CORE1 [Mature], {len(dg_core2)} in CORE2 [abGC])")
+        print(f"    • Neurogenesis Domains       : {', '.join(neuro_domain_names)}")
         print()
 
-        # --- 8. METABOLIC GENES & ONTOGENETIC ALLELES ---
+        # --- 8. TIER 1 MOTILITY & AXONAL RETRACTION VULNERABILITY AUDIT ---
+        print("🏥 --- TIER TRANSITION HEALTH & MOTILITY FORENSICS ---")
+        # A. CPG & SCN Motility Drive Check (Sloth Risk)
+        motor_nodes = list(blueprint.motor_nodes)
+        cpg_node = getattr(blueprint, 'idx_cpg_pacemaker', 896)
+        scn_node = getattr(blueprint, 'idx_scn', 600)
+
+        cpg_direct = [m for m in motor_nodes if structural_weights[cpg_node, m] != 0.0]
+        # Check 1-hop via interneurons
+        cpg_targets = np.where(structural_weights[cpg_node, :] != 0.0)[0]
+        cpg_2hop = set()
+        for tgt in cpg_targets:
+            for m in motor_nodes:
+                if structural_weights[tgt, m] != 0.0:
+                    cpg_2hop.add(m)
+
+        print(f"  🏃 Spontaneous Gait Drive (CPG / SCN -> Motor Hub):")
+        print(f"    • CPG Direct Motor Synapses  : {len(cpg_direct)} / {len(motor_nodes)} motors directly driven")
+        print(f"    • CPG 2-Hop Motor Pathways   : {len(cpg_2hop)} / {len(motor_nodes)} motors reachable via interneurons")
+        if len(cpg_direct) == 0 and len(cpg_2hop) == 0:
+            print(f"    🚨 HIGH RISK OF SLOTH EXECUTION: Organism has 0 motor connections from CPG Pacemaker!")
+            print(f"       In Tier 1 (spawn_radius=300), lack of spontaneous CPG motility risks frame 75 death (dist < 5.0).")
+        else:
+            print(f"    ✅ CPG Pacemaker rhythm can reach {len(cpg_2hop | set(cpg_direct))} motor outputs.")
+
+        # B. Axonal Retraction Risk under Retrograde Neurotrophin Competition
+        wire_len_sq = (blueprint.distance_buffer.reshape(num_neurons, num_neurons) ** 2)
+        white_tax = 0.015 * (1.0 + (0.005 * wire_len_sq))
+        grey_tax = 0.010
+        maintenance_cost = np.where(blueprint.neuron_type[:, np.newaxis] == 1, white_tax, grey_tax)
+
+        fragile_axons = 0
+        for s, d in zip(active_srcs, active_dsts):
+            w = abs(structural_weights[s, d])
+            cost = maintenance_cost[s, d]
+            # When presynaptic activity is low (baseline trace ~0.01), retrograde return is roughly w * 0.01 / 0.05
+            baseline_return = 0.20 * (w * 0.01) / 0.05
+            if baseline_return < cost:
+                fragile_axons += 1
+
+        fragile_pct = (fragile_axons / float(max(1, active_count))) * 100.0
+        print(f"\n  📉 Retrograde Axonal Retraction Risk:")
+        print(f"    • Fragile Synapses at Baseline: {fragile_axons:,} / {active_count:,} ({fragile_pct:.1f}%)")
+        if fragile_pct > 75.0:
+            print(f"    ⚠️ RETRACTION SENSITIVITY: Over {fragile_pct:.1f}% of synapses require co-excitation to balance wire cost.")
+            print(f"       Under inactive conditions, weights decay by ~0.2% per frame (halved in ~350 frames).")
+        else:
+            print(f"    ✅ Synaptic maintenance balanced against metabolic distance costs.")
+        print()
+
+        # --- 9. METABOLIC GENES & ONTOGENETIC ALLELES ---
         print("🩸 --- METABOLIC GENES & ONTOGENETIC ALLELES ---")
         gene_labels = blueprint.get_physio_labels()
-        for i, val in enumerate(physio_dna):
-            label = gene_labels[i] if i < len(gene_labels) else f"Gene_Index_{i}"
-            # Annotate critical Stage 2 / Stage 3 ontogenetic drivers
+        for i in range(min(len(physio_dna), len(gene_labels))):
+            val = physio_dna[i]
+            label = gene_labels[i]
             flag = ""
             if i == 2:    flag = "[CPG Basal Rhythm]"
             elif i == 7:  flag = "[GABA Depol/Inhib Switch Thresh]"
@@ -351,11 +437,10 @@ def inspect(tier_id, species_file, explicit_file):
             print(f"  -> {label:<28}: {val:>8.4f}  {flag}")
         print()
 
-        # --- 9. WIRING ECONOMY (CAJAL'S LAW) ---
+        # --- 10. WIRING ECONOMY (CAJAL'S LAW) ---
         print("🏛️ --- WIRING ECONOMY AUDIT ---")
         grey_mask = (blueprint.neuron_type[active_srcs] == 0)
         white_mask = (blueprint.neuron_type[active_srcs] == 1)
-
         grey_count = np.sum(grey_mask)
         white_count = np.sum(white_mask)
         hub_ratio = (white_count / active_count * 100.0) if active_count > 0 else 0.0
@@ -364,7 +449,7 @@ def inspect(tier_id, species_file, explicit_file):
         print(f"  ⚪ White Matter (Projection Hubs)   : {white_count:,} synapses")
         print(f"  Projection Hub Ratio               : {hub_ratio:.1f}%\n")
 
-        # --- 10. TOP 50 STRONGEST NEURAL PATHWAYS ---
+        # --- 11. TOP 50 STRONGEST NEURAL PATHWAYS ---
         print("🧠 --- TOP 50 STRONGEST NEURAL PATHWAYS ---")
         connections = []
         for s, d in zip(active_srcs, active_dsts):
