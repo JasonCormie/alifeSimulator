@@ -86,7 +86,7 @@ def evaluate_wrapper(dna):
         # ZERO-ALLOCATION FAST LOOP:
         # Replaces all np.mean() reductions and float conversions
         while not env.is_dead:
-            is_dead, _, meal_triggered, bird_attacking = env.step_sequential(fast_mode=True)
+            is_dead, _, meal_triggered, bird_attacking = env.step(fast_mode=True)
             
             if diag_logger and env.frames_lived % 20 == 0:
                 diag_logger.log_diagnostic_frame(env, blueprint, env.frames_lived)
@@ -115,7 +115,9 @@ def evaluate_wrapper(dna):
                     if hasattr(env, 'birds_active'):
                         for b in range(len(env.birds_active)):
                             if env.birds_active[b]:
-                                if math.hypot(env.birds_x[b] - egg[1], env.birds_y[b] - egg[2]) < 25.0:
+                                dx = env.birds_x[b] - egg[1]
+                                dy = env.birds_y[b] - egg[2]
+                                if (dx * dx + dy * dy) < 625.0:  # 25.0^2 Euclidean radius
                                     egg[3] -= 2.0  # Devoured by predator strike
                                     if egg[3] <= 0.0:
                                         break
@@ -187,6 +189,7 @@ if __name__ == '__main__':
         mutate_fn=mutate_wrapper,
         load_state_fn=load_wrapper,
         save_state_fn=save_wrapper,
+        population_size=max(1, mp.cpu_count()),
         fitness_baseline=200,
         base_patience=active_tier.base_patience,
         max_doom_patience=active_tier.stagnation_patience,

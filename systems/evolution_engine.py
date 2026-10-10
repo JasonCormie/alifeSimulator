@@ -6,8 +6,10 @@ import faulthandler
 import traceback
 import numpy as np
 
-# Force Numba bounds check to convert silent C pointer segfaults into explicit Python IndexErrors
-os.environ["NUMBA_BOUNDSCHECK"] = "1"
+# Allow Numba bounds check to be configured via environment (defaults to 0 in production
+# to enable aggressive LLVM loop vectorization, but can be set to 1 for memory debugging)
+if "NUMBA_BOUNDSCHECK" not in os.environ:
+    os.environ["NUMBA_BOUNDSCHECK"] = "0"
 # Enable low-level POSIX fault handler to print full C & Python tracebacks on any SIGSEGV
 faulthandler.enable()
 
@@ -21,8 +23,8 @@ class UniversalEvolutionEngine:
         self.load_state_fn = load_state_fn
         self.save_state_fn = save_state_fn
         
-        # Engine Hyperparameters
-        self.population_size = population_size or max(1, mp.cpu_count() - 1)
+        # Engine Hyperparameters (saturates 100% of logical CPU cores by default)
+        self.population_size = population_size or max(1, mp.cpu_count())
         self.fitness_baseline = fitness_baseline
         self.base_patience = base_patience
         self.max_doom_patience = max_doom_patience

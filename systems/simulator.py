@@ -536,6 +536,8 @@ class WormEnvironment:
         self.csc_indices = np.zeros(max_synapses, dtype=np.int32)
         self.csc_indptr = np.zeros(blueprint.num_neurons + 1, dtype=np.int32)
 
+        # Enforce anatomy and active curriculum tier masks before sparse matrix compilation
+        self.weights *= (self.blueprint.flat_anatomy_mask * self.flat_tier_mask)
         self.initial_weights = self.weights.copy()
 
         # 1. Execute Embryonic Pcdh-gamma Homophilic Culling with Phylogenetic Protection
