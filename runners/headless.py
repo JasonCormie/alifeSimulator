@@ -48,109 +48,42 @@ blueprint = OrganismBlueprint(json_path=args.species)
 curriculum = Curriculum(blueprint=blueprint)
 active_tier = curriculum.get_tier(TARGET_TIER)
 
-def evaluate_wrapper(dna):
-    """The 3-life triathlon. Pure zero-allocation evaluation loop."""
-    scores = []
-    current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
-    
-    for _ in range(3):
+import threading
+
+_worker_thread_storage = threading.local()
+
+def get_thread_worker_env():
+    env = getattr(_worker_thread_storage, 'env', None)
+    if env is None:
         local_env_blueprint = EnvironmentBlueprint(
             width=900.0, 
             height=800.0, 
             num_foods=25, 
             num_birds=active_tier.num_birds
         )
+        current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
+        dummy_dna = np.zeros(blueprint.synapse_count + len(blueprint.physio_start), dtype=np.float64)
         env = WormEnvironment(
-            dna, 
+            dummy_dna, 
             blueprint, 
             curriculum, 
             current_starting_yolk, 
             local_env_blueprint, 
             TARGET_TIER
         )
+        _worker_thread_storage.env = env
+    return env
 
-        spawn_x = env.worm_x[0]
-        spawn_y = env.worm_y[0]
-        max_x, min_x = spawn_x, spawn_x
-        max_y, min_y = spawn_y, spawn_y
-        
-        food_eaten_count = 0
-        bird_attack_count = 0
-        p_emb = env.physio_dna[18] if len(env.physio_dna) > 18 else 150.0
-        p_juv = env.physio_dna[19] if len(env.physio_dna) > 19 else 150.0
-        min_maturation_age = int(p_emb + p_juv)
-        egg_cooldown = min_maturation_age
-        incubating_eggs = []
-        matured_eggs_count = 0
-
-        # ZERO-ALLOCATION FAST LOOP:
-        # Replaces all np.mean() reductions and float conversions
-        while not env.is_dead:
-            is_dead, _, meal_triggered, bird_attacking = env.step(fast_mode=True)
-            
-            if diag_logger and env.frames_lived % 20 == 0:
-                diag_logger.log_diagnostic_frame(env, blueprint, env.frames_lived)
-            
-            if meal_triggered:
-                food_eaten_count += 1
-                
-            if bird_attacking:
-                bird_attack_count += 1
-                
-            MIN_MATURATION_AGE = min_maturation_age  # Unlocked upon reaching Stage 3 Adult Lifecycle
-            # Oviposition: Lay egg when mature and somatic energy reaches 70% threshold
-            if egg_cooldown > 0:
-                egg_cooldown -= 1
-            elif env.frames_lived >= MIN_MATURATION_AGE and env.stomach[0] >= (0.70 * env.max_stomach):
-                env.stomach[0] -= (0.35 * env.max_stomach)
-                egg_cooldown = 250
-                # Egg payload: [incubation_timer, x, y, health]
-                incubating_eggs.append([250, env.worm_x[0], env.worm_y[0], 50.0])
-
-            # Egg incubation & predator vulnerability
-            if incubating_eggs:
-                surviving_eggs = []
-                for egg in incubating_eggs:
-                    egg[0] -= 1  # Countdown incubation frames
-                    if hasattr(env, 'birds_active'):
-                        for b in range(len(env.birds_active)):
-                            if env.birds_active[b]:
-                                dx = env.birds_x[b] - egg[1]
-                                dy = env.birds_y[b] - egg[2]
-                                if (dx * dx + dy * dy) < 625.0:  # 25.0^2 Euclidean radius
-                                    egg[3] -= 2.0  # Devoured by predator strike
-                                    if egg[3] <= 0.0:
-                                        break
-                    if egg[3] > 0.0:
-                        if egg[0] <= 0:
-                            matured_eggs_count += 1
-                        else:
-                            surviving_eggs.append(egg)
-                incubating_eggs = surviving_eggs
-            
-            wx = env.worm_x[0]
-            wy = env.worm_y[0]
-            if wx > max_x: max_x = wx
-            elif wx < min_x: min_x = wx
-            if wy > max_y: max_y = wy
-            elif wy < min_y: min_y = wy
-
-        # Harmonic Diminishing Returns for Food
-        food_bonus = 0
-        for i in range(1, food_eaten_count + 1):
-            food_bonus += int(5000 / i)
-
-        # Harmonic Diminishing Returns for Matured Eggs (Large bonus scaled down per subsequent egg)
-        egg_bonus = 0
-        for i in range(1, matured_eggs_count + 1):
-            egg_bonus += int(20000 / i)
-
-        dx = max(abs(max_x - spawn_x), abs(min_x - spawn_x))
-        dy = max(abs(max_y - spawn_y), abs(min_y - spawn_y))
-        safe_dist = dx if dx > dy else dy
-
-        life_score = int((env.frames_lived // 10) + safe_dist + food_bonus + egg_bonus - (bird_attack_count * 1000))
-        scores.append(max(1, life_score))
+def evaluate_wrapper(dna):
+    """The 3-life triathlon. Pure zero-allocation amortized evaluation loop."""
+    scores = []
+    current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
+    env = get_thread_worker_env()
+    
+    for _ in range(3):
+        env.reset(dna=dna, starting_yolk=current_starting_yolk, curriculum_tier=TARGET_TIER)
+        life_score = env.evaluate_life(diag_logger=diag_logger)
+        scores.append(life_score)
 
     return int(statistics.median(scores))
 

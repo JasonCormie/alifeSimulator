@@ -793,8 +793,8 @@ def brain_step(
             # Exponential Integrate-and-Fire (EIF) dynamics with dynamic adaptive spike thresholds,
             # preventing depolarization block during sensory cascades and driving wide-field basket-cell feedback inhibition
             mc_vt = (p_act_thresh * 1.1) + (neuron_fatigue[i] * 1.2)
-            delta_t = 0.20
-            exp_drive = delta_t * math.exp(min(10.0, (signal_in - mc_vt) / delta_t))
+            # delta_t = 0.20, inv_delta_t = 5.0
+            exp_drive = 0.20 * math.exp(min(10.0, (signal_in - mc_vt) * 5.0))
             effective_drive = signal_in + exp_drive
             if effective_drive > (mc_vt + 0.15) or signal_in > mc_vt:
                 next_activations[i] = 1.0

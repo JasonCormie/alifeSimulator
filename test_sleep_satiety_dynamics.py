@@ -25,7 +25,7 @@ def create_mock_blueprint():
     bp.motor_domain_mask = np.array([False, True], dtype=np.bool_)
     bp.protected_nodes_mask = np.zeros(10, dtype=np.bool_)
     bp.neuro_domains_mask = np.zeros(2, dtype=np.bool_)
-    bp.flat_anatomy_mask = np.ones(10, dtype=np.float64)
+    bp.flat_anatomy_mask = np.ones(100, dtype=np.float64)
     bp.node_signs = np.ones(10, dtype=np.float64)
     bp.node_biophysics_type = np.zeros(10, dtype=np.int32)
     bp.neuron_type = np.zeros(10, dtype=np.int32)

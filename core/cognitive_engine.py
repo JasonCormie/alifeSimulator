@@ -88,6 +88,11 @@ def step_cognitive_kernel(
     sleep_pressure = min(1.0, max(0.0, sleep_pressure + 0.0002 - (effective_fear * 0.01) - (temp_stress * 0.005)))
     limbic_state[2] = sleep_pressure
 
+    # Precomputed integration coefficients for inner sub-frame loops
+    dt_over_10 = dt / 10.0
+    dt_over_tau_mc_theta = dt / TAU_MC_THETA
+    dt_over_tau_gc = dt / TAU_GC
+
     # 5. Hilar Mossy Cells: Exponential Integrate-and-Fire (EIF)
     # MCs receive visual axonal projections and chemosensory drive
     for m in range(16):
@@ -99,12 +104,12 @@ def step_cognitive_kernel(
         i_syn = (vis_drive * 5.0) + (food_chem_l + food_chem_r) * 2.0
         # EIF differential equation
         v = v_mc[m]
-        dv = (-(v - (-65.0)) + 2.0 * np.exp((v - theta_mc[m]) / 2.0) + i_syn) * (dt / 10.0)
+        dv = (-(v - (-65.0)) + 2.0 * np.exp((v - theta_mc[m]) * 0.5) + i_syn) * dt_over_10
         v_mc[m] += dv
 
         # Adaptive Threshold dynamics: f(V) = V / (1 + |V|) prevents depolarization block
         f_v = v / (1.0 + np.abs(v))
-        d_theta = (MC_THETA_0 + 5.0 * f_v - theta_mc[m]) * (dt / TAU_MC_THETA)
+        d_theta = (MC_THETA_0 + 5.0 * f_v - theta_mc[m]) * dt_over_tau_mc_theta
         theta_mc[m] += d_theta
 
         if v_mc[m] >= 20.0:
@@ -129,7 +134,7 @@ def step_cognitive_kernel(
         zn_block = 1.0 / (1.0 + vesicular_zinc[g] * 2.5)
 
         # Passive leaky integration with high membrane time constant
-        dv_gc = (-(v_gc[g] - VM_REST_GC) + (i_vis + i_chemo) * zn_block - total_mc_inhibition) * (dt / TAU_GC)
+        dv_gc = (-(v_gc[g] - VM_REST_GC) + (i_vis + i_chemo) * zn_block - total_mc_inhibition) * dt_over_tau_gc
         v_gc[g] += dv_gc
 
         if v_gc[g] >= V_THRESH_GC:
