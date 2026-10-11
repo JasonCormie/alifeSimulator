@@ -297,6 +297,29 @@ def fast_physics_step(
         is_dead = True
         death_reason_code = 4
 
+    # Terminal Catatonic Stupor Detection (Not Moving + Not Thinking + Not Sleeping)
+    cog_active_count = 0
+    for idx in range(num_neurons):
+        if allowed_node_mask[idx] and neuron_health[idx] > 0.0:
+            d = node_to_domain[idx]
+            is_sensory = protected_nodes_mask[idx] and not motor_domain_mask[d]
+            if not is_sensory and activations[idx] > 0.01:
+                cog_active_count += 1
+
+    is_asleep = (vlpo_state[0] > 0)
+    is_motionless = (speed_array[0] < 0.05 and total_muscle_exertion < 0.05)
+    is_cognitively_dead = (cog_active_count <= 1)
+
+    if len(coma_counter) > 1:
+        if not is_asleep and is_motionless and is_cognitively_dead:
+            coma_counter[1] += 1
+            if coma_counter[1] > (p_coma_thresh * 2):
+                is_dead = True
+                death_reason_code = 6
+        else:
+            if speed_array[0] >= 0.1 or cog_active_count > 1 or is_asleep:
+                coma_counter[1] = 0
+
     if frames_lived == int(p_embryo):
         dist_from_spawn = math.sqrt((worm_x[0] - spawn_x[0])**2 + (worm_y[0] - spawn_y[0])**2)
         if dist_from_spawn < 5.0:
@@ -610,7 +633,7 @@ class WormEnvironment:
         self.stomach = np.array([self.starting_yolk], dtype=np.float64)
         self.melatonin = np.zeros(1, dtype=np.float64)
         self.vlpo_state = np.zeros(1, dtype=np.int32)
-        self.coma_counter = np.zeros(1, dtype=np.int64)
+        self.coma_counter = np.zeros(2, dtype=np.int64)
         self.worm_health = np.array([100.0], dtype=np.float32)
 
         # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
@@ -1056,6 +1079,7 @@ class WormEnvironment:
             elif self.death_reason_code == 3: self.death_reason = "Executed for the sin of sloth"
             elif self.death_reason_code == 4: self.death_reason = "Brain Dead"
             elif self.death_reason_code == 5: self.death_reason = "The mind was strong, but the body was weak"
+            elif self.death_reason_code == 6: self.death_reason = "Catatonic Stupor"
             else: self.death_reason = "Unknown Matrix Glitch"
 
         # Harmonic Diminishing Returns for Food
@@ -1281,6 +1305,7 @@ class WormEnvironment:
             elif self.death_reason_code == 3: self.death_reason = "Executed for the sin of sloth"
             elif self.death_reason_code == 4: self.death_reason = "Brain Dead"
             elif self.death_reason_code == 5: self.death_reason = "The mind was strong, but the body was weak"
+            elif self.death_reason_code == 6: self.death_reason = "Catatonic Stupor"
             else: self.death_reason = "Unknown Matrix Glitch"
 
         self.neurogenesis_events.clear()
