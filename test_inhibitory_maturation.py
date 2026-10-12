@@ -118,7 +118,7 @@ def get_physio_dna(blueprint):
         data = np.load("champions/tier_0_best.npz")
         dna = data['weights'] if 'weights' in data else data['dna']
         physio = dna[blueprint.synapse_count:].copy()
-        if len(physio) > 19 and physio[18] < 50.0:
+        if len(physio) > 19:
             physio[18] = 150.0
             physio[19] = 150.0
         return physio

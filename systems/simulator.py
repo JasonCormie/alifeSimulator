@@ -147,7 +147,7 @@ def fast_physics_step(
     )
 
     p_embryo = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
+    p_juv = physio_dna[19] if len(physio_dna) > 19 else 800.0
     min_maturation_age = p_embryo + p_juv
 
     (
@@ -408,7 +408,7 @@ def run_amortized_headless_kernel(
     is_dead = False
     death_reason_code = 0
     p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
+    p_juv = physio_dna[19] if len(physio_dna) > 19 else 800.0
     min_maturation_age = int(p_emb + p_juv)
 
     while steps_executed < max_steps and not is_dead:
@@ -768,7 +768,7 @@ class WormEnvironment:
         self.eggs = []               # List of active LocalEgg entities
         self.hatched_pool = []       # Viable hatched offspring ready for adoption
         p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
-        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 150.0
+        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 800.0
         self.egg_cooldown = int(p_emb + p_juv)  # Juvenile maturation period: refractory delay before first oviposition
         self.next_egg_id = 1
         self.eggs_laid_total = 0
@@ -978,7 +978,7 @@ class WormEnvironment:
         self.eggs_laid_total = 0
         self.eggs_hatched_total = 0
         p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
-        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 150.0
+        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 800.0
         self.egg_cooldown = int(p_emb + p_juv)
         self.headless_eggs_buffer.fill(0.0)
         self.headless_eggs_active.fill(False)
@@ -1226,7 +1226,7 @@ class WormEnvironment:
         # STAGE 1 CULMINATION: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
         # ====================================================================
         p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
-        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 150.0
+        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 800.0
         if self.frames_lived == int(p_emb):
             pruned_count, surviving_count = apply_the_harrowing(
                 self.blueprint.num_neurons,

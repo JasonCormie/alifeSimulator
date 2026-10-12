@@ -308,7 +308,7 @@ def inspect(tier_id, species_file, explicit_file):
         print("🌱 --- THE HARROWING & DEPOLARIZING GABA ONTOGENETIC AUDIT ---")
         # A. Depolarizing GABA Switch (NKCC1 > KCC2 Developmental Trajectory)
         p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-        p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
+        p_juv = physio_dna[19] if len(physio_dna) > 19 else 800.0
         p_adult = p_emb + p_juv
         f0_pol = 1.0 - (2.0 * (0.0 / max(1.0, p_emb)))
         f_mid_pol = 1.0 - (2.0 * ((0.5 * p_emb) / max(1.0, p_emb)))
@@ -350,8 +350,9 @@ def inspect(tier_id, species_file, explicit_file):
             (int(p_adult), "Stage 3 Adult")
         ]
         print(f"\n  💊 Inhibitory Maturation & Neurosteroid Decay (5α,3α-THPROG) [Embryo: {p_emb:.1f}f, Juvenile: {p_juv:.1f}f, Adult: {p_adult:.1f}f]:")
+        p_thprog_dur = min(max(1.0, p_juv), 250.0)
         for f, lbl in sample_frames:
-            thprog = max(0.0, min(1.0, 1.0 - ((f - p_emb) / max(1.0, p_juv)))) if f < p_adult else 0.0
+            thprog = max(0.0, min(1.0, 1.0 - ((f - p_emb) / p_thprog_dur))) if (f - p_emb) < p_thprog_dur else 0.0
             tau_m = 5.0 + (20.0 * thprog)
             allo_m = 1.0 + (1.2 * thprog)
             mode = "Slow Juvenile mIPSC (Broad Window)" if thprog > 0.5 else ("Kinetic Acceleration" if thprog > 0 else "Fast Precision mIPSC (Crisp Shunt)")

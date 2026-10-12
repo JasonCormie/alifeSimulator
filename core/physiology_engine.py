@@ -348,7 +348,7 @@ def brain_step(
     fear_threshold       = physio_dna[16]
     hunger_veto_strength = float(physio_dna[17])
     p_embryonic_dur      = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juvenile_dur       = physio_dna[19] if len(physio_dna) > 19 else 150.0
+    p_juvenile_dur       = physio_dna[19] if len(physio_dna) > 19 else 800.0
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -404,13 +404,15 @@ def brain_step(
     # During Stage 1 and early Stage 2, high endogenous 5a,3a-THPROG (allopregnanolone)
     # positively allosterically modulates GABA_A channels, producing prolonged, slow-decaying
     # miniature inhibitory postsynaptic currents (mIPSCs) with wide coincidence windows.
-    # Across Stage 2 Juvenile Critical Period, 5a,3a-THPROG scales down from 1.0 to 0.0,
-    # accelerating mIPSC deactivation kinetics from slow juvenile kinetics (~25 ms) to fast adult kinetics (~5 ms).
+    # In vivo, clearance of this perinatal neurosteroid surge follows independent enzymatic breakdown
+    # kinetics (metabolic half-life), completing within an early post-embryonic window (~250 frames)
+    # decoupled from total juvenile duration.
+    thprog_dur = min(juv_dur, 250.0)
     thprog_level = 0.0
     if is_embryonic:
         thprog_level = 1.0
-    elif is_juvenile:
-        thprog_level = 1.0 - ((frames_lived - emb_dur) / juv_dur)
+    elif frames_lived < (emb_dur + thprog_dur):
+        thprog_level = 1.0 - ((frames_lived - emb_dur) / thprog_dur)
     else:
         thprog_level = 0.0
 
@@ -772,10 +774,15 @@ def brain_step(
                 dg_threshold = (p_act_thresh * abgc_scale) + neuron_fatigue[i]
                 refr_dg = 1.0 if (is_juvenile or resurrected_nodes[i]) else 2.0
             else:
-                # Mature Granule Cell: hyperpolarized silent resting threshold
-                dg_scale = 1.0 if is_embryonic else 1.8
+                # Mature Granule Cell: progressive biophysical membrane maturation
+                if is_embryonic:
+                    dg_scale = 1.0
+                elif is_juvenile:
+                    dg_scale = 1.0 + (0.8 * nr2a_maturation)
+                else:
+                    dg_scale = 1.8
                 dg_threshold = (p_act_thresh * dg_scale) + neuron_fatigue[i]
-                refr_dg = 3.0
+                refr_dg = 2.0 if (is_embryonic or is_juvenile) else 3.0
 
             if signal_in > dg_threshold:
                 next_activations[i] = 1.0
@@ -1074,7 +1081,7 @@ def brain_step(
                         # Distance-scaled maintenance overhead must be balanced by retrograde trophic return
                         wire_cost = 0.015 * (1.0 + (0.005 * wire_len_sq)) if neuron_type[i] == 1 else 0.010
                         if retrograde_nt_ij < wire_cost:
-                            weights[w_idx] *= 0.998
+                            weights[w_idx] *= 0.9995
                             if abs(weights[w_idx]) < 0.005:
                                 weights[w_idx] = 0.0  # Axon severed (tombstoned)
 
