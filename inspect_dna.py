@@ -277,7 +277,7 @@ def inspect(tier_id, species_file, explicit_file):
                 blueprint.distance_buffer,
                 blueprint.protected_nodes_mask,
                 b_types,
-                r_crowd=18.0,
+                r_crowd=3.5,
                 crowd_capacity=6,
                 survival_coeff=0.08,
                 phylogenetic_mask=phylogenetic_mask

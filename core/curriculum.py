@@ -164,8 +164,8 @@ class Curriculum:
             spawn_radius=400,
             unlocked_nodes=self._resolve_nodes(["EYE_L","EYE_R","TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"]) 
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.00, 0.50)
-            + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.20, 0.40)
-            + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.10, 0.20),
+            + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.40, 0.50)
+            + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.20, 0.30),
             
             spawn_predators=False,
             num_birds=0,

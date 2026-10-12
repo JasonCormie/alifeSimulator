@@ -40,7 +40,7 @@ def apply_pcdh_culling(
     distance_buffer,
     protected_nodes_mask,
     node_biophysics_type,
-    r_crowd=18.0,
+    r_crowd=3.5,
     crowd_capacity=6,
     survival_coeff=0.08,
     phylogenetic_mask=None
@@ -79,14 +79,12 @@ def apply_pcdh_culling(
             w_idx = i * num_neurons + j
             dist = distance_buffer[w_idx]
 
-            # Detect living neighbors within local spatial radius
-            if dist <= r_crowd and neuron_health[j] > 0.0:
+            # Detect living homophilic neighbors within local spatial radius
+            if dist <= r_crowd and neuron_health[j] > 0.0 and node_biophysics_type[j] == b_type_i:
                 local_density += 1
-                # Homophilic matching: same biophysical specialization
-                if node_biophysics_type[j] == b_type_i:
-                    w_out = abs(weights[w_idx])
-                    w_in = abs(weights[j * num_neurons + i])
-                    homophilic_strength += (w_out + w_in)
+                w_out = abs(weights[w_idx])
+                w_in = abs(weights[j * num_neurons + i])
+                homophilic_strength += (w_out + w_in)
 
         # Density-dependent competition threshold
         # Overcrowding forces competition for homophilic survival signals

@@ -799,7 +799,7 @@ class WormEnvironment:
             self.blueprint.distance_buffer,
             self.blueprint.protected_nodes_mask,
             self.blueprint.node_biophysics_type,
-            r_crowd=18.0,
+            r_crowd=3.5,
             crowd_capacity=6,
             survival_coeff=0.08,
             phylogenetic_mask=self.phylogenetic_mask
@@ -853,7 +853,7 @@ class WormEnvironment:
             self.blueprint.distance_buffer,
             self.blueprint.protected_nodes_mask,
             self.blueprint.node_biophysics_type,
-            r_crowd=18.0,
+            r_crowd=3.5,
             crowd_capacity=6,
             survival_coeff=0.08,
             phylogenetic_mask=self.phylogenetic_mask

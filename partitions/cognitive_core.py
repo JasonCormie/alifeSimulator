@@ -155,7 +155,7 @@ def run_cognitive_core():
         blueprint.distance_buffer,
         blueprint.protected_nodes_mask,
         blueprint.node_biophysics_type,
-        r_crowd=18.0,
+        r_crowd=3.5,
         crowd_capacity=6,
         survival_coeff=0.08,
         phylogenetic_mask=phylogenetic_mask
