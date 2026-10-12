@@ -23,7 +23,7 @@ if [[ "$confirm" =~ ^[Yy]$ ]]; then
     rm -f best_worm_64.npz
     rm -f lineage.dot
     rm -f worm_debug_log.txt
-    rm -f history_tier*.csv
+    rm -f history/history_tier*.csv history_tier*.csv
     rm -rf champions/
     rm -rf __pycache__/
     

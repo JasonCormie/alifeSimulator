@@ -9,7 +9,9 @@ parser.add_argument('--tier', type=int, default=0, help="Tier to plot")
 parser.add_argument('--window', type=int, default=50, help="Rolling window size for fallback lineage average")
 args = parser.parse_args()
 
-csv_file = f"history_tier_{args.tier}.csv"
+csv_file = os.path.join("history", f"history_tier_{args.tier}.csv")
+if not os.path.exists(csv_file) and os.path.exists(f"history_tier_{args.tier}.csv"):
+    csv_file = f"history_tier_{args.tier}.csv"
 
 if not os.path.exists(csv_file):
     print(f"No {csv_file} found. Make sure headless.py is logging Tier {args.tier}!")

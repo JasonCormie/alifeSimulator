@@ -111,7 +111,8 @@ def save_wrapper(state):
         state['lineage_count'], TARGET_TIER
     )
     current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
-    with open(f"history_tier_{TARGET_TIER}.csv", "a") as f:
+    os.makedirs("history", exist_ok=True)
+    with open(os.path.join("history", f"history_tier_{TARGET_TIER}.csv"), "a") as f:
         f.write(f"{state['generation']},{state['local_target_score']},{state['local_target_score']},{current_avg}\n")
 
 if __name__ == '__main__':

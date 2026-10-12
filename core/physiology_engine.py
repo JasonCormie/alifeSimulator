@@ -1021,6 +1021,29 @@ def brain_step(
     retrograde_nt_soma = np.zeros(num_neurons, dtype=np.float64)
     has_outgoing_axon = np.zeros(num_neurons, dtype=np.bool_)
 
+    # Precompute Target Neurotrophin Synthesis (NT_j) and Convergent Demand (total_demand_j)
+    # Afferents to target j compete for limited retrograde trophic factors.
+    # Precomputing outside the presynaptic afferent loop eliminates O(in-degree^2) redundant evaluation.
+    target_nt = np.zeros(num_neurons, dtype=np.float64)
+    target_demand = np.zeros(num_neurons, dtype=np.float64)
+    if competition_active:
+        for j in range(num_neurons):
+            if neuron_health[j] > 0.0 and allowed_node_mask[j]:
+                target_nt[j] = min(1.0, 0.20 + (0.80 * node_traces[j]) + (0.30 * calcium[j]))
+                d_sum = 0.0
+                csc_start = csc_indptr[j]
+                csc_end = csc_indptr[j + 1]
+                for csc_ptr in range(csc_start, csc_end):
+                    k = csc_indices[csc_ptr]
+                    if neuron_health[k] > 0.0 and allowed_node_mask[k]:
+                        w_kj = weights[k * num_neurons + j]
+                        if w_kj != 0.0:
+                            if neuron_type[k] == 0 and distance_buffer[k * num_neurons + j] > r_max:
+                                weights[k * num_neurons + j] = 0.0
+                            else:
+                                d_sum += abs(w_kj) * max(0.01, node_traces[k])
+                target_demand[j] = d_sum
+
     for d_idx in range(len(domain_offsets) - 1):
         start = domain_offsets[d_idx]
         end = domain_offsets[d_idx + 1]
@@ -1052,24 +1075,11 @@ def brain_step(
                             distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * wire_len_sq)
                             stomach[0] = max(0.0, stomach[0] - distance_tax)
 
-                        # 1. Target Neurotrophin Synthesis (NT_j):
-                        # Target j secretes limited survival factors proportional to functional activity & Ca2+
-                        nt_j = 0.0
-                        if neuron_health[j] > 0.0 and allowed_node_mask[j]:
-                            nt_j = min(1.0, 0.20 + (0.80 * node_traces[j]) + (0.30 * calcium[j]))
-
-                        # 2. Multi-Afferent Convergence Competition for Target NT_j:
+                        # Multi-Afferent Convergence Competition for Target NT_j:
                         # Afferents to target j compete based on synaptic strength and presynaptic correlation
                         efficacy_ij = abs(w) * max(0.01, node_traces[i])
-                        total_demand_j = 0.0
-                        csc_start = csc_indptr[j]
-                        csc_end = csc_indptr[j + 1]
-                        for csc_ptr in range(csc_start, csc_end):
-                            k = csc_indices[csc_ptr]
-                            if neuron_health[k] > 0.0 and allowed_node_mask[k]:
-                                w_kj = weights[k * num_neurons + j]
-                                if w_kj != 0.0:
-                                    total_demand_j += abs(w_kj) * max(0.01, node_traces[k])
+                        nt_j = target_nt[j]
+                        total_demand_j = target_demand[j]
 
                         # Captured retrograde neurotrophic signal internalized via Trk receptors
                         retrograde_nt_ij = nt_j * (efficacy_ij / (total_demand_j + 0.05))
