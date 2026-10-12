@@ -551,9 +551,13 @@ def draw_retina_grid(surface, activations, calcium, x, y, label):
             act = activations[idx] if idx < len(activations) else 0.0
             calc = calcium[idx] if idx < len(calcium) else 0.0
             
-            fill = (220, 255, 220) if act > 0.5 else (18, 23, 31)
-            cx = x + c * (cell_size + margin)
+            # Match horizontal orientation of old brain map view [C]:
+            # Subtracting c from 7 flips column so left in world is left on screen
+            visual_col = 7 - c
+            cx = x + visual_col * (cell_size + margin)
             cy = y + r * (cell_size + margin)
+            
+            fill = (220, 255, 220) if act > 0.5 else (18, 23, 31)
             pygame.draw.rect(surface, fill, (cx, cy, cell_size, cell_size))
             
             calc_int = min(1.0, max(0.0, calc / 1.5))
@@ -670,7 +674,8 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
         
         vis_activations = axon_vis[:64]
         vis_calcium = np.zeros(64)
-        right_eye_act = axon_vis[:64]
+        right_eye_act = axon_vis[64:128] if len(axon_vis) >= 128 else axon_vis[:64]
+        right_eye_calc = np.zeros(64)
         sac_ach = float(np.mean(np.abs(axon_vis[:32]))) * 2.0
         sac_gaba = float(np.mean(np.abs(axon_vis[32:64]))) * 1.5
         muller_clearance = max(0.0, 1.0 - float(np.max(np.abs(axon_vis[:64]))) * 0.3)
@@ -721,6 +726,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
         vis_activations = env.activations[left_eye_indices : left_eye_indices + 64] if len(env.activations) >= left_eye_indices + 64 else env.activations[:min(64, len(env.activations))]
         vis_calcium = env.calcium[left_eye_indices : left_eye_indices + 64] if len(env.calcium) >= left_eye_indices + 64 else env.calcium[:min(64, len(env.calcium))]
         right_eye_act = env.activations[right_eye_indices : right_eye_indices + 64] if len(env.activations) >= right_eye_indices + 64 else vis_activations
+        right_eye_calc = env.calcium[right_eye_indices : right_eye_indices + 64] if len(env.calcium) >= right_eye_indices + 64 else vis_calcium
         
         vis_dom = 0 if blueprint.num_domains > 0 else 0
         sac_ach = float(env.acetylcholine[vis_dom]) if len(env.acetylcholine) > vis_dom else 0.5
@@ -809,7 +815,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
     p1_rect = pygame.Rect(10, 66, width - 20, 296)
     draw_card_frame(dash_surface, p1_rect, "👁️ PANEL 1: VISUAL PARTITION (RETINOTOPIC CORTEX)", "PORT 5556 | 8x8 STEREO | SAC ACh/GABA")
     draw_retina_grid(dash_surface, vis_activations, vis_calcium, 28, 114, "L EYE (8x8)")
-    draw_retina_grid(dash_surface, right_eye_act, vis_calcium, 154, 114, "R EYE (8x8)")
+    draw_retina_grid(dash_surface, right_eye_act, right_eye_calc, 154, 114, "R EYE (8x8)")
     
     mid_x = 286
     sub_font = get_cached_font(12, bold=True)
