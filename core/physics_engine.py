@@ -470,7 +470,7 @@ def physics_step(
     # Active Bite Mechanics
     bite_power,
     has_bite_actuator,
-    min_maturation_age=300.0
+    physio_dna
 ):
     p_smell_falloff = env_params[0]
     p_eat_dist      = env_params[1]
@@ -478,6 +478,7 @@ def physics_step(
     p_bird_aware    = env_params[3]
     base_temp       = env_params[6]
     temp_amplitude  = env_params[7]
+    p_embryo        = physio_dna[18]
 
     is_dead = False
     death_reason_code = -1
@@ -602,11 +603,11 @@ def physics_step(
                 # Frontal mouth arc (+/- 60 degrees)
                 if abs(angle_diff) < 1.047:
                     can_eat = False
-                    if frames_lived < min_maturation_age:
-                        # Embryonic / Juvenile: Passive feeding on contact
+                    if frames_lived < p_embryo:
+                        # Embryonic Stage (Stage 1): Passive feeding on contact
                         can_eat = True
                     else:
-                        # Mature Adult: Strict active bite jaw coordination required
+                        # Juvenile (Stage 2) & Mature Adult (Stage 3): Strict active bite jaw coordination required
                         if has_bite_actuator:
                             can_eat = (bite_power > 0.08)
                         else:

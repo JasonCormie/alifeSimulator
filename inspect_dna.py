@@ -307,8 +307,8 @@ def inspect(tier_id, species_file, explicit_file):
         # --- 7. THE HARROWING & DEPOLARIZING GABA ONTOGENETIC AUDIT ---
         print("🌱 --- THE HARROWING & DEPOLARIZING GABA ONTOGENETIC AUDIT ---")
         # A. Depolarizing GABA Switch (NKCC1 > KCC2 Developmental Trajectory)
-        p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-        p_juv = physio_dna[19] if len(physio_dna) > 19 else 800.0
+        p_emb = physio_dna[18]
+        p_juv = physio_dna[19]
         p_adult = p_emb + p_juv
         f0_pol = 1.0 - (2.0 * (0.0 / max(1.0, p_emb)))
         f_mid_pol = 1.0 - (2.0 * ((0.5 * p_emb) / max(1.0, p_emb)))

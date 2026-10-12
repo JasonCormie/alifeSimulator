@@ -1,0 +1,157 @@
+import numpy as np
+import math
+from core.physics_engine import physics_step
+
+def test_feeding_ontogenetic_stages():
+    print("Testing Feeding Mechanics across Ontogenetic Stages...")
+    
+    # Environment Setup
+    env_width = 800.0
+    env_height = 800.0
+    max_life_frames = 5000
+    p_eat_dist = 25.0
+    env_params = np.array([
+        50.0,   # 0: p_smell_falloff
+        p_eat_dist, # 1: p_eat_dist
+        10.0,   # 2: p_bird_kill
+        300.0,  # 3: p_bird_aware
+        0.001,  # 4: cycle_speed
+        300.0,  # 5: orbit_radius
+        20.0,   # 6: base_temp
+        10.0    # 7: temp_amplitude
+    ], dtype=np.float64)
+    speed_array = np.zeros(2, dtype=np.float64)
+    sun_intensity = 0.5
+    
+    # Empty / Dummy Arrays for morphology and sensors
+    food_sensor_nodes = np.zeros(0, dtype=np.int32)
+    food_sensor_angles = np.zeros(0, dtype=np.float64)
+    food_sensor_radii = np.zeros(0, dtype=np.float64)
+
+    bird_sensor_nodes = np.zeros(0, dtype=np.int32)
+    bird_sensor_angles = np.zeros(0, dtype=np.float64)
+    bird_sensor_radii = np.zeros(0, dtype=np.float64)
+
+    bots_sensor_nodes = np.zeros(0, dtype=np.int32)
+    bots_sensor_angles = np.zeros(0, dtype=np.float64)
+    bots_sensor_radii = np.zeros(0, dtype=np.float64)
+
+    hot_sensor_indices = np.zeros(0, dtype=np.int32)
+    cold_sensor_indices = np.zeros(0, dtype=np.int32)
+    ambient_temp = 20.0
+
+    tactile_sensor_nodes = np.zeros(0, dtype=np.int32)
+    tactile_sensor_angles = np.zeros(0, dtype=np.float64)
+    tactile_sensor_radii = np.zeros(0, dtype=np.float64)
+
+    birds_active = np.zeros(0, dtype=np.bool_)
+    birds_x = np.zeros(0, dtype=np.float64)
+    birds_y = np.zeros(0, dtype=np.float64)
+    birds_vx = np.zeros(0, dtype=np.float64)
+    birds_vy = np.zeros(0, dtype=np.float64)
+    birds_state = np.zeros(0, dtype=np.int32)
+    birds_timer = np.zeros(0, dtype=np.int32)
+
+    bots_active = np.zeros(0, dtype=np.bool_)
+    bots_x = np.zeros(0, dtype=np.float64)
+    bots_y = np.zeros(0, dtype=np.float64)
+
+    physio_dna = np.zeros(20, dtype=np.float64)
+    physio_dna[18] = 150.0  # Embryonic Duration (Frames)
+    physio_dna[19] = 800.0  # Juvenile Duration (Frames)
+
+    head_radius = 8.0
+
+    def run_step(frames_lived, bite_pwr, has_bite, dna=None):
+        active_dna = physio_dna if dna is None else dna
+        worm_x = np.array([400.0], dtype=np.float64)
+        worm_y = np.array([400.0], dtype=np.float64)
+        worm_angle = np.array([0.0], dtype=np.float64) # facing East (along +x)
+        stomach = np.array([500.0], dtype=np.float64)
+        max_stomach = 2000.0
+        worm_health = np.array([100.0], dtype=np.float64)
+        motor_l = 0.0
+        motor_r = 0.0
+        
+        # Place 1 food directly in front of mouth (dx = 10.0, dy = 0.0, dist = 10.0 < p_eat_dist)
+        foods_x = np.array([410.0], dtype=np.float64)
+        foods_y = np.array([400.0], dtype=np.float64)
+        foods_active = np.array([True], dtype=np.bool_)
+
+        inputs = np.zeros(32, dtype=np.float64)
+
+        (
+            is_dead, death_reason_code, meal_triggered,
+            touch_l, touch_r, pain_l, pain_r, bird_attacking,
+            eye_l_activation, eye_r_activation, sun_x, sun_y, sun_intensity_out, inputs_out
+        ) = physics_step(
+            True, frames_lived,
+            motor_l, motor_r,
+            worm_x, worm_y, worm_angle, stomach, max_stomach, worm_health,
+            foods_x, foods_y, foods_active,
+            birds_active, birds_x, birds_y,
+            birds_vx, birds_vy, birds_state, birds_timer,
+            bots_active, bots_x, bots_y,
+            env_width, env_height, max_life_frames,
+            env_params, speed_array, sun_intensity,
+            inputs,
+            head_radius,
+            food_sensor_nodes, food_sensor_angles, food_sensor_radii,
+            bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii,
+            bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
+            hot_sensor_indices, cold_sensor_indices, ambient_temp,
+            tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
+            bite_pwr, has_bite, active_dna
+        )
+        return meal_triggered, foods_active[0]
+
+    # --- 1. Embryonic Stage (< physio_dna[18]=150 frames) ---
+    # Should feed passively on contact even with bite_power = 0
+    meal, food_alive = run_step(frames_lived=50, bite_pwr=0.0, has_bite=True)
+    assert meal and not food_alive, f"Embryo should feed passively on contact, got meal={meal}, food_alive={food_alive}"
+    print("  ✅ Stage 1 Embryo (frame 50): Passive feeding permitted without bite.")
+
+    # --- 2. Juvenile Stage (150 <= frames_lived < 950) ---
+    # 2a. Without bite actuation (bite_power = 0.0, has_bite = True) -> CANNOT EAT
+    meal, food_alive = run_step(frames_lived=200, bite_pwr=0.0, has_bite=True)
+    assert not meal and food_alive, "Juvenile must NOT feed passively if has_bite=True"
+    print("  ✅ Stage 2 Juvenile (frame 200, bite=0.00): Passive feeding blocked.")
+
+    # 2b. Insufficient bite actuation (bite_power = 0.05 <= 0.08, has_bite = True) -> CANNOT EAT
+    meal, food_alive = run_step(frames_lived=200, bite_pwr=0.05, has_bite=True)
+    assert not meal and food_alive, "Juvenile must exceed bite threshold 0.08"
+    print("  ✅ Stage 2 Juvenile (frame 200, bite=0.05): Weak bite blocked (<= 0.08).")
+
+    # 2c. Active bite actuation (bite_power = 0.15 > 0.08, has_bite = True) -> EATS!
+    meal, food_alive = run_step(frames_lived=200, bite_pwr=0.15, has_bite=True)
+    assert meal and not food_alive, "Juvenile with bite_power > 0.08 should eat"
+    print("  ✅ Stage 2 Juvenile (frame 200, bite=0.15): Active bite successfully consumes food.")
+
+    # 2d. Organism without bite actuator (has_bite = False) -> Graceful passive fallback
+    meal, food_alive = run_step(frames_lived=200, bite_pwr=0.0, has_bite=False)
+    assert meal and not food_alive, "Organism without bite actuator should feed without jaw"
+    print("  ✅ Stage 2 Juvenile (frame 200, has_bite=False): Fallback feeding allowed.")
+
+    # --- 3. Adult Stage (frames_lived >= 950) ---
+    # 3a. Adult without bite -> CANNOT EAT
+    meal, food_alive = run_step(frames_lived=1000, bite_pwr=0.0, has_bite=True)
+    assert not meal and food_alive, "Adult must NOT feed passively"
+    print("  ✅ Stage 3 Adult (frame 1000, bite=0.00): Passive feeding blocked.")
+
+    # 3b. Adult with bite -> EATS!
+    meal, food_alive = run_step(frames_lived=1000, bite_pwr=0.20, has_bite=True)
+    assert meal and not food_alive, "Adult with bite_power > 0.08 should eat"
+    print("  ✅ Stage 3 Adult (frame 1000, bite=0.20): Active bite successfully consumes food.")
+
+    # --- 4. Dynamic Genomic Variation (Mutated Embryonic Duration) ---
+    # Organism with prolonged embryonic duration (Gene 18 = 300.0 frames)
+    prolonged_dna = physio_dna.copy()
+    prolonged_dna[18] = 300.0
+    meal, food_alive = run_step(frames_lived=200, bite_pwr=0.0, has_bite=True, dna=prolonged_dna)
+    assert meal and not food_alive, "Prolonged embryo (p_embryo=300) at frame 200 should feed passively"
+    print("  ✅ Dynamic Genome (Gene 18=300, frame 200): Feeding strictly obeys dynamic genome value.")
+
+    print("\n🎉 ALL ONTOGENETIC FEEDING MECHANICS TESTS PASSED!")
+
+if __name__ == "__main__":
+    test_feeding_ontogenetic_stages()

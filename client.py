@@ -180,8 +180,8 @@ def main():
         physio_dna = new_dna[blueprint.synapse_count:].copy()
         worm_cpg = max(1, int(physio_dna[2]))
         p_decay_rate = physio_dna[1]
-        p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-        p_juv = physio_dna[19] if len(physio_dna) > 19 else 800.0
+        p_emb = physio_dna[18]
+        p_juv = physio_dna[19]
         egg_cooldown = int(p_emb + p_juv)
 
         compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr)
@@ -240,8 +240,8 @@ def main():
     client_socket.setblocking(False)
     running = True
     frames_lived = 0
-    p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juv = physio_dna[19] if len(physio_dna) > 19 else 800.0
+    p_emb = physio_dna[18]
+    p_juv = physio_dna[19]
     egg_cooldown = int(p_emb + p_juv)
     ticks_processed = 0
 
@@ -425,8 +425,8 @@ def main():
                             egg_cooldown -= 1
                             
                         # Require sexual maturity (frames_lived >= MIN_MATURATION_AGE) before surplus energy can trigger oviposition
-                        p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-                        p_juv = physio_dna[19] if len(physio_dna) > 19 else 800.0
+                        p_emb = physio_dna[18]
+                        p_juv = physio_dna[19]
                         MIN_MATURATION_AGE = int(p_emb + p_juv)
                         if frames_lived >= MIN_MATURATION_AGE and stomach[0] >= (0.70 * blueprint.max_stomach) and egg_cooldown <= 0:
                             stomach[0] -= (0.35 * blueprint.max_stomach)

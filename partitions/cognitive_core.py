@@ -76,8 +76,8 @@ def run_cognitive_core():
 
     weights = np.abs(current_dna[:blueprint.synapse_count]).copy()
     physio_dna = current_dna[blueprint.synapse_count:].copy()
-    worm_cpg = max(1, int(physio_dna[2])) if len(physio_dna) > 2 else 0
-    p_decay_rate = physio_dna[1] if len(physio_dna) > 1 else 0.99
+    worm_cpg = max(1, int(physio_dna[2]))
+    p_decay_rate = physio_dna[1]
 
     # 3. Pre-allocate Static Biological Memory Buffers
     activations = np.zeros(num_neurons, dtype=np.float64)

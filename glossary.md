@@ -155,8 +155,8 @@ This glossary documents the biological and neurological systems that have been a
 ### Part 3: Physiological Mechanics
 
 **Active Biomechanics Maturation Gate (The Caloric Survival Threshold)**
-* **Biological Function:** The ontogenetic transition from passive, maternal/yolk-dependent nutrient absorption during embryonic and juvenile stages to self-directed, active motor predation and chewing in adulthood.
-* **Engine Implementation:** Enforced in [core/physics_engine.py:L604](file:///home/jason/projects/alife/core/physics_engine.py#L604). For organisms in Stage 1 and Stage 2 (`frames_lived < gene_embryonic_dur + gene_juvenile_dur`), food contact within mouth range passively increments calories. Upon entering Stage 3 Adulthood, passive feeding is disabled: caloric intake strictly requires active muscular jaw actuation (`OUT_BITE > 0.08` within a frontal $\pm 60^\circ$ mouth arc).
+* **Biological Function:** The ontogenetic transition from passive, maternal/yolk-dependent nutrient absorption during embryonic development to self-directed, active motor predation and chewing in juvenile and adult stages.
+* **Engine Implementation:** Enforced in [core/physics_engine.py:L604](file:///home/jason/projects/alife/core/physics_engine.py#L604). For organisms in Stage 1 Embryo (`frames_lived < gene_embryonic_dur`), food contact within mouth range passively increments calories. Upon entering Stage 2 Juvenile (`frames_lived >= gene_embryonic_dur`), passive feeding is disabled: caloric intake strictly requires active muscular jaw actuation (`OUT_BITE > 0.08` within a frontal $\pm 60^\circ$ mouth arc).
 
 **Astrocyte Capitalism & Apoptotic Starvation (Glial Resource Allocation)**
 * **Biological Function:** Astrocytic energy distribution follows competitive trophic rules: glia preferentially allocate metabolic substrates (glucose, lactate, ATP) to synapses and neurons that demonstrate coordinated, functional activity. Inactive or uncoordinated cells are metabolically starved, accumulating cellular damage until apoptotic cascades are triggered.

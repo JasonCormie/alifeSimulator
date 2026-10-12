@@ -185,8 +185,8 @@ def main():
         physio_dna = new_dna[blueprint.synapse_count:].copy()
         worm_cpg = max(1, int(physio_dna[2]))
         p_decay_rate = physio_dna[1]
-        p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-        p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
+        p_emb = physio_dna[18]
+        p_juv = physio_dna[19]
         egg_cooldown = int(p_emb + p_juv)
 
         compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr)
@@ -245,8 +245,8 @@ def main():
     client_socket.setblocking(False)
     running = True
     frames_lived = 0
-    p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
+    p_emb = physio_dna[18]
+    p_juv = physio_dna[19]
     egg_cooldown = int(p_emb + p_juv)
     ticks_processed = 0
 
@@ -430,8 +430,8 @@ def main():
                             egg_cooldown -= 1
                             
                         # Require sexual maturity (frames_lived >= MIN_MATURATION_AGE) before surplus energy can trigger oviposition
-                        p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-                        p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
+                        p_emb = physio_dna[18]
+                        p_juv = physio_dna[19]
                         MIN_MATURATION_AGE = int(p_emb + p_juv)
                         if frames_lived >= MIN_MATURATION_AGE and stomach[0] >= (0.70 * blueprint.max_stomach) and egg_cooldown <= 0:
                             stomach[0] -= (0.35 * blueprint.max_stomach)
@@ -1391,7 +1391,9 @@ parser.add_argument('--tier', type=int, default=0, help="Tier to plot")
 parser.add_argument('--window', type=int, default=50, help="Rolling window size for fallback lineage average")
 args = parser.parse_args()
 
-csv_file = f"history_tier_{args.tier}.csv"
+csv_file = os.path.join("history", f"history_tier_{args.tier}.csv")
+if not os.path.exists(csv_file) and os.path.exists(f"history_tier_{args.tier}.csv"):
+    csv_file = f"history_tier_{args.tier}.csv"
 
 if not os.path.exists(csv_file):
     print(f"No {csv_file} found. Make sure headless.py is logging Tier {args.tier}!")
@@ -1735,7 +1737,7 @@ def inspect(tier_id, species_file, explicit_file):
                 blueprint.distance_buffer,
                 blueprint.protected_nodes_mask,
                 b_types,
-                r_crowd=18.0,
+                r_crowd=3.5,
                 crowd_capacity=6,
                 survival_coeff=0.08,
                 phylogenetic_mask=phylogenetic_mask
@@ -1765,8 +1767,8 @@ def inspect(tier_id, species_file, explicit_file):
         # --- 7. THE HARROWING & DEPOLARIZING GABA ONTOGENETIC AUDIT ---
         print("🌱 --- THE HARROWING & DEPOLARIZING GABA ONTOGENETIC AUDIT ---")
         # A. Depolarizing GABA Switch (NKCC1 > KCC2 Developmental Trajectory)
-        p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-        p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
+        p_emb = physio_dna[18]
+        p_juv = physio_dna[19]
         p_adult = p_emb + p_juv
         f0_pol = 1.0 - (2.0 * (0.0 / max(1.0, p_emb)))
         f_mid_pol = 1.0 - (2.0 * ((0.5 * p_emb) / max(1.0, p_emb)))
@@ -1808,8 +1810,9 @@ def inspect(tier_id, species_file, explicit_file):
             (int(p_adult), "Stage 3 Adult")
         ]
         print(f"\n  💊 Inhibitory Maturation & Neurosteroid Decay (5α,3α-THPROG) [Embryo: {p_emb:.1f}f, Juvenile: {p_juv:.1f}f, Adult: {p_adult:.1f}f]:")
+        p_thprog_dur = min(max(1.0, p_juv), 250.0)
         for f, lbl in sample_frames:
-            thprog = max(0.0, min(1.0, 1.0 - ((f - p_emb) / max(1.0, p_juv)))) if f < p_adult else 0.0
+            thprog = max(0.0, min(1.0, 1.0 - ((f - p_emb) / p_thprog_dur))) if (f - p_emb) < p_thprog_dur else 0.0
             tau_m = 5.0 + (20.0 * thprog)
             allo_m = 1.0 + (1.2 * thprog)
             mode = "Slow Juvenile mIPSC (Broad Window)" if thprog > 0.5 else ("Kinetic Acceleration" if thprog > 0 else "Fast Precision mIPSC (Crisp Shunt)")
@@ -2114,8 +2117,8 @@ class Curriculum:
             spawn_radius=400,
             unlocked_nodes=self._resolve_nodes(["EYE_L","EYE_R","TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"]) 
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.00, 0.50)
-            + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.20, 0.40)
-            + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.10, 0.20),
+            + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.40, 0.50)
+            + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.20, 0.30),
             
             spawn_predators=False,
             num_birds=0,
@@ -2928,7 +2931,7 @@ def physics_step(
     # Active Bite Mechanics
     bite_power,
     has_bite_actuator,
-    min_maturation_age=300.0
+    physio_dna
 ):
     p_smell_falloff = env_params[0]
     p_eat_dist      = env_params[1]
@@ -2936,6 +2939,7 @@ def physics_step(
     p_bird_aware    = env_params[3]
     base_temp       = env_params[6]
     temp_amplitude  = env_params[7]
+    p_embryo        = physio_dna[18]
 
     is_dead = False
     death_reason_code = -1
@@ -3060,11 +3064,11 @@ def physics_step(
                 # Frontal mouth arc (+/- 60 degrees)
                 if abs(angle_diff) < 1.047:
                     can_eat = False
-                    if frames_lived < min_maturation_age:
-                        # Embryonic / Juvenile: Passive feeding on contact
+                    if frames_lived < p_embryo:
+                        # Embryonic Stage (Stage 1): Passive feeding on contact
                         can_eat = True
                     else:
-                        # Mature Adult: Strict active bite jaw coordination required
+                        # Juvenile (Stage 2) & Mature Adult (Stage 3): Strict active bite jaw coordination required
                         if has_bite_actuator:
                             can_eat = (bite_power > 0.08)
                         else:
@@ -3150,7 +3154,7 @@ def apply_pcdh_culling(
     distance_buffer,
     protected_nodes_mask,
     node_biophysics_type,
-    r_crowd=18.0,
+    r_crowd=3.5,
     crowd_capacity=6,
     survival_coeff=0.08,
     phylogenetic_mask=None
@@ -3189,14 +3193,12 @@ def apply_pcdh_culling(
             w_idx = i * num_neurons + j
             dist = distance_buffer[w_idx]
 
-            # Detect living neighbors within local spatial radius
-            if dist <= r_crowd and neuron_health[j] > 0.0:
+            # Detect living homophilic neighbors within local spatial radius
+            if dist <= r_crowd and neuron_health[j] > 0.0 and node_biophysics_type[j] == b_type_i:
                 local_density += 1
-                # Homophilic matching: same biophysical specialization
-                if node_biophysics_type[j] == b_type_i:
-                    w_out = abs(weights[w_idx])
-                    w_in = abs(weights[j * num_neurons + i])
-                    homophilic_strength += (w_out + w_in)
+                w_out = abs(weights[w_idx])
+                w_in = abs(weights[j * num_neurons + i])
+                homophilic_strength += (w_out + w_in)
 
         # Density-dependent competition threshold
         # Overcrowding forces competition for homophilic survival signals
@@ -3457,8 +3459,8 @@ def brain_step(
     p_neuro_demand       = physio_dna[15]
     fear_threshold       = physio_dna[16]
     hunger_veto_strength = float(physio_dna[17])
-    p_embryonic_dur      = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juvenile_dur       = physio_dna[19] if len(physio_dna) > 19 else 150.0
+    p_embryonic_dur      = physio_dna[18]
+    p_juvenile_dur       = physio_dna[19]
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -3514,13 +3516,15 @@ def brain_step(
     # During Stage 1 and early Stage 2, high endogenous 5a,3a-THPROG (allopregnanolone)
     # positively allosterically modulates GABA_A channels, producing prolonged, slow-decaying
     # miniature inhibitory postsynaptic currents (mIPSCs) with wide coincidence windows.
-    # Across Stage 2 Juvenile Critical Period, 5a,3a-THPROG scales down from 1.0 to 0.0,
-    # accelerating mIPSC deactivation kinetics from slow juvenile kinetics (~25 ms) to fast adult kinetics (~5 ms).
+    # In vivo, clearance of this perinatal neurosteroid surge follows independent enzymatic breakdown
+    # kinetics (metabolic half-life), completing within an early post-embryonic window (~250 frames)
+    # decoupled from total juvenile duration.
+    thprog_dur = min(juv_dur, 250.0)
     thprog_level = 0.0
     if is_embryonic:
         thprog_level = 1.0
-    elif is_juvenile:
-        thprog_level = 1.0 - ((frames_lived - emb_dur) / juv_dur)
+    elif frames_lived < (emb_dur + thprog_dur):
+        thprog_level = 1.0 - ((frames_lived - emb_dur) / thprog_dur)
     else:
         thprog_level = 0.0
 
@@ -3882,10 +3886,15 @@ def brain_step(
                 dg_threshold = (p_act_thresh * abgc_scale) + neuron_fatigue[i]
                 refr_dg = 1.0 if (is_juvenile or resurrected_nodes[i]) else 2.0
             else:
-                # Mature Granule Cell: hyperpolarized silent resting threshold
-                dg_scale = 1.0 if is_embryonic else 1.8
+                # Mature Granule Cell: progressive biophysical membrane maturation
+                if is_embryonic:
+                    dg_scale = 1.0
+                elif is_juvenile:
+                    dg_scale = 1.0 + (0.8 * nr2a_maturation)
+                else:
+                    dg_scale = 1.8
                 dg_threshold = (p_act_thresh * dg_scale) + neuron_fatigue[i]
-                refr_dg = 3.0
+                refr_dg = 2.0 if (is_embryonic or is_juvenile) else 3.0
 
             if signal_in > dg_threshold:
                 next_activations[i] = 1.0
@@ -4126,6 +4135,29 @@ def brain_step(
     retrograde_nt_soma = np.zeros(num_neurons, dtype=np.float64)
     has_outgoing_axon = np.zeros(num_neurons, dtype=np.bool_)
 
+    # Precompute Target Neurotrophin Synthesis (NT_j) and Convergent Demand (total_demand_j)
+    # Afferents to target j compete for limited retrograde trophic factors.
+    # Precomputing outside the presynaptic afferent loop eliminates O(in-degree^2) redundant evaluation.
+    target_nt = np.zeros(num_neurons, dtype=np.float64)
+    target_demand = np.zeros(num_neurons, dtype=np.float64)
+    if competition_active:
+        for j in range(num_neurons):
+            if neuron_health[j] > 0.0 and allowed_node_mask[j]:
+                target_nt[j] = min(1.0, 0.20 + (0.80 * node_traces[j]) + (0.30 * calcium[j]))
+                d_sum = 0.0
+                csc_start = csc_indptr[j]
+                csc_end = csc_indptr[j + 1]
+                for csc_ptr in range(csc_start, csc_end):
+                    k = csc_indices[csc_ptr]
+                    if neuron_health[k] > 0.0 and allowed_node_mask[k]:
+                        w_kj = weights[k * num_neurons + j]
+                        if w_kj != 0.0:
+                            if neuron_type[k] == 0 and distance_buffer[k * num_neurons + j] > r_max:
+                                weights[k * num_neurons + j] = 0.0
+                            else:
+                                d_sum += abs(w_kj) * max(0.01, node_traces[k])
+                target_demand[j] = d_sum
+
     for d_idx in range(len(domain_offsets) - 1):
         start = domain_offsets[d_idx]
         end = domain_offsets[d_idx + 1]
@@ -4157,24 +4189,11 @@ def brain_step(
                             distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * wire_len_sq)
                             stomach[0] = max(0.0, stomach[0] - distance_tax)
 
-                        # 1. Target Neurotrophin Synthesis (NT_j):
-                        # Target j secretes limited survival factors proportional to functional activity & Ca2+
-                        nt_j = 0.0
-                        if neuron_health[j] > 0.0 and allowed_node_mask[j]:
-                            nt_j = min(1.0, 0.20 + (0.80 * node_traces[j]) + (0.30 * calcium[j]))
-
-                        # 2. Multi-Afferent Convergence Competition for Target NT_j:
+                        # Multi-Afferent Convergence Competition for Target NT_j:
                         # Afferents to target j compete based on synaptic strength and presynaptic correlation
                         efficacy_ij = abs(w) * max(0.01, node_traces[i])
-                        total_demand_j = 0.0
-                        csc_start = csc_indptr[j]
-                        csc_end = csc_indptr[j + 1]
-                        for csc_ptr in range(csc_start, csc_end):
-                            k = csc_indices[csc_ptr]
-                            if neuron_health[k] > 0.0 and allowed_node_mask[k]:
-                                w_kj = weights[k * num_neurons + j]
-                                if w_kj != 0.0:
-                                    total_demand_j += abs(w_kj) * max(0.01, node_traces[k])
+                        nt_j = target_nt[j]
+                        total_demand_j = target_demand[j]
 
                         # Captured retrograde neurotrophic signal internalized via Trk receptors
                         retrograde_nt_ij = nt_j * (efficacy_ij / (total_demand_j + 0.05))
@@ -4184,7 +4203,7 @@ def brain_step(
                         # Distance-scaled maintenance overhead must be balanced by retrograde trophic return
                         wire_cost = 0.015 * (1.0 + (0.005 * wire_len_sq)) if neuron_type[i] == 1 else 0.010
                         if retrograde_nt_ij < wire_cost:
-                            weights[w_idx] *= 0.998
+                            weights[w_idx] *= 0.9995
                             if abs(weights[w_idx]) < 0.005:
                                 weights[w_idx] = 0.0  # Axon severed (tombstoned)
 
@@ -5129,8 +5148,8 @@ class OrganismBlueprint:
     def _build_genome_bounds(self):
         """Defines the 20-gene Unified Genome boundaries."""
         self.physio_min = np.array([0.0001, 0.001, 0.01, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 0.1, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1000.0], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 0.05, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 150.0], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 0.1, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 0.05, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -5806,9 +5825,13 @@ def draw_retina_grid(surface, activations, calcium, x, y, label):
             act = activations[idx] if idx < len(activations) else 0.0
             calc = calcium[idx] if idx < len(calcium) else 0.0
             
-            fill = (220, 255, 220) if act > 0.5 else (18, 23, 31)
-            cx = x + c * (cell_size + margin)
+            # Match horizontal orientation of old brain map view [C]:
+            # Subtracting c from 7 flips column so left in world is left on screen
+            visual_col = 7 - c
+            cx = x + visual_col * (cell_size + margin)
             cy = y + r * (cell_size + margin)
+            
+            fill = (220, 255, 220) if act > 0.5 else (18, 23, 31)
             pygame.draw.rect(surface, fill, (cx, cy, cell_size, cell_size))
             
             calc_int = min(1.0, max(0.0, calc / 1.5))
@@ -5925,7 +5948,8 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
         
         vis_activations = axon_vis[:64]
         vis_calcium = np.zeros(64)
-        right_eye_act = axon_vis[:64]
+        right_eye_act = axon_vis[64:128] if len(axon_vis) >= 128 else axon_vis[:64]
+        right_eye_calc = np.zeros(64)
         sac_ach = float(np.mean(np.abs(axon_vis[:32]))) * 2.0
         sac_gaba = float(np.mean(np.abs(axon_vis[32:64]))) * 1.5
         muller_clearance = max(0.0, 1.0 - float(np.max(np.abs(axon_vis[:64]))) * 0.3)
@@ -5976,6 +6000,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
         vis_activations = env.activations[left_eye_indices : left_eye_indices + 64] if len(env.activations) >= left_eye_indices + 64 else env.activations[:min(64, len(env.activations))]
         vis_calcium = env.calcium[left_eye_indices : left_eye_indices + 64] if len(env.calcium) >= left_eye_indices + 64 else env.calcium[:min(64, len(env.calcium))]
         right_eye_act = env.activations[right_eye_indices : right_eye_indices + 64] if len(env.activations) >= right_eye_indices + 64 else vis_activations
+        right_eye_calc = env.calcium[right_eye_indices : right_eye_indices + 64] if len(env.calcium) >= right_eye_indices + 64 else vis_calcium
         
         vis_dom = 0 if blueprint.num_domains > 0 else 0
         sac_ach = float(env.acetylcholine[vis_dom]) if len(env.acetylcholine) > vis_dom else 0.5
@@ -6064,7 +6089,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
     p1_rect = pygame.Rect(10, 66, width - 20, 296)
     draw_card_frame(dash_surface, p1_rect, "👁️ PANEL 1: VISUAL PARTITION (RETINOTOPIC CORTEX)", "PORT 5556 | 8x8 STEREO | SAC ACh/GABA")
     draw_retina_grid(dash_surface, vis_activations, vis_calcium, 28, 114, "L EYE (8x8)")
-    draw_retina_grid(dash_surface, right_eye_act, vis_calcium, 154, 114, "R EYE (8x8)")
+    draw_retina_grid(dash_surface, right_eye_act, right_eye_calc, 154, 114, "R EYE (8x8)")
     
     mid_x = 286
     sub_font = get_cached_font(12, bold=True)
@@ -6747,7 +6772,8 @@ def save_wrapper(state):
         state['lineage_count'], TARGET_TIER
     )
     current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
-    with open(f"history_tier_{TARGET_TIER}.csv", "a") as f:
+    os.makedirs("history", exist_ok=True)
+    with open(os.path.join("history", f"history_tier_{TARGET_TIER}.csv"), "a") as f:
         f.write(f"{state['generation']},{state['local_target_score']},{state['local_target_score']},{current_avg}\n")
 
 if __name__ == '__main__':
@@ -7565,9 +7591,8 @@ def fast_physics_step(
         env_width, env_height, ambient_temp, env_params[1]
     )
 
-    p_embryo = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
-    min_maturation_age = p_embryo + p_juv
+    p_embryo = physio_dna[18]
+    p_juv = physio_dna[19]
 
     (
         is_dead, death_reason_code, meal_triggered,
@@ -7590,7 +7615,7 @@ def fast_physics_step(
         bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
         hot_sensor_indices, cold_sensor_indices, ambient_temp,
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
-        bite_power, has_bite_actuator, min_maturation_age
+        bite_power, has_bite_actuator, physio_dna
     )
 
     #inputs[idx_eye_l] = eye_l_activation
@@ -7826,8 +7851,8 @@ def run_amortized_headless_kernel(
     steps_executed = 0
     is_dead = False
     death_reason_code = 0
-    p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juv = physio_dna[19] if len(physio_dna) > 19 else 150.0
+    p_emb = physio_dna[18]
+    p_juv = physio_dna[19]
     min_maturation_age = int(p_emb + p_juv)
 
     while steps_executed < max_steps and not is_dead:
@@ -8186,8 +8211,8 @@ class WormEnvironment:
         # =================================================================
         self.eggs = []               # List of active LocalEgg entities
         self.hatched_pool = []       # Viable hatched offspring ready for adoption
-        p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
-        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 150.0
+        p_emb = self.physio_dna[18]
+        p_juv = self.physio_dna[19]
         self.egg_cooldown = int(p_emb + p_juv)  # Juvenile maturation period: refractory delay before first oviposition
         self.next_egg_id = 1
         self.eggs_laid_total = 0
@@ -8218,7 +8243,7 @@ class WormEnvironment:
             self.blueprint.distance_buffer,
             self.blueprint.protected_nodes_mask,
             self.blueprint.node_biophysics_type,
-            r_crowd=18.0,
+            r_crowd=3.5,
             crowd_capacity=6,
             survival_coeff=0.08,
             phylogenetic_mask=self.phylogenetic_mask
@@ -8272,7 +8297,7 @@ class WormEnvironment:
             self.blueprint.distance_buffer,
             self.blueprint.protected_nodes_mask,
             self.blueprint.node_biophysics_type,
-            r_crowd=18.0,
+            r_crowd=3.5,
             crowd_capacity=6,
             survival_coeff=0.08,
             phylogenetic_mask=self.phylogenetic_mask
@@ -8396,8 +8421,8 @@ class WormEnvironment:
         self.hatched_pool.clear()
         self.eggs_laid_total = 0
         self.eggs_hatched_total = 0
-        p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
-        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 150.0
+        p_emb = self.physio_dna[18]
+        p_juv = self.physio_dna[19]
         self.egg_cooldown = int(p_emb + p_juv)
         self.headless_eggs_buffer.fill(0.0)
         self.headless_eggs_active.fill(False)
@@ -8644,8 +8669,8 @@ class WormEnvironment:
         # ====================================================================
         # STAGE 1 CULMINATION: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
         # ====================================================================
-        p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
-        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 150.0
+        p_emb = self.physio_dna[18]
+        p_juv = self.physio_dna[19]
         if self.frames_lived == int(p_emb):
             pruned_count, surviving_count = apply_the_harrowing(
                 self.blueprint.num_neurons,

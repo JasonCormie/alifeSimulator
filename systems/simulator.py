@@ -146,9 +146,8 @@ def fast_physics_step(
         env_width, env_height, ambient_temp, env_params[1]
     )
 
-    p_embryo = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juv = physio_dna[19] if len(physio_dna) > 19 else 800.0
-    min_maturation_age = p_embryo + p_juv
+    p_embryo = physio_dna[18]
+    p_juv = physio_dna[19]
 
     (
         is_dead, death_reason_code, meal_triggered,
@@ -171,7 +170,7 @@ def fast_physics_step(
         bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
         hot_sensor_indices, cold_sensor_indices, ambient_temp,
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
-        bite_power, has_bite_actuator, min_maturation_age
+        bite_power, has_bite_actuator, physio_dna
     )
 
     #inputs[idx_eye_l] = eye_l_activation
@@ -407,8 +406,8 @@ def run_amortized_headless_kernel(
     steps_executed = 0
     is_dead = False
     death_reason_code = 0
-    p_emb = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juv = physio_dna[19] if len(physio_dna) > 19 else 800.0
+    p_emb = physio_dna[18]
+    p_juv = physio_dna[19]
     min_maturation_age = int(p_emb + p_juv)
 
     while steps_executed < max_steps and not is_dead:
@@ -767,8 +766,8 @@ class WormEnvironment:
         # =================================================================
         self.eggs = []               # List of active LocalEgg entities
         self.hatched_pool = []       # Viable hatched offspring ready for adoption
-        p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
-        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 800.0
+        p_emb = self.physio_dna[18]
+        p_juv = self.physio_dna[19]
         self.egg_cooldown = int(p_emb + p_juv)  # Juvenile maturation period: refractory delay before first oviposition
         self.next_egg_id = 1
         self.eggs_laid_total = 0
@@ -977,8 +976,8 @@ class WormEnvironment:
         self.hatched_pool.clear()
         self.eggs_laid_total = 0
         self.eggs_hatched_total = 0
-        p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
-        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 800.0
+        p_emb = self.physio_dna[18]
+        p_juv = self.physio_dna[19]
         self.egg_cooldown = int(p_emb + p_juv)
         self.headless_eggs_buffer.fill(0.0)
         self.headless_eggs_active.fill(False)
@@ -1225,8 +1224,8 @@ class WormEnvironment:
         # ====================================================================
         # STAGE 1 CULMINATION: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
         # ====================================================================
-        p_emb = self.physio_dna[18] if len(self.physio_dna) > 18 else 150.0
-        p_juv = self.physio_dna[19] if len(self.physio_dna) > 19 else 800.0
+        p_emb = self.physio_dna[18]
+        p_juv = self.physio_dna[19]
         if self.frames_lived == int(p_emb):
             pruned_count, surviving_count = apply_the_harrowing(
                 self.blueprint.num_neurons,

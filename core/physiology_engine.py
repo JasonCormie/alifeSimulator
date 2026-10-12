@@ -345,8 +345,8 @@ def brain_step(
     p_neuro_demand       = physio_dna[15]
     fear_threshold       = physio_dna[16]
     hunger_veto_strength = float(physio_dna[17])
-    p_embryonic_dur      = physio_dna[18] if len(physio_dna) > 18 else 150.0
-    p_juvenile_dur       = physio_dna[19] if len(physio_dna) > 19 else 800.0
+    p_embryonic_dur      = physio_dna[18]
+    p_juvenile_dur       = physio_dna[19]
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
