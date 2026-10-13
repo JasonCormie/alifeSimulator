@@ -23,6 +23,11 @@ This engine intentionally departs from standard Machine Learning conventions to 
 * World physics and environmental boundaries belong exclusively in `models/environment.py`.
 * Execution hyperparameters (population, patience, thread allocations) belong exclusively in `runners/headless.py`.
 
+### **The Strict Genomic Purity Directive (Zero Hardcoded Trait Defaults)**
+* Traits governed by the genome (e.g., embryonic duration `physio_dna[18]`, juvenile duration `physio_dna[19]`) MUST be read directly from the individual organism's `physio_dna` array.
+* The codebase MUST NOT employ hardcoded magic constants or fallback defaults (such as `150.0`, `300.0`, `800.0`, or `min_maturation_age=300.0`) in physics kernels, simulator loops, client displays, or telemetry.
+* Hardcoded trait fallbacks distort selection pressure and blind evolutionary dynamics to genetic variance.
+
 ---
 
 ## **Part 1: Core Engine Architecture & Physics**
@@ -53,12 +58,76 @@ The organism operates on continuous floating-point kinematics within a boundless
 The brain's structure is governed by dynamic JSON schemas (e.g., `species_org_v7_3.json`).
 * **Dynamic Loading:** All anatomical mappings (Sensory, Interoception, and Motor node indices) are dynamically parsed at runtime.
 * **The Blood-Brain Barrier (Masking):** During neurogenesis and mutation, a 1D `flat_anatomy_mask` is multiplied against the genome. This physically severs direct sensory-to-motor links (forcing computation through the hidden layer) and prevents backward motor-to-sensory feedback loops.
+* **Biophysics Profile Connectivity Isolation:** Strict anatomical masking in `_generate_blood_brain_barrier` enforces hard structural isolation between specific neuronal biophysical cell classes. Specifically, `HILAR_MOSSY_CELL` (Profile Type 4) connects strictly and bidirectionally *only* to/from `DG_GRANULE_CELL` (Profile Type 3). All connections between `HILAR_MOSSY_CELL` and non-DG nodes (such as sensory, motor, or other interneurons) are permanently zeroed in `flat_anatomy_mask`. This constraint is evaluated dynamically from `node_biophysics_type` and `PROFILE_MAP` (completely decoupled from brittle domain label strings) and is immutable across neurogenesis, mutation, STDP learning, and adult neurogenesis.
 * **Dale's Principle:** The engine strictly enforces Dale's Principle. A neuron is born as either Excitatory or Inhibitory and cannot change its sign throughout its lifespan. This is governed by immutable `node_signs` assigned during neurogenesis.
 
 ### **1.4 Generalized Morphology (Data-Oriented Sensors)**
 To maintain Numba JIT compatibility while supporting diverse anatomies (from 0 to $N$ sensors of any modality), the engine abandons hardcoded left/right indices:
 * **1D Node Arrays:** The blueprint parses specific modalities (e.g., tactile, olfactory, thermal) and flattens their neural target indices into 1D NumPy arrays (`tactile_sensor_nodes`, `hot_sensor_indices`).
 * **Numba Broadcast:** The `fast_physics_step` loops over these dynamic arrays. This morphology-agnostic design allows the engine to adapt to blind cave worms, 5-eyed predators, or organisms with zero thermal receptors without breaking the C-compiler.
+
+### **1.5 Functional Connectivity Flow: Subcortical Reflexes vs. Hippocampal Core**
+To resolve the evolutionary trade-off between low-latency sensorimotor reflexes and high-dimensional cognitive mapping, the network topology enforces a structural separation between subcortical pathways and the Dentate Gyrus hippocampal core:
+
+```mermaid
+graph TD
+    subgraph SENSORY_LAYER ["Sensory Systems"]
+        S_CHEMO["Chemosensory (SMELL_FOOD, SMELL_BIRD)"]
+        S_TACT["Tactile (TOUCH_M_L/R, TOUCH_L/R)"]
+        S_VIS["Retinotopic Vision (EYE_L, EYE_R)"]
+        S_NOCI["Nociception (PAIN_L/R, PAIN_INT)"]
+        S_INTERO["Interoception (HUNGER, SATED, CRAMP)"]
+    end
+
+    subgraph SUBCORTICAL_REFLEX ["Subcortical Reflex Hub (Brainstem / Spinal Cord)"]
+        SR["SPINAL_REFLEX / CORE4<br/>(Low-latency Canonical LIF Interneurons)"]
+    end
+
+    subgraph HIPPOCAMPAL_FORMATION ["Hippocampal Cognitive Core (Dentate Gyrus)"]
+        EC["Entorhinal Cortex / Sensory Projections"]
+        CORE1["CORE1: Mature DG Granule Cells<br/>(Sparse Pattern Separation, Winner-Take-All)"]
+        CORE2["CORE2: Immature Adult-Born Granule Cells (abGCs)<br/>(Hyper-excitable, High Plasticity, NR2B)"]
+        CORE3["CORE3: Hilar Mossy Cells<br/>(Recurrent Feedback & Lateral Modulation)"]
+    end
+
+    subgraph MOTOR_OUTPUT ["Motor Execution"]
+        M_THRUST["Steering Motors (OUT_L, OUT_R)"]
+        M_BITE["Active Predation (OUT_BITE)"]
+    end
+
+    %% Subcortical Direct Paths
+    S_CHEMO --> SR
+    S_TACT --> SR
+    S_NOCI -->|Nociceptive Reflex Bypass| M_THRUST
+    S_NOCI --> SR
+    S_INTERO --> SR
+
+    %% Cortical Sensory Inputs
+    S_CHEMO --> EC
+    S_TACT --> EC
+    S_VIS --> EC
+    S_INTERO --> EC
+
+    %% Hippocampal Microcircuit
+    EC --> CORE1
+    EC --> CORE2
+    CORE1 <-->|Biophysics Isolated Channel| CORE3
+    CORE2 <-->|Biophysics Isolated Channel| CORE3
+
+    %% Motor Projections
+    SR --> M_THRUST
+    SR --> M_BITE
+    CORE1 --> M_THRUST
+    CORE1 --> M_BITE
+    CORE2 --> M_THRUST
+    CORE2 --> M_BITE
+```
+
+* **Subcortical Reflex Circuits (`SPINAL_REFLEX` & `CORE4`):** Provide low-latency, feed-forward pathways from chemosensory, tactile, and interoceptive inputs to motor actuators. Unlocking `SPINAL_REFLEX` alongside `CORE4` in Tier 0 and Tier 1 curriculum slices prevents newly spawned organisms from "rocketing away" from food caches or exhausting ATP in uncoordinated spinning. It guarantees that direct chemotactic steering and biting can evolve first.
+* **Hippocampal Dentate Gyrus Loop (`CORE1`, `CORE2`, `CORE3`):**
+  * `CORE1` (Mature Granule Cells): Exhibits high input thresholds, strong lateral inhibition, and sparse activity suited for decorrelating sensory representations (pattern separation).
+  * `CORE2` (Adult-Born Granule Cells / abGCs): Exhibits low thresholds, enhanced LTP, and prolonged coincidence windows (NR2B), acting as an adaptable substrate for novel environmental contexts.
+  * `CORE3` (Hilar Mossy Cells): Serves as a recurrent excitatory and lateral feedback coordinator. Critically, Hilar Mossy Cells have **NO external sensory inputs or motor projections**; their connections are strictly restricted to and from Dentate Gyrus Granule Cells (`CORE1` and `CORE2`).
 
 ---
 
@@ -85,9 +154,10 @@ Instead of evolving discrete threshold variables individually, the engine packs 
 16. **Neurogenesis Demand:** Trophic demand required to trigger cell birth.
 17. **GABA Fear Threshold:** Amygdalar sensitivity to triggering a freeze/flee response.
 18. **Hunger Fear Override:** Starvation level required to mute the amygdala and force foraging.
-19. **Embryonic Stage Duration (`gene_embryonic_duration`):** Evolvable length of Stage 1 embryonic development (replaces hardcoded 150 frames).
-20. **Juvenile Stage Duration (`gene_juvenile_duration`):** Evolvable length of Stage 2 juvenile adolescence (replaces hardcoded 300 frames).
+19. **Embryonic Stage Duration (`gene_embryonic_duration` = `physio_dna[18]`):** Evolvable length of Stage 1 embryonic development.
+20. **Juvenile Stage Duration (`gene_juvenile_duration` = `physio_dna[19]`):** Evolvable length of Stage 2 juvenile adolescence.
 
+* **Genomic Purity Enforcement:** Developmental milestones and all other physiological constants must be indexed directly from `physio_dna`. Hardcoded fallbacks (`150.0`, `300.0`, `800.0`, `min_maturation_age=300.0`) are strictly banned across all simulation kernels, visualizers, and analysis scripts.
 * **Boundary Enforcement:** Any mutation to `physio_dna` is immediately clamped using `np.clip(..., PHYSIO_MIN, PHYSIO_MAX)` before execution to prevent NaN explosions.
 
 ### **2.2 Fetal Development & The Harrowing**
@@ -205,6 +275,7 @@ To solve the credit assignment problem and prevent accidental reinforcement of b
   * `headless.py`: ThreadPool training harness utilizing thread-isolated deep copies of `EnvironmentBlueprint` to prevent food/predator cross-thread teleportation.
   * `headed.py`: Read-only PyGame forensic visualizer. Strictly forbidden from declaring local physics constants.
   * `inspect_dna.py`: Forensic autopsy utility detailing white/grey ratios, gene expressions, and Dale's Principle verification.
+* **`/history/` (Evolutionary Archives):** Local CSV telemetry logs per curriculum tier (`history_tier_*.csv`). Excluded from Git tracking (`.gitignore`) to maintain repository hygiene while preserving historical training trajectories.
 
 ### **6.2 Distributed MMO Framework (UDP)**
 * **The Server (`server.py`):** Authoritative physics referee. Runs `multiplayer_physics_step()` at 10Hz, resolving spatial collisions, predator AI, and food respawns. Blind to neural chemistry.
@@ -248,10 +319,12 @@ Using `scipy.sparse` pre-allocated index arrays passed into Numba:
 
 ## **Part 9: Active Biomechanics & The Maturation Gate**
 
-### **9.1 Active Ingestion (Bite Mechanics)**
-Organisms with an `OUT_BITE` actuator (Type 1) cannot feed via passive contact collisions.
-* Jaw muscles must actively fire (`OUT_BITE > 0.08`) while facing food within a $\pm 60^\circ$ frontal arc.
-* Tactile whisker physics (`calculate_tactile_signals`) MUST execute **before** consumption to ensure Hebbian learning associates tactile sensation with feeding rewards.
+### **9.1 Active Ingestion (Bite Mechanics) & The Maturation Gate**
+Organisms with an `OUT_BITE` actuator (Type 1) cannot feed via passive contact collisions once past the embryonic phase:
+* **Stage 1 (Embryonic Development, $\text{frames\_lived} < \text{physio\_dna}[18]$):** Passive contact absorption / yolk feeding is permitted. Direct physical collisions between the mouth and food within mouth range passively increment calories to sustain initial somatic and neural development.
+* **Stage 2 (Juvenile Critical Period, $\text{physio\_dna}[18] \le \text{frames\_lived} < \text{physio\_dna}[18] + \text{physio\_dna}[19]$):** Passive grazing is permanently disabled upon entering Stage 2. Caloric ingestion strictly requires active jaw muscular actuation (`OUT_BITE > 0.08`) while facing food within a frontal $\pm 60^\circ$ mouth arc. This forces adolescent organisms to learn whisker-guided prey alignment and sensorimotor biting under elevated neurosteroid plasticity.
+* **Stage 3 (Adulthood, $\text{frames\_lived} \ge \text{physio\_dna}[18] + \text{physio\_dna}[19]$):** Active biting remains mandatory (`OUT_BITE > 0.08`, $\pm 60^\circ$). Passive feeding remains impossible.
+* **Sensory-Ingestion Precedence:** Tactile whisker physics (`calculate_tactile_signals`) MUST execute **before** consumption to ensure Hebbian learning associates tactile sensation with feeding rewards.
 
 ### **9.2 Oviposition Gating & Egg Incubation**
 * Organisms must complete juvenile development before reproductive activation.
@@ -267,6 +340,11 @@ Organisms with an `OUT_BITE` actuator (Type 1) cannot feed via passive contact c
 
 ### **10.2 Microservice Anatomical Partitions**
 Large brains (1024+ nodes) are partitioned into isolated processes (Visual Cortex, Cognitive Core, Motor Hub) on dedicated CPU cores, communicating across lock-free shared memory ring buffers representing axonal white-matter tracts.
+
+### **10.3 Retinoscopic View Alignment & Binocular Fidelity**
+In the multi-pane forensic visualizer (`runners/headed.py`):
+* Left and right visual cortex neural slices are mapped to their respective lateral eye fields with correct column orientation matching retinal receptive field geometry.
+* Retinoscopic projection prevents left/right sensory duplication or mirrored artifacting, ensuring forensic monitors accurately depict differential visual inputs (e.g., prey or predator approaching from a specific lateral quadrant).
 
 ---
 
@@ -285,10 +363,11 @@ Large brains (1024+ nodes) are partitioned into isolated processes (Visual Corte
 
 ## **Part 13: Ontogenetic Lifecycle & Evolving Adolescence (Neoteny)**
 
-### **13.1 Geneticization of Developmental Milestones**
+### **13.1 Geneticization of Developmental Milestones & Genomic Purity**
 The engine supersedes static frame constants ($150$ and $300$) by adding evolvable genes to `physio_dna`:
-* **Gene 19 (`gene_embryonic_duration`):** Sets the duration of Stage 1 (Embryonic/Fetal Development).
-* **Gene 20 (`gene_juvenile_duration`):** Sets the duration of Stage 2 (Juvenile Critical Period).
+* **Gene 19 (`gene_embryonic_duration` = `physio_dna[18]`):** Sets the duration of Stage 1 (Embryonic/Fetal Development).
+* **Gene 20 (`gene_juvenile_duration` = `physio_dna[19]`):** Sets the duration of Stage 2 (Juvenile Critical Period).
+* **Strict Genomic Sourcing:** All simulation kernels (`core/physics_engine.py`, `core/physiology_engine.py`, `systems/simulator.py`) and analysis tools (`client.py`, `inspect_dna.py`, `partitions/cognitive_core.py`) MUST query `physio_dna[18]` and `physio_dna[19]` directly. Hardcoded fallbacks (such as `150.0`, `800.0`, or `min_maturation_age=300.0`) are permanently purged from the codebase.
 
 ### **13.2 Evolutionary Dynamics of Neoteny vs. Precocity**
 Mutation pressure dynamically adjusts the length of adolescence:
@@ -331,6 +410,7 @@ Derived from comparative synthesis against the 59 research documents in the **Al
 ### **14.5 Cognitive Core Integration & Emergent Dentate Gyrus Sparsity**
 * **Unification of Cognitive Differential Equations:** Bridge the sub-frame continuous integrate-and-fire biophysics in `core/cognitive_engine.py` (explicit millivolt $V_m$, EIF drive, $\theta_{MC}$) with the fast Numba loops in `core/physiology_engine.py` so evolutionary search in `headless.py` exercises the full biophysical model.
 * **Emergent Basket-Cell Inhibition:** Replace the artificial iterative $O(k \cdot N)$ while-loop for DG Granule Cell sparsity with dynamic lateral feedback inhibition driven by active Hilar Mossy Cells and abGCs onto local basket interneurons.
+* **Biophysics Profile Connectivity Isolation:** Formally enforce the anatomical isolation of `HILAR_MOSSY_CELL` (Type 4) strictly to/from `DG_GRANULE_CELL` (Type 3) via `_generate_blood_brain_barrier()`. By restricting mossy cell axon collaterals to granule cell dendrites and denying direct sensory or motor innervation, the network maintains clean hippocampal recurrent feedback without corrupting pattern separation or triggering runaway seizure loops.
 
 ### **14.6 Reciprocal Sleep Flip-Flop & Satiety Decomposition**
 * **Divergent Adenosine Receptors:** Disentangle `adenosine_pool` into $A_1$ (presynaptic inhibition of cortical and cholinergic wake centers) vs. $A_{2A}$ (excitatory drive to GABAergic/Galaninergic VLPO neurons).
