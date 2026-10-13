@@ -402,6 +402,17 @@ class OrganismBlueprint:
         mask[np.ix_(self.motor_nodes, self.sensory_and_cpg_nodes)] = 0.0
         mask[:, self.sensory_and_cpg_nodes] = 0.0
         np.fill_diagonal(mask, 0.0)
+
+        # Biophysics Profile Isolation:
+        # HILAR_MOSSY_CELL (Type 4) connects strictly and exclusively to/from DG_GRANULE_CELL (Type 3)
+        id_hilar = PROFILE_MAP.get("HILAR_MOSSY_CELL", 4)
+        id_dg = PROFILE_MAP.get("DG_GRANULE_CELL", 3)
+        hilar_nodes = np.where(self.node_biophysics_type == id_hilar)[0]
+        if len(hilar_nodes) > 0:
+            non_dg_nodes = np.where(self.node_biophysics_type != id_dg)[0]
+            mask[np.ix_(hilar_nodes, non_dg_nodes)] = 0.0
+            mask[np.ix_(non_dg_nodes, hilar_nodes)] = 0.0
+
         return mask.flatten()
 
     def _build_syncytium_matrix(self):

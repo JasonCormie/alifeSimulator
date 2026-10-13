@@ -128,7 +128,7 @@ class Curriculum:
             mutation_multiplier=1.0,
             spawn_radius=150,
             unlocked_nodes=self._resolve_nodes(["SMELL_FOOD_L_1", "SMELL_FOOD_L_2", "SMELL_FOOD_R_1", "SMELL_FOOD_R_2", "OUT_L_1", "OUT_L_2", "OUT_R_1", "OUT_R_2", "OUT_BITE", "TOUCH_M_L", "TOUCH_M_R" ]) 
-             + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.00, 0.30),
+             + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=14000,
@@ -145,7 +145,7 @@ class Curriculum:
             mutation_multiplier=0.75,
             spawn_radius=300, 
             unlocked_nodes=self._resolve_nodes(["CPG_PACEMAKER", "SCN_CLOCK", "TEMP_HOT_R", "TEMP_COLD_R", "TEMP_HOT_L", "TEMP_COLD_L"]) 
-             + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.30, 0.40)
+             + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX"], 0.30, 0.40)
              + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.00, 0.20),
             spawn_predators=False,
             num_birds=0,
@@ -164,7 +164,7 @@ class Curriculum:
             spawn_radius=400,
             unlocked_nodes=self._resolve_nodes(["EYE_L","EYE_R","TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"]) 
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.00, 0.50)
-            + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.40, 0.50)
+            + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.40, 0.50)
             + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.20, 0.30),
             
             spawn_predators=False,
@@ -184,7 +184,7 @@ class Curriculum:
             spawn_radius=None, 
             unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT" ]) 
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.50, 0.60)
-            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.40, 0.60)
+            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.40, 0.60)
             + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.20, 0.40),
             spawn_predators=False,
             num_birds=0,
@@ -203,7 +203,7 @@ class Curriculum:
             spawn_radius=600, 
             unlocked_nodes=self._resolve_nodes(["AMYGDALA_BLA", "AMYGDALA_CEA", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"]) 
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.60, 0.70)
-            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.60, 0.70)
+            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.60, 0.70)
             + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.40, 0.60),
             spawn_predators=True,
             num_birds=10,
@@ -222,7 +222,7 @@ class Curriculum:
             spawn_radius=None, 
             unlocked_nodes=self._resolve_nodes(["SMELL_BOTS_L", "SMELL_BOTS_R"]) 
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.70, 0.80)
-            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R"], 0.70, 0.80)
+            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.70, 0.80)
             + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.60, 0.70),
             spawn_predators=True,
             num_birds=10,
