@@ -3379,11 +3379,7 @@ def syncytium_step(
                             domain_ip3[d1] -= diff_ip3
                             domain_ip3[d2] += diff_ip3
                         
-                        # D. Ambient GABA & Adenosine Pools
-                        diff_gaba = (ambient_gaba[d1] - ambient_gaba[d2]) * base_P
-                        ambient_gaba[d1] -= diff_gaba
-                        ambient_gaba[d2] += diff_gaba
-                        
+                        # D. Adenosine Metabolic Pool (Ambient GABA is strictly confined to local microdomains)
                         diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * base_P
                         adenosine_pool[d1] -= diff_ado
                         adenosine_pool[d2] += diff_ado
@@ -5205,18 +5201,40 @@ class OrganismBlueprint:
         return mask.flatten()
 
     def _build_syncytium_matrix(self):
-        """Constructs the gap junction network dynamically based on physical 2D grid adjacency."""
+        """Constructs the gap junction network dynamically based on physical 2D grid adjacency and biophysical partitions."""
         matrix = np.zeros((self.num_domains, self.num_domains), dtype=np.int32)
         grid_size = int(math.ceil(math.sqrt(self.num_neurons)))
 
+        id_photo = PROFILE_MAP.get("ANALOG_PHOTORECEPTOR", 1)
+        id_sac = PROFILE_MAP.get("SAC_DUAL_TRANSMITTER", 2)
+        id_dg = PROFILE_MAP.get("DG_GRANULE_CELL", 3)
+        id_hilar = PROFILE_MAP.get("HILAR_MOSSY_CELL", 4)
+        id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
+
         for d1 in range(self.num_domains):
             nodes1 = self.astrocyte_domains[d1] if d1 < len(self.astrocyte_domains) else []
-            is_retina1 = any(self.node_biophysics_type[n] in (1, 2) for n in nodes1) if len(nodes1) > 0 else False
+            is_retina1 = any(self.node_biophysics_type[n] in (id_photo, id_sac) for n in nodes1) if len(nodes1) > 0 else False
+            is_hippo1 = any(self.node_biophysics_type[n] in (id_dg, id_hilar) for n in nodes1) if len(nodes1) > 0 else False
+            is_cpg1 = any(self.node_biophysics_type[n] == id_cpg for n in nodes1) if len(nodes1) > 0 else False
+
             for d2 in range(d1 + 1, self.num_domains):
                 nodes2 = self.astrocyte_domains[d2] if d2 < len(self.astrocyte_domains) else []
-                is_retina2 = any(self.node_biophysics_type[n] in (1, 2) for n in nodes2) if len(nodes2) > 0 else False
-                # Müller Glia insulate the retinal partition from somatic astrocyte syncytial diffusion
+                is_retina2 = any(self.node_biophysics_type[n] in (id_photo, id_sac) for n in nodes2) if len(nodes2) > 0 else False
+                is_hippo2 = any(self.node_biophysics_type[n] in (id_dg, id_hilar) for n in nodes2) if len(nodes2) > 0 else False
+                is_cpg2 = any(self.node_biophysics_type[n] == id_cpg for n in nodes2) if len(nodes2) > 0 else False
+
+                # 1. Müller Glia: Retinal partition insulated from non-retinal syncytial diffusion
                 if is_retina1 != is_retina2:
+                    continue
+
+                # 2. Hippocampal Glia Limitans: Hippocampal partition (DG & Hilus) insulated from non-hippocampal diffusion
+                if is_hippo1 != is_hippo2:
+                    continue
+
+                # 3. Locomotor Glial Barrier: CPG oscillator insulated from non-motor domains
+                if is_cpg1 and not is_cpg2 and not self.motor_domain_mask[d2]:
+                    continue
+                if is_cpg2 and not is_cpg1 and not self.motor_domain_mask[d1]:
                     continue
 
                 connected = False

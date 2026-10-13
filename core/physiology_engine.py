@@ -265,11 +265,7 @@ def syncytium_step(
                             domain_ip3[d1] -= diff_ip3
                             domain_ip3[d2] += diff_ip3
                         
-                        # D. Ambient GABA & Adenosine Pools
-                        diff_gaba = (ambient_gaba[d1] - ambient_gaba[d2]) * base_P
-                        ambient_gaba[d1] -= diff_gaba
-                        ambient_gaba[d2] += diff_gaba
-                        
+                        # D. Adenosine Metabolic Pool (Ambient GABA is strictly confined to local microdomains)
                         diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * base_P
                         adenosine_pool[d1] -= diff_ado
                         adenosine_pool[d2] += diff_ado

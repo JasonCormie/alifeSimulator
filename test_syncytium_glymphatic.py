@@ -111,7 +111,7 @@ def test_authentic_syncytial_substrates_open():
     assert domain_potassium[1] > 4.0, "Kir4.1 spatial buffering failed: K+ must diffuse down gradient!"
     assert domain_lactate[1] > 1.0, "ANLS failed: Lactate must shuttle across gap junctions!"
     assert domain_ip3[1] > 0.0, "IP3 diffusion failed: IP3 must diffuse across gap junctions!"
-    assert ambient_gaba[1] > 0.0, "Ambient GABA must diffuse across connected gap junctions!"
+    assert ambient_gaba[1] == 0.0, "Ambient GABA must remain localized to its domain and NOT cross gap junctions!"
 
     print("  ✅ Authentic gap junction substrates successfully diffuse across Connexin 43/30 channels!")
 
