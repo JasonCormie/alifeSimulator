@@ -57,6 +57,14 @@ Evolution progresses through a structured **Phylogenetic Curriculum** (Tiers 0â€
   - `DG_GRANULE_CELL` (Type 3) direct recurrent excitation is severed ($DG \rightarrow DG = 0$), forcing recurrence through the Hilar loop to preserve sparse pattern separation.
   - `CPG_BURST_OSCILLATOR` (Type 5) cannot project ascending connections into the Hippocampus or Retinas.
   - Interocular retinal insulation ensures left and right retinas only project to their respective ipsilateral visual cortex.
+* **Syncytial Partitioning & Glial Barriers:** Astrocytic gap junction networks (`_build_syncytium_matrix`) are partitioned by `node_biophysics_type`:
+  - Retinal MÃ¼ller glia (`ANALOG_PHOTORECEPTOR`, `SAC_DUAL_TRANSMITTER`) form an isolated retinal syncytium.
+  - Hippocampal Glia Limitans isolates `DG_GRANULE_CELL` and `HILAR_MOSSY_CELL` (`CORE1/2/3`) into an exclusive hippocampal loop, blocking gap junctions to `SPINAL_REFLEX` and motor domains.
+  - Locomotor CPG domains (`CPG_BURST_OSCILLATOR`) are decoupled from cognitive and sensory astrocytes.
+* **Amygdala Fear Gating Partitioning:** Amygdala threat-induced ambient GABA pulses are gated via `fear_domains_mask`:
+  - Full Cognitive & Limbic Core (`DG_GRANULE_CELL`, `HILAR_MOSSY_CELL`, `SOMATOSENSORY`, associative interneurons) is transiently suppressed during acute predator panic to halt exploratory overthinking.
+  - Motor actuators (`OUT_*`), Central Pattern Generators (`OUT_M`), Spinal Reflexes (`SPINAL_REFLEX`), and Retinas are strictly excluded, preserving instantaneous escape locomotion.
+  - Disentangled from `neuro_domains_mask`, which remains strictly dedicated to adult neurogenesis in `CORE1` and `CORE2`.
 * **Genomic Parameter Purity:** No hardcoded trait fallbacks are permitted. Ontogenetic milestones (Embryonic duration `physio_dna[18]`, Juvenile duration `physio_dna[19]`) flow strictly from the individual's genome.
 
 ---

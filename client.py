@@ -169,7 +169,7 @@ def main():
         blueprint.motor_domain_mask,
         blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
         circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
-        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask
     )
     print("✅ Local Numba matrix compiled. Ready to stream!")
 
@@ -395,7 +395,7 @@ def main():
                                 blueprint.motor_domain_mask,
                                 blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
                                 circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
-                                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+                                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask
                             )
 
                             # Accumulate exact activations for each motor node (thrusters and OUT_BITE)

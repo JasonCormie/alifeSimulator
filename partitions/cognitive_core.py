@@ -363,7 +363,7 @@ def run_cognitive_core():
                             blueprint.motor_domain_mask,
                             blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
                             circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
-                            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+                            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask
                         )
 
                         # Accumulate actuator activations across sub-steps with serotonin motor damping

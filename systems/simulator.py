@@ -115,7 +115,8 @@ def fast_physics_step(
     # Active Bite Mechanics
     bite_power, has_bite_actuator, idx_bite, bite_force,
     # Phase 5.6 Sleep-Wake & Satiety
-    rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None
+    rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
+    fear_domains_mask=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -246,7 +247,8 @@ def fast_physics_step(
         motor_domain_mask,
         p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, 
         circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
-        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
+        fear_domains_mask
     )
 
     if vlpo_state[0] == 1:
@@ -401,7 +403,8 @@ def run_amortized_headless_kernel(
     syncytium_adjacency, domain_calcium, domain_potassium, domain_lactate, domain_ip3,
     eggs_buffer, eggs_active,
     min_x, max_x, min_y, max_y,
-    food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown
+    food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown,
+    fear_domains_mask=None
 ):
     steps_executed = 0
     is_dead = False
@@ -466,7 +469,8 @@ def run_amortized_headless_kernel(
             circadian_phase, idx_scn,
             tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
             bite_power, has_bite_actuator, idx_bite, bite_force,
-            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
+            fear_domains_mask
         )
 
         if meal_triggered:
@@ -1060,7 +1064,8 @@ class WormEnvironment:
                 self.domain_calcium, self.domain_potassium, self.domain_lactate, self.domain_ip3,
                 self.headless_eggs_buffer, self.headless_eggs_active,
                 min_x, max_x, min_y, max_y,
-                food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown
+                food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown,
+                self.blueprint.fear_domains_mask
             )
 
             self.frames_lived += steps_done
@@ -1201,7 +1206,8 @@ class WormEnvironment:
             self.circadian_phase, self.blueprint.idx_scn, 
             self.blueprint.tactile_sensor_nodes, self.blueprint.tactile_sensor_angles, self.blueprint.tactile_sensor_radii,
             self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force,
-            self.rem_ach, self.satiety_cck, self.satiety_leptin, self.satiety_ghrelin, self.a1_receptors
+            self.rem_ach, self.satiety_cck, self.satiety_leptin, self.satiety_ghrelin, self.a1_receptors,
+            self.blueprint.fear_domains_mask
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door

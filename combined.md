@@ -174,7 +174,7 @@ def main():
         blueprint.motor_domain_mask,
         blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
         circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
-        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask
     )
     print("✅ Local Numba matrix compiled. Ready to stream!")
 
@@ -400,7 +400,7 @@ def main():
                                 blueprint.motor_domain_mask,
                                 blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
                                 circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
-                                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+                                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask
                             )
 
                             # Accumulate exact activations for each motor node (thrusters and OUT_BITE)
@@ -3436,7 +3436,8 @@ def brain_step(
     idx_hunger_hypothalamus, idx_amygdala_bla, idx_amygdala_cea, idx_sated, idx_eye_l, idx_eye_r,
     vlpo_state, idx_pain_l, idx_pain_r, idx_pain_int, motor_domain_mask,
     p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
-    rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None
+    rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
+    fear_domains_mask=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -3703,7 +3704,23 @@ def brain_step(
             perceived_threat = effective_threat * ne_multiplier * serotonin_dampener
         
             if perceived_threat > fear_threshold: 
-                if neuro_domains_mask[d]:
+                is_fear_target = False
+                if fear_domains_mask is not None:
+                    is_fear_target = fear_domains_mask[d]
+                else:
+                    if not motor_domain_mask[d]:
+                        if neuro_domains_mask[d]:
+                            is_fear_target = True
+                        else:
+                            d_start = domain_offsets[d]
+                            d_end = domain_offsets[d + 1]
+                            for ptr in range(d_start, d_end):
+                                b_type = node_biophysics_type[flat_domains[ptr]]
+                                if b_type == 3 or b_type == 4:
+                                    is_fear_target = True
+                                    break
+
+                if is_fear_target:
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.5)
 
         inputs[idx_hunger_hypothalamus] = max(0.0, inputs[idx_hunger_hypothalamus] - 1.0)
@@ -5088,6 +5105,43 @@ class OrganismBlueprint:
         for d in species_data.get("neurogenesis_domains", []):
             if d < len(self.neuro_domains_mask):
                 self.neuro_domains_mask[d] = True
+
+        # 6. Cognitive & Limbic Fear Gating Domains Mask:
+        # Targets the cognitive & hippocampal core (Hippocampus + associative interneurons)
+        # while strictly protecting motor actuators, spinal reflexes, and retinal sensory cells.
+        self.fear_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        id_photo = PROFILE_MAP.get("ANALOG_PHOTORECEPTOR", 1)
+        id_sac = PROFILE_MAP.get("SAC_DUAL_TRANSMITTER", 2)
+        id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
+
+        cog_bounds = species_data.get("microservice_partitions", {}).get("COGNITIVE_CORE", {}).get("nodes", None)
+        sensory_set = set(species_data.get("anatomy", {}).get("sensory", {}).values())
+        reflex_set = set(self.reflex_sensors)
+        motor_set = set(self.motor_nodes)
+
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            # Exclude motor, CPG, and reflex domains
+            if self.motor_domain_mask[d]:
+                continue
+            if any(self.node_biophysics_type[n] == id_cpg for n in d_nodes):
+                continue
+            if any(n in motor_set or n in reflex_set for n in d_nodes):
+                continue
+            # Exclude retinal / visual domains
+            if any(self.node_biophysics_type[n] in (id_photo, id_sac) for n in d_nodes):
+                continue
+            # Exclude pure peripheral sensory receptor domains
+            if any(n in sensory_set for n in d_nodes):
+                continue
+            # If microservice partitions exist, must belong to cognitive core
+            if cog_bounds is not None:
+                if not any(cog_bounds[0] <= n <= cog_bounds[1] for n in d_nodes):
+                    continue
+            self.fear_domains_mask[d] = True
+
+        # Fallback to neuro_domains_mask if no domains matched (legacy blueprints)
+        if not np.any(self.fear_domains_mask):
+            self.fear_domains_mask = self.neuro_domains_mask.copy()
 
         # Dynamic Dale's Principle
         self.node_signs = np.ones(self.num_neurons, dtype=np.float64)
@@ -7621,7 +7675,8 @@ def fast_physics_step(
     # Active Bite Mechanics
     bite_power, has_bite_actuator, idx_bite, bite_force,
     # Phase 5.6 Sleep-Wake & Satiety
-    rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None
+    rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
+    fear_domains_mask=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -7752,7 +7807,8 @@ def fast_physics_step(
         motor_domain_mask,
         p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, 
         circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
-        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
+        fear_domains_mask
     )
 
     if vlpo_state[0] == 1:
@@ -7907,7 +7963,8 @@ def run_amortized_headless_kernel(
     syncytium_adjacency, domain_calcium, domain_potassium, domain_lactate, domain_ip3,
     eggs_buffer, eggs_active,
     min_x, max_x, min_y, max_y,
-    food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown
+    food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown,
+    fear_domains_mask=None
 ):
     steps_executed = 0
     is_dead = False
@@ -7972,7 +8029,8 @@ def run_amortized_headless_kernel(
             circadian_phase, idx_scn,
             tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
             bite_power, has_bite_actuator, idx_bite, bite_force,
-            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
+            fear_domains_mask
         )
 
         if meal_triggered:
@@ -8566,7 +8624,8 @@ class WormEnvironment:
                 self.domain_calcium, self.domain_potassium, self.domain_lactate, self.domain_ip3,
                 self.headless_eggs_buffer, self.headless_eggs_active,
                 min_x, max_x, min_y, max_y,
-                food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown
+                food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown,
+                self.blueprint.fear_domains_mask
             )
 
             self.frames_lived += steps_done
@@ -8707,7 +8766,8 @@ class WormEnvironment:
             self.circadian_phase, self.blueprint.idx_scn, 
             self.blueprint.tactile_sensor_nodes, self.blueprint.tactile_sensor_angles, self.blueprint.tactile_sensor_radii,
             self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force,
-            self.rem_ach, self.satiety_cck, self.satiety_leptin, self.satiety_ghrelin, self.a1_receptors
+            self.rem_ach, self.satiety_cck, self.satiety_leptin, self.satiety_ghrelin, self.a1_receptors,
+            self.blueprint.fear_domains_mask
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door

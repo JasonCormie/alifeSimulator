@@ -322,7 +322,8 @@ def brain_step(
     idx_hunger_hypothalamus, idx_amygdala_bla, idx_amygdala_cea, idx_sated, idx_eye_l, idx_eye_r,
     vlpo_state, idx_pain_l, idx_pain_r, idx_pain_int, motor_domain_mask,
     p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
-    rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None
+    rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
+    fear_domains_mask=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -589,7 +590,23 @@ def brain_step(
             perceived_threat = effective_threat * ne_multiplier * serotonin_dampener
         
             if perceived_threat > fear_threshold: 
-                if neuro_domains_mask[d]:
+                is_fear_target = False
+                if fear_domains_mask is not None:
+                    is_fear_target = fear_domains_mask[d]
+                else:
+                    if not motor_domain_mask[d]:
+                        if neuro_domains_mask[d]:
+                            is_fear_target = True
+                        else:
+                            d_start = domain_offsets[d]
+                            d_end = domain_offsets[d + 1]
+                            for ptr in range(d_start, d_end):
+                                b_type = node_biophysics_type[flat_domains[ptr]]
+                                if b_type == 3 or b_type == 4:
+                                    is_fear_target = True
+                                    break
+
+                if is_fear_target:
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.5)
 
         inputs[idx_hunger_hypothalamus] = max(0.0, inputs[idx_hunger_hypothalamus] - 1.0)

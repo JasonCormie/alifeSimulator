@@ -336,6 +336,43 @@ class OrganismBlueprint:
             if d < len(self.neuro_domains_mask):
                 self.neuro_domains_mask[d] = True
 
+        # 6. Cognitive & Limbic Fear Gating Domains Mask:
+        # Targets the cognitive & hippocampal core (Hippocampus + associative interneurons)
+        # while strictly protecting motor actuators, spinal reflexes, and retinal sensory cells.
+        self.fear_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        id_photo = PROFILE_MAP.get("ANALOG_PHOTORECEPTOR", 1)
+        id_sac = PROFILE_MAP.get("SAC_DUAL_TRANSMITTER", 2)
+        id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
+
+        cog_bounds = species_data.get("microservice_partitions", {}).get("COGNITIVE_CORE", {}).get("nodes", None)
+        sensory_set = set(species_data.get("anatomy", {}).get("sensory", {}).values())
+        reflex_set = set(self.reflex_sensors)
+        motor_set = set(self.motor_nodes)
+
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            # Exclude motor, CPG, and reflex domains
+            if self.motor_domain_mask[d]:
+                continue
+            if any(self.node_biophysics_type[n] == id_cpg for n in d_nodes):
+                continue
+            if any(n in motor_set or n in reflex_set for n in d_nodes):
+                continue
+            # Exclude retinal / visual domains
+            if any(self.node_biophysics_type[n] in (id_photo, id_sac) for n in d_nodes):
+                continue
+            # Exclude pure peripheral sensory receptor domains
+            if any(n in sensory_set for n in d_nodes):
+                continue
+            # If microservice partitions exist, must belong to cognitive core
+            if cog_bounds is not None:
+                if not any(cog_bounds[0] <= n <= cog_bounds[1] for n in d_nodes):
+                    continue
+            self.fear_domains_mask[d] = True
+
+        # Fallback to neuro_domains_mask if no domains matched (legacy blueprints)
+        if not np.any(self.fear_domains_mask):
+            self.fear_domains_mask = self.neuro_domains_mask.copy()
+
         # Dynamic Dale's Principle
         self.node_signs = np.ones(self.num_neurons, dtype=np.float64)
         for i in range(self.num_neurons):

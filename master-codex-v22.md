@@ -304,6 +304,13 @@ While electrical ions in astrocytes spread instantaneously, the physical diffusi
   * Compresses multi-frame slow metabolic balancing into single vectorized operations.
   * Houses the **Fire Door Protocol** to quarantine local domains under acute trauma.
 
+### **7.3 Syncytial Compartmentalization & Glial Barriers**
+Astrocytic gap junctions do not form a single homogeneous pan-cerebral syncytium. To avoid metabolic cross-contamination and prevent inhibitory shunts, `_build_syncytium_matrix` enforces anatomical glial partitions using `node_biophysics_type` and `PROFILE_MAP`:
+* **Müller Glia Compartment:** Retinal domains (`ANALOG_PHOTORECEPTOR`, `SAC_DUAL_TRANSMITTER`) are restricted to an isolated retinal glial syncytium.
+* **Hippocampal Glia Limitans:** Dentate Gyrus and Hilar domains (`DG_GRANULE_CELL`, `HILAR_MOSSY_CELL`: `CORE1`, `CORE2`, `CORE3`) couple exclusively to each other in a dedicated hippocampal triangle, insulated from subcortical reflex (`SPINAL_REFLEX`) and motor networks.
+* **Locomotor CPG Barrier:** Central Pattern Generator and motor domains (`CPG_BURST_OSCILLATOR`, `OUT_*`) buffer among themselves without leaking lactate or ions into upstream sensory or cognitive centers.
+* **Local Ambient GABA Confinement:** Ambient GABA is strictly localized to its home domain and excluded from gap junction diffusion (`diff_gaba = 0`), preventing hippocampal and fear-induced ambient GABA from paralyzing motor steering and spinal reflexes.
+
 ---
 
 ## **Part 8: The "Treasure Map" Sparse Matrix Architecture**
@@ -400,6 +407,14 @@ Derived from comparative synthesis against the 59 research documents in the **Al
 ### **14.2 Astrocytic Syncytium & Gap Junction Realignment**
 * **Separation of Volume Transmission and Gap Junctions:** In `syncytium_step`, monoamines (DA, 5-HT, NE, ACh) are removed from gap junction diffusion loops and routed via extracellular volume transmission.
 * **Authentic Syncytial Substrates:** Gap junctions (Connexin 43/30) route authentic physiological substrates: Potassium spatial buffering ($K^+$ siphoned by Kir4.1 channels down electrochemical gradients to prevent runaway depolarization and seizures), energy substrates (Astrocyte-Neuron Lactate Shuttle - ANLS), and intracellular $\text{IP}_3$.
+* **Local Ambient GABA Confinement:** Ambient GABA is removed from gap junction diffusion loops (`diff_gaba = 0`). Ambient GABA surges from DG/Hilar spiking, amygdalar panic, or sleep atonia are confined locally to their originating domains and cleared via domain-level exponential decay and astrocytic GAT reuptake. This prevents hippocampal and limbic GABA surges from crossing gap junctions into subcortical/spinal reflex domains (`SPINAL_REFLEX`, `CORE4`, `OUT_*`), protecting motor reflex circuits and locomotion from tonic hyperpolarizing paralysis.
+* **Amygdala Fear Gating Partitioning:** Decoupled `fear_domains_mask` from `neuro_domains_mask`:
+  - `neuro_domains_mask` is preserved purely for adult neurogenesis in the Dentate Gyrus (`CORE1` & `CORE2`).
+  - `fear_domains_mask` gates ambient GABA pulses during acute predator terror across the full Cognitive & Limbic Core (`DG_GRANULE_CELL`, `HILAR_MOSSY_CELL`, `SOMATOSENSORY`, and associative interneurons), temporarily arresting exploratory wandering without silencing motor actuators (`OUT_*`), Central Pattern Generators (`OUT_M`), Spinal Reflexes (`SPINAL_REFLEX`), or Retinal photoreceptors.
+* **Biophysics Profile Syncytial Partitioning:** The astrocytic network in `models/organism.py:_build_syncytium_matrix` dynamically partitions gap junctions into insulated glial compartments using `node_biophysics_type`:
+  - *Müller Glia:* Retinal photoreceptors and starburst amacrine cells form an isolated retinal syncytium, decoupled from cortical and subcortical glia.
+  - *Hippocampal Glia Limitans:* `DG_GRANULE_CELL` (Type 3) and `HILAR_MOSSY_CELL` (Type 4) couple strictly to one another (`CORE1` $\leftrightarrow$ `CORE2` $\leftrightarrow$ `CORE3`), eliminating gap junctions to `SPINAL_REFLEX`, `CORE4`, and motor domains.
+  - *Locomotor Glial Barrier:* `CPG_BURST_OSCILLATOR` (Type 5) domains couple exclusively with motor and spinal actuators, preventing motor burst metabolic drain from destabilizing cognitive or sensory glial pools.
 * **Biophysical Fire Door Protocol:** Gap junctions decouple whenever local domain intracellular calcium exceeds the seizure/toxicity threshold (`p_seiz_thresh`) or Norepinephrine exceeds $0.5$, quarantining local excitotoxicity.
 
 ### **14.3 Glymphatic Flush & ARAS Oscillations**
