@@ -229,11 +229,13 @@ class OrganismBlueprint:
             self.named_domains = raw_domains
             self.domain_labels = list(raw_domains.keys())
             self.astrocyte_domains = list(raw_domains.values())
+            self.domain_name_to_idx = {name: i for i, name in enumerate(self.domain_labels)}
         else:
             # Backward compatibility for legacy list-of-lists
             self.named_domains = {f"DOMAIN_{i}": raw_domains[i] for i in range(len(raw_domains))}
             self.domain_labels = [f"DOMAIN_{i}" for i in range(len(raw_domains))]
             self.astrocyte_domains = list(raw_domains)
+            self.domain_name_to_idx = {f"DOMAIN_{i}": i for i in range(len(raw_domains))}
 
         self.num_domains = len(self.astrocyte_domains)
 
@@ -403,15 +405,45 @@ class OrganismBlueprint:
         mask[:, self.sensory_and_cpg_nodes] = 0.0
         np.fill_diagonal(mask, 0.0)
 
-        # Biophysics Profile Isolation:
-        # HILAR_MOSSY_CELL (Type 4) connects strictly and exclusively to/from DG_GRANULE_CELL (Type 3)
-        id_hilar = PROFILE_MAP.get("HILAR_MOSSY_CELL", 4)
+        id_photo = PROFILE_MAP.get("ANALOG_PHOTORECEPTOR", 1)
+        id_sac = PROFILE_MAP.get("SAC_DUAL_TRANSMITTER", 2)
         id_dg = PROFILE_MAP.get("DG_GRANULE_CELL", 3)
+        id_hilar = PROFILE_MAP.get("HILAR_MOSSY_CELL", 4)
+        id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
+
+        # 1. HILAR_MOSSY_CELL (Type 4) connects strictly and exclusively to/from DG_GRANULE_CELL (Type 3)
         hilar_nodes = np.where(self.node_biophysics_type == id_hilar)[0]
         if len(hilar_nodes) > 0:
             non_dg_nodes = np.where(self.node_biophysics_type != id_dg)[0]
             mask[np.ix_(hilar_nodes, non_dg_nodes)] = 0.0
             mask[np.ix_(non_dg_nodes, hilar_nodes)] = 0.0
+
+        # 2. ANALOG_PHOTORECEPTOR (Type 1) strictly projects to SAC_DUAL_TRANSMITTER (Type 2)
+        photo_nodes = np.where(self.node_biophysics_type == id_photo)[0]
+        if len(photo_nodes) > 0:
+            non_sac_nodes = np.where(self.node_biophysics_type != id_sac)[0]
+            mask[np.ix_(photo_nodes, non_sac_nodes)] = 0.0
+
+        # 3. DG_GRANULE_CELL (Type 3): No direct recurrent excitation (recurrence forced through Hilus)
+        dg_nodes = np.where(self.node_biophysics_type == id_dg)[0]
+        if len(dg_nodes) > 0:
+            mask[np.ix_(dg_nodes, dg_nodes)] = 0.0
+
+        # 4. CPG_BURST_OSCILLATOR (Type 5): No ascending projections to Hippocampus or Retinas
+        cpg_nodes = np.where(self.node_biophysics_type == id_cpg)[0]
+        if len(cpg_nodes) > 0:
+            hippo_and_retina = np.where(np.isin(self.node_biophysics_type, [id_dg, id_hilar, id_photo]))[0]
+            mask[np.ix_(cpg_nodes, hippo_and_retina)] = 0.0
+
+        # 5. Interocular Retinal Insulation: Left/Right retinas connect only to ipsilateral visual cortex
+        ret_l = self.named_domains.get("RETINA_L", [])
+        ret_r = self.named_domains.get("RETINA_R", [])
+        vis_l = self.named_domains.get("VISUAL_CORTEX_L", [])
+        vis_r = self.named_domains.get("VISUAL_CORTEX_R", [])
+        if len(ret_l) > 0 and len(vis_r) > 0:
+            mask[np.ix_(ret_l, vis_r)] = 0.0
+        if len(ret_r) > 0 and len(vis_l) > 0:
+            mask[np.ix_(ret_r, vis_l)] = 0.0
 
         return mask.flatten()
 

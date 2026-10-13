@@ -51,7 +51,12 @@ Evolution progresses through a structured **Phylogenetic Curriculum** (Tiers 0â€
 ### 2. Strict Biological Guardrails
 * **Dale's Principle:** Neurons are born strictly Excitatory or Inhibitory and cannot invert their sign across their lifespan.
 * **Anatomical Masking & Blood-Brain Barrier:** Direct sensory-to-motor shortcuts are blocked by `flat_anatomy_mask` (with an intentional nociceptive spinal reflex bypass for instantaneous 1-frame flinches).
-* **Biophysics Profile Connectivity Isolation:** Cells of type `HILAR_MOSSY_CELL` connect strictly and bidirectionally *only* to/from `DG_GRANULE_CELL` nodes. External sensory and motor connections to Hilar cells are strictly masked to zero.
+* **Biophysics Profile Connectivity Isolation:** Strict anatomical masking in `_generate_blood_brain_barrier` enforces biophysical segregation:
+  - `HILAR_MOSSY_CELL` (Type 4) connects strictly and bidirectionally *only* to/from `DG_GRANULE_CELL` (Type 3).
+  - `ANALOG_PHOTORECEPTOR` (Type 1) strictly projects to ipsilateral `SAC_DUAL_TRANSMITTER` (Type 2), blocking non-retinal mGluR6 ON/OFF cascades.
+  - `DG_GRANULE_CELL` (Type 3) direct recurrent excitation is severed ($DG \rightarrow DG = 0$), forcing recurrence through the Hilar loop to preserve sparse pattern separation.
+  - `CPG_BURST_OSCILLATOR` (Type 5) cannot project ascending connections into the Hippocampus or Retinas.
+  - Interocular retinal insulation ensures left and right retinas only project to their respective ipsilateral visual cortex.
 * **Genomic Parameter Purity:** No hardcoded trait fallbacks are permitted. Ontogenetic milestones (Embryonic duration `physio_dna[18]`, Juvenile duration `physio_dna[19]`) flow strictly from the individual's genome.
 
 ---
