@@ -149,6 +149,7 @@ class OrganismBlueprint:
         self.actuator_nodes = []
         self.actuator_angles = []
         self.actuator_forces = []
+        self.actuator_segments = []
         self.actuator_types = []  # 0 = Thruster, 1 = Bite / Mouth Jaw
         self.idx_bite = -1
         self.bite_motor_idx = -1
@@ -163,12 +164,18 @@ class OrganismBlueprint:
             for act_name, cfg in actuators_cfg.items():
                 if act_name in motors:
                     node_id = motors[act_name]
-                    ang = math.radians(float(cfg.get("angle_deg", cfg.get("angle", 0.0))))
-                    frc = float(cfg.get("force", cfg.get("degree_of_force", cfg.get("force_mult", 1.5))))
-                    t_str = str(cfg.get("type", "thruster")).lower()
+                    raw_ang = cfg.get("force_vector_deg", cfg.get("angle_deg", cfg.get("angle", cfg.get("force_vector", 0.0))))
+                    ang = math.radians(float(raw_ang))
 
+                    t_str = str(cfg.get("type", "thruster")).lower()
                     is_bite = ("bite" in t_str) or ("bite" in act_name.lower()) or ("mouth" in t_str)
                     act_type = 1 if is_bite else 0
+
+                    default_frc = 1.0 if is_bite else 1.5
+                    raw_frc = cfg.get("max_torque", cfg.get("torque", cfg.get("force", cfg.get("degree_of_force", cfg.get("force_mult", default_frc)))))
+                    frc = float(raw_frc)
+
+                    seg = int(cfg.get("body_segment", cfg.get("segment", 0)))
 
                     if is_bite:
                         self.idx_bite = node_id
@@ -177,6 +184,7 @@ class OrganismBlueprint:
                     self.actuator_nodes.append(node_id)
                     self.actuator_angles.append(ang)
                     self.actuator_forces.append(frc)
+                    self.actuator_segments.append(seg)
                     self.actuator_types.append(act_type)
 
         # Fallback for schemas without morphology.actuators (e.g. species_org_v1.json)
@@ -188,16 +196,19 @@ class OrganismBlueprint:
                     self.actuator_nodes.append(node_id)
                     self.actuator_angles.append(0.0)
                     self.actuator_forces.append(1.0)
+                    self.actuator_segments.append(0)
                     self.actuator_types.append(1)
                 elif node_id in self.motor_l:
                     self.actuator_nodes.append(node_id)
                     self.actuator_angles.append(math.radians(-145.0))
                     self.actuator_forces.append(1.5)
+                    self.actuator_segments.append(0)
                     self.actuator_types.append(0)
                 elif node_id in self.motor_r:
                     self.actuator_nodes.append(node_id)
                     self.actuator_angles.append(math.radians(145.0))
                     self.actuator_forces.append(1.5)
+                    self.actuator_segments.append(0)
                     self.actuator_types.append(0)
 
         # Identify bite position inside motor_nodes array
@@ -220,6 +231,7 @@ class OrganismBlueprint:
         self.actuator_nodes = np.array(self.actuator_nodes, dtype=np.int32)
         self.actuator_angles = np.array(self.actuator_angles, dtype=np.float64)
         self.actuator_forces = np.array(self.actuator_forces, dtype=np.float64)
+        self.actuator_segments = np.array(self.actuator_segments, dtype=np.int32)
         self.actuator_types = np.array(self.actuator_types, dtype=np.int32)
 
         # 3. Load Astrocytes & Flatten for Numba
