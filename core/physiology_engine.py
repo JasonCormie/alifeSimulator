@@ -519,6 +519,15 @@ def brain_step(
             elif b_type == 2:
                 # Starburst Amacrine Cells: Local dendritic Ca2+ influx at synaptic varicosities
                 calcium[i] += calcium_spike * 0.40
+            elif b_type == 6:
+                # SC_WFV_LOOMING: Rapid visual burst calcium influx
+                calcium[i] += calcium_spike * 0.50
+            elif b_type == 7:
+                # SC_PREMOTOR_VECTOR: Robust premotor burst calcium turnover
+                calcium[i] += calcium_spike * 0.60
+            elif b_type == 8:
+                # SC_FIXATION_OPN: Low continuous pacemaker calcium turnover
+                calcium[i] += calcium_spike * 0.25
             else:
                 calcium[i] += calcium_spike
 
@@ -557,6 +566,11 @@ def brain_step(
             elif b_type == 1:
                 # Photoreceptor ribbon synapse: non-potentiated continuous tonic release with EAAT5 negative feedback
                 release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i]
+            elif b_type == 7:
+                # SC_PREMOTOR_VECTOR: Short-Term Facilitation (Buildup into Burst)
+                # Repetitive premotor drive facilitates release probability
+                u_premotor = 0.15 + 0.85 * (calcium[i] / (calcium[i] + 0.35))
+                release_attempt = activations[i] * u_premotor * vesicles[i]
             else:
                 potentiation = 1.0 + calcium[i]
                 release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i] * potentiation
@@ -624,6 +638,20 @@ def brain_step(
         inputs[idx_pain_r] = 0.0
 
 # ====================================================================
+    # 2.9 COROLLARY DISCHARGE & SACCADIC SUPPRESSION
+    # ====================================================================
+    # When motor actuators and steering circuits fire, an ascending inhibitory
+    # efference copy dampens retinal/visual sensitivity and looming excitability
+    # to eliminate false-positive panic from self-generated optic flow.
+    motor_activity = 0.0
+    for idx_n in range(num_neurons):
+        d_n = node_to_domain[idx_n]
+        if motor_domain_mask[d_n]:
+            motor_activity += abs(activations[idx_n])
+
+    cd_suppression = min(1.0, motor_activity * 0.15)
+
+# ====================================================================
     # 3. FORWARD PASS (Matrix Multiplication & Spiking Threshold)
     # ====================================================================
     for i in range(num_neurons):
@@ -647,10 +675,14 @@ def brain_step(
 
         # Müller Glia Direct Optical Waveguiding & Inverted Photoreceptor Dark Current
         if b_type == 1:
-            eff_photons = min(1.0, inputs[i] * 1.15)
+            raw_photons = min(1.0, inputs[i] * 1.15)
+            eff_photons = max(0.0, raw_photons - (0.35 * cd_suppression))
             # Constitutive inward dark current maintains depolarized state (1.0) in darkness;
             # Photic stimulation (rhodopsin -> transducin -> PDE -> cGMP hydrolysis) causes graded hyperpolarization.
             signal_in = 1.0 - eff_photons
+        elif b_type == 6:
+            # Superficial looming detector: inhibitory corollary discharge dampens self-motion optical slip
+            signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression)) * a1_attenuation
         else:
             signal_in = (inputs[i] + noise_val - inhibition) * a1_attenuation
         
@@ -837,6 +869,51 @@ def brain_step(
                 next_activations[i] = 1.0
                 refractory_timers[i] = 1.0
                 neuron_fatigue[i] = min(0.8, neuron_fatigue[i] + 0.20)  # High fatigue accumulation
+            else:
+                next_activations[i] = 0.0
+
+        elif b_type == 6:
+            # --- SC_WFV_LOOMING (Superficial Wide-Field Vertical Looming Detector) ---
+            # Non-linear dendritic coincidence detection tuned to rapid visual expansion.
+            # Supralinear summation of converging visual inputs:
+            wfv_drive = signal_in
+            if signal_in > 0.0:
+                wfv_drive = signal_in * (1.0 + 0.8 * min(2.0, signal_in))
+            wfv_thresh = (p_act_thresh * 1.1) + neuron_fatigue[i]
+            if wfv_drive > wfv_thresh:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 1.0
+                neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
+                if not is_asleep:
+                    adenosine_pool[d] += 0.04
+            else:
+                next_activations[i] = 0.0
+
+        elif b_type == 7:
+            # --- SC_PREMOTOR_VECTOR (Intermediate Buildup & Burst Generator) ---
+            # Multimodal sensorimotor integration nodes held under tonic GABA clamping.
+            # When released or sensory evidence crosses threshold, triggers high-frequency burst.
+            premotor_thresh = (p_act_thresh * 1.25) + neuron_fatigue[i]
+            if signal_in > premotor_thresh:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 1.0
+                neuron_fatigue[i] = min(0.5, neuron_fatigue[i] + 0.08)
+                if not is_asleep:
+                    adenosine_pool[d] += 0.05
+            else:
+                next_activations[i] = 0.0
+
+        elif b_type == 8:
+            # --- SC_FIXATION_OPN (Rostral Fixation / Omnipause Gate Neurons) ---
+            # Spontaneous tonic baseline pacemaking during quiet cruising/fixation.
+            # Inhibited only when incoming target salience or looming drive overcomes tonic clamp.
+            # In the absence of strong hyperpolarizing inhibition (signal_in > -0.25), OPN fires continuously.
+            opn_clamp_broken = signal_in < -0.25
+            if not opn_clamp_broken and not is_asleep:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 1.0
+                # Tonic pacemakers have negligible spike fatigue to sustain relentless clamping
+                neuron_fatigue[i] = 0.0
             else:
                 next_activations[i] = 0.0
 

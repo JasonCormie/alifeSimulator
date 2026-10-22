@@ -34,7 +34,10 @@ PROFILE_MAP = {
     "SAC_DUAL_TRANSMITTER": 2,
     "DG_GRANULE_CELL": 3,
     "HILAR_MOSSY_CELL": 4,
-    "CPG_BURST_OSCILLATOR": 5
+    "CPG_BURST_OSCILLATOR": 5,
+    "SC_WFV_LOOMING": 6,
+    "SC_PREMOTOR_VECTOR": 7,
+    "SC_FIXATION_OPN": 8
 }
 
 class OrganismBlueprint:
@@ -572,6 +575,64 @@ class OrganismBlueprint:
         if len(ret_r) > 0 and len(vis_l) > 0:
             mask[np.ix_(ret_r, vis_l)] = 0.0
 
+        id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
+        id_sc_premotor = PROFILE_MAP.get("SC_PREMOTOR_VECTOR", 7)
+        id_sc_opn = PROFILE_MAP.get("SC_FIXATION_OPN", 8)
+
+        # 6. SC_WFV_LOOMING (Type 6): Superficial looming detector
+        # - Masked to 0.0 against direct motor actuators (OUT_L, OUT_R, OUT_M, OUT_BITE)
+        #   (Must route via intermediate/deep SC_PREMOTOR_VECTOR or AMYGDALA)
+        # - Direct projections to OUT_BITE strictly masked to 0.0 (looming shadow cannot trigger bite)
+        # - Ascending noise to Hippocampus (DG Type 3, Hilar Type 4) masked to 0.0
+        wfv_nodes = np.where(self.node_biophysics_type == id_sc_wfv)[0]
+        if len(wfv_nodes) > 0:
+            if len(self.motor_nodes) > 0:
+                mask[np.ix_(wfv_nodes, self.motor_nodes)] = 0.0
+            if self.idx_bite != -1:
+                mask[wfv_nodes, self.idx_bite] = 0.0
+            hippo_nodes = np.where(np.isin(self.node_biophysics_type, [id_dg, id_hilar]))[0]
+            if len(hippo_nodes) > 0:
+                mask[np.ix_(wfv_nodes, hippo_nodes)] = 0.0
+
+        # 7. SC_PREMOTOR_VECTOR (Type 7): Intermediate/deep burst generator
+        # - Drives motor actuators directly (1.0)
+        # - Ascending projections to Hippocampus (DG & Hilus) masked to 0.0 (protects DG pattern separation from motor noise)
+        # - Ascending projections back to superficial visual/retinal layers: Excitatory (+1) blocked (0.0),
+        #   Inhibitory (-1) corollary discharge interneurons permitted (1.0)
+        premotor_nodes = np.where(self.node_biophysics_type == id_sc_premotor)[0]
+        if len(premotor_nodes) > 0:
+            if len(self.motor_nodes) > 0:
+                mask[np.ix_(premotor_nodes, self.motor_nodes)] = 1.0
+            hippo_nodes = np.where(np.isin(self.node_biophysics_type, [id_dg, id_hilar]))[0]
+            if len(hippo_nodes) > 0:
+                mask[np.ix_(premotor_nodes, hippo_nodes)] = 0.0
+            visual_nodes = np.where(np.isin(self.node_biophysics_type, [id_photo, id_sac, id_sc_wfv]))[0]
+            if len(visual_nodes) > 0:
+                for pn in premotor_nodes:
+                    if self.node_signs[pn] > 0:
+                        mask[pn, visual_nodes] = 0.0
+
+        # 8. SC_FIXATION_OPN (Type 8): Omnipause neurons
+        # - Mutually inhibitory with SC_PREMOTOR_VECTOR (Type 7) to hold turning in check during fixation
+        # - Direct excitatory access to OUT_BITE, motor thrusters, or AMYGDALA masked to 0.0
+        # - Ascending noise to Hippocampus masked to 0.0
+        opn_nodes = np.where(self.node_biophysics_type == id_sc_opn)[0]
+        if len(opn_nodes) > 0:
+            if len(self.motor_nodes) > 0:
+                mask[np.ix_(opn_nodes, self.motor_nodes)] = 0.0
+            if self.idx_bite != -1:
+                mask[opn_nodes, self.idx_bite] = 0.0
+            if self.idx_amygdala_bla != -1:
+                mask[opn_nodes, self.idx_amygdala_bla] = 0.0
+            if self.idx_amygdala_cea != -1:
+                mask[opn_nodes, self.idx_amygdala_cea] = 0.0
+            hippo_nodes = np.where(np.isin(self.node_biophysics_type, [id_dg, id_hilar]))[0]
+            if len(hippo_nodes) > 0:
+                mask[np.ix_(opn_nodes, hippo_nodes)] = 0.0
+            if len(premotor_nodes) > 0:
+                mask[np.ix_(opn_nodes, premotor_nodes)] = 1.0
+                mask[np.ix_(premotor_nodes, opn_nodes)] = 1.0
+
         return mask.flatten()
 
     def _build_distance_buffer(self, species_data):
@@ -683,6 +744,9 @@ class OrganismBlueprint:
         id_dg = PROFILE_MAP.get("DG_GRANULE_CELL", 3)
         id_hilar = PROFILE_MAP.get("HILAR_MOSSY_CELL", 4)
         id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
+        id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
+        id_sc_premotor = PROFILE_MAP.get("SC_PREMOTOR_VECTOR", 7)
+        id_sc_opn = PROFILE_MAP.get("SC_FIXATION_OPN", 8)
 
         motor_bounds = self.raw_json.get("microservice_partitions", {}).get("MOTOR_HUB", {}).get("nodes", None)
         if motor_bounds is not None and len(motor_bounds) >= 2:
