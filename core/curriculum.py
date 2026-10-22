@@ -83,11 +83,31 @@ class Curriculum:
         if isinstance(domain_names, str):
             domain_names = [domain_names]
 
-        selected = []
+        # Domain alias resolution for seamless compatibility between legacy (v7_3) and modern (v8+) schemas
+        resolved_domains = []
         for d_name in domain_names:
-            if d_name not in self.domain_hidden_pools:
-                print(f"⚠️ Warning: Domain '{d_name}' not found in blueprint.")
-                continue
+            if d_name in self.domain_hidden_pools:
+                resolved_domains.append(d_name)
+            elif d_name == "SENSORY":
+                for alt in ["OLFACTORY", "THERMAL"]:
+                    if alt in self.domain_hidden_pools and alt not in resolved_domains:
+                        resolved_domains.append(alt)
+            elif d_name == "SOMATOSENSORY":
+                for alt in ["AMYGDALA", "INTERO"]:
+                    if alt in self.domain_hidden_pools and alt not in resolved_domains:
+                        resolved_domains.append(alt)
+            elif d_name == "OLFACTORY" and "SENSORY" in self.domain_hidden_pools:
+                if "SENSORY" not in resolved_domains:
+                    resolved_domains.append("SENSORY")
+            elif d_name == "THERMAL" and "SENSORY" in self.domain_hidden_pools:
+                if "SENSORY" not in resolved_domains:
+                    resolved_domains.append("SENSORY")
+            else:
+                # If domain is not in the blueprint, ignore silently if it has no interneurons
+                pass
+
+        selected = []
+        for d_name in resolved_domains:
             pool = self.domain_hidden_pools[d_name]
             start_idx = int(len(pool) * start_ratio)
             end_idx = int(len(pool) * end_ratio)

@@ -42,7 +42,10 @@
         "CORE1": "DG_GRANULE_CELL",
         "CORE2": "DG_GRANULE_CELL",
         "CORE3": "HILAR_MOSSY_CELL",
-        "CORE4": "CANONICAL_LIF",
+        "GEN1": "CANONICAL_LIF",
+        "GEN2": "CANONICAL_LIF",
+        "GEN3": "CANONICAL_LIF",
+        "SOMA1": "CANONICAL_LIF",
         "THERMAL": "CANONICAL_LIF",
         "OLFACTORY": "CANONICAL_LIF",
         "SPINAL_REFLEX": "CANONICAL_LIF",
@@ -681,22 +684,6 @@
 		516,548,580,612,644,676,708,740,772,804,836,
 		517,549,581,613,645,677,709,741,773,805,837
         ],
-        "GEN4": [
-
-        ],
-        "SOMA2": [
-
-        ],
-
-        "CORE4": [
-
-        ],
-        "GEN5": [
-
-        ],
-        "SOMA3": [
-
-        ],
         "OUT_L": [
             883,884,915,916,947,948
             
@@ -706,12 +693,6 @@
         ],
         "OUT_R": [
             888,889,920,921,952,953
-        ],
-        "GEN6": [
-
-        ],
-        "SOMA4": [
-
         ]
     },
     "motor_groupings": {
@@ -728,6 +709,7 @@
 		"TOUCH_L",
 		"TOUCH_M_L",
 		"TOUCH_M_R",
+		"TOUCH_R",
 		"PAIN_L",
 		"PAIN_R"
     ],

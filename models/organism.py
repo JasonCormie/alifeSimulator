@@ -433,6 +433,10 @@ class OrganismBlueprint:
             # Exclude pure peripheral sensory receptor domains
             if any(n in sensory_set for n in d_nodes):
                 continue
+            # Exclude dedicated Amygdala domain from fear GABA autoinhibition
+            d_label = self.domain_labels[d] if d < len(self.domain_labels) else ""
+            if "AMYGDALA" in d_label.upper():
+                continue
             # If microservice partitions exist, must belong to cognitive core
             if cog_bounds is not None:
                 if not any(cog_bounds[0] <= n <= cog_bounds[1] for n in d_nodes):
@@ -587,6 +591,20 @@ class OrganismBlueprint:
         id_hilar = PROFILE_MAP.get("HILAR_MOSSY_CELL", 4)
         id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
 
+        motor_bounds = self.raw_json.get("microservice_partitions", {}).get("MOTOR_HUB", {}).get("nodes", None)
+        if motor_bounds is not None and len(motor_bounds) >= 2:
+            try:
+                motor_bounds = (int(motor_bounds[0]), int(motor_bounds[1]))
+            except (ValueError, TypeError):
+                motor_bounds = None
+
+        def is_motor(d, nodes):
+            if self.motor_domain_mask[d]:
+                return True
+            if motor_bounds is not None and len(nodes) > 0:
+                return all(motor_bounds[0] <= n <= motor_bounds[1] for n in nodes)
+            return False
+
         for d1 in range(self.num_domains):
             nodes1 = self.astrocyte_domains[d1] if d1 < len(self.astrocyte_domains) else []
             is_retina1 = any(self.node_biophysics_type[n] in (id_photo, id_sac) for n in nodes1) if len(nodes1) > 0 else False
@@ -608,9 +626,9 @@ class OrganismBlueprint:
                     continue
 
                 # 3. Locomotor Glial Barrier: CPG oscillator insulated from non-motor domains
-                if is_cpg1 and not is_cpg2 and not self.motor_domain_mask[d2]:
+                if is_cpg1 and not is_cpg2 and not is_motor(d2, nodes2):
                     continue
-                if is_cpg2 and not is_cpg1 and not self.motor_domain_mask[d1]:
+                if is_cpg2 and not is_cpg1 and not is_motor(d1, nodes1):
                     continue
 
                 connected = False
