@@ -90,7 +90,10 @@
             "OUT_R_1": 1007
         }
     },
-    "neurogenesis_domains": [6, 9],
+    "neurogenesis_domains": [
+        "CORE1",
+        "CORE2"
+    ],
     "astrocyte_domains": {
         "RETINA_L": [
             0,
@@ -1161,21 +1164,21 @@
     },
     "motor_groupings": {
         "LEFT": [
-            992,
-            993
+            "OUT_L_1",
+            "OUT_L_2"
         ],
         "RIGHT": [
-            1006,
-            1007
+            "OUT_R_2",
+            "OUT_R_1"
         ]
     },
     "reflex_sensors": [
-        897,
-        904,
-        905,
-        910,
-        901,
-        908
+        "TOUCH_L",
+        "TOUCH_M_L",
+        "TOUCH_M_R",
+        "TOUCH_R",
+        "PAIN_L",
+        "PAIN_R"
     ],
     "morphology": {
         "head_radius": 12.0,

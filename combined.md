@@ -4833,27 +4833,44 @@ class OrganismBlueprint:
         sensory = anatomy.get("sensory", {})
         intero = anatomy.get("interoception", {})
 
-        self.motor_nodes = list(motors.values())
+        # Unified anatomy map: maps string labels to integer neuron indices
+        self.anatomy_map = {}
+        for category in ["sensory", "interoception", "motors"]:
+            for name, idx in anatomy.get(category, {}).items():
+                if isinstance(idx, (int, np.integer)):
+                    self.anatomy_map[name] = int(idx)
+
+        self.motor_nodes = [self.resolve_node_id(v) for v in motors.values() if self.resolve_node_id(v) >= 0]
         # ---> DYNAMIC RETINA EXPANSION <---
-        self.sensory_and_cpg_nodes = list(intero.values())
-        for name, idx in sensory.items():
-            if "EYE" in name:
-                # Auto-expand into a full 64-node stereoscopic array
-                self.sensory_and_cpg_nodes.extend(range(idx, idx + 64))
-            else:
-                self.sensory_and_cpg_nodes.append(idx)
+        self.sensory_and_cpg_nodes = [self.resolve_node_id(v) for v in intero.values() if self.resolve_node_id(v) >= 0]
+        for name, idx_val in sensory.items():
+            idx = self.resolve_node_id(idx_val)
+            if idx >= 0:
+                if "EYE" in name:
+                    # Auto-expand into a full 64-node stereoscopic array
+                    self.sensory_and_cpg_nodes.extend(range(idx, idx + 64))
+                else:
+                    self.sensory_and_cpg_nodes.append(idx)
 
         # Dynamic Reflex Sensors detection (Pain / Touch bypasses the brain)
         detected_reflex = []
-        for name, idx in sensory.items():
-            if "PAIN" in name or "TOUCH" in name:
+        for name, idx_val in sensory.items():
+            idx = self.resolve_node_id(idx_val)
+            if idx >= 0 and ("PAIN" in name or "TOUCH" in name):
                 detected_reflex.append(idx)
-        for name, idx in intero.items():
-            if "PAIN" in name:
+        for name, idx_val in intero.items():
+            idx = self.resolve_node_id(idx_val)
+            if idx >= 0 and "PAIN" in name:
                 detected_reflex.append(idx)
 
-        # Allow explicit override from JSON if provided, otherwise preserve detected reflex sensors
-        self.reflex_sensors = species_data.get("reflex_sensors", detected_reflex)
+        # Allow explicit override from JSON if provided (labels or integer IDs), otherwise preserve detected reflex sensors
+        raw_reflex = species_data.get("reflex_sensors", detected_reflex)
+        resolved_reflex = []
+        for item in raw_reflex:
+            node_idx = self.resolve_node_id(item)
+            if 0 <= node_idx < self.num_neurons:
+                resolved_reflex.append(node_idx)
+        self.reflex_sensors = list(dict.fromkeys(resolved_reflex))
 
         # Clamp all node arrays to valid neuron indices (< self.num_neurons)
         self.sensory_and_cpg_nodes = [n for n in self.sensory_and_cpg_nodes if 0 <= n < self.num_neurons]
@@ -4861,8 +4878,8 @@ class OrganismBlueprint:
         self.reflex_sensors = [n for n in self.reflex_sensors if 0 <= n < self.num_neurons]
 
         # Thermal receptors
-        hot_nodes = [idx for name, idx in sensory.items() if "TEMP_HOT" in name]
-        cold_nodes = [idx for name, idx in sensory.items() if "TEMP_COLD" in name]
+        hot_nodes = [self.resolve_node_id(idx) for name, idx in sensory.items() if "TEMP_HOT" in name and self.resolve_node_id(idx) >= 0]
+        cold_nodes = [self.resolve_node_id(idx) for name, idx in sensory.items() if "TEMP_COLD" in name and self.resolve_node_id(idx) >= 0]
         self.hot_sensor_indices = np.array(hot_nodes if hot_nodes else [-1], dtype=np.int64)
         self.cold_sensor_indices = np.array(cold_nodes if cold_nodes else [-1], dtype=np.int64)
 
@@ -4885,34 +4902,34 @@ class OrganismBlueprint:
         self.tactile_sensor_radii = np.array(tactile_radii if tactile_radii else [1.0], dtype=np.float64)
 
         # Strict Specific Organ Indices
-        self.idx_hunger_hypothalamus = intero.get("HUNGER_HYPOTHALAMUS", 2)
-        self.idx_sated = intero.get("SATED", 10)
-        self.idx_pain_int = intero.get("PAIN_INT", 14)
-        self.idx_stomach_cramp = intero.get("STOMACH_CRAMP", 18)
-        self.idx_amygdala_bla = intero.get("AMYGDALA_BLA", 4)
-        self.idx_amygdala_cea = intero.get("AMYGDALA_CEA", 5)
-        self.idx_cpg_pacemaker = intero.get("CPG_PACEMAKER", 42)
-        self.idx_scn = intero.get("SCN_CLOCK", 43)
+        self.idx_hunger_hypothalamus = self.resolve_node_id(intero.get("HUNGER_HYPOTHALAMUS", 2))
+        self.idx_sated = self.resolve_node_id(intero.get("SATED", 10))
+        self.idx_pain_int = self.resolve_node_id(intero.get("PAIN_INT", 14))
+        self.idx_stomach_cramp = self.resolve_node_id(intero.get("STOMACH_CRAMP", 18))
+        self.idx_amygdala_bla = self.resolve_node_id(intero.get("AMYGDALA_BLA", 4))
+        self.idx_amygdala_cea = self.resolve_node_id(intero.get("AMYGDALA_CEA", 5))
+        self.idx_cpg_pacemaker = self.resolve_node_id(intero.get("CPG_PACEMAKER", 42))
+        self.idx_scn = self.resolve_node_id(intero.get("SCN_CLOCK", 43))
 
-        self.idx_eye_l = sensory.get("EYE_L", 25)
-        self.idx_eye_r = sensory.get("EYE_R", 33)
-        self.idx_pain_l = sensory.get("PAIN_L", 9)
-        self.idx_pain_r = sensory.get("PAIN_R", 49)
-        self.idx_touch_l = sensory.get("TOUCH_L", 1)
-        self.idx_touch_r = sensory.get("TOUCH_R", 57)
-        self.idx_smell_food_l_1 = sensory.get("SMELL_FOOD_L_1", 0)
-        self.idx_smell_food_r_1 = sensory.get("SMELL_FOOD_R_1", 48)
-        self.idx_smell_food_l_2 = sensory.get("SMELL_FOOD_L_2", 1)
-        self.idx_smell_food_r_2 = sensory.get("SMELL_FOOD_R_2", 56)
-        self.idx_smell_bird_l_1 = sensory.get("SMELL_BIRD_L_1", 16)
-        self.idx_smell_bird_r_1 = sensory.get("SMELL_BIRD_R_1", 32)
-        self.idx_smell_bird_r_2 = sensory.get("SMELL_BIRD_R_2", 40)
+        self.idx_eye_l = self.resolve_node_id(sensory.get("EYE_L", 25))
+        self.idx_eye_r = self.resolve_node_id(sensory.get("EYE_R", 33))
+        self.idx_pain_l = self.resolve_node_id(sensory.get("PAIN_L", 9))
+        self.idx_pain_r = self.resolve_node_id(sensory.get("PAIN_R", 49))
+        self.idx_touch_l = self.resolve_node_id(sensory.get("TOUCH_L", 1))
+        self.idx_touch_r = self.resolve_node_id(sensory.get("TOUCH_R", 57))
+        self.idx_smell_food_l_1 = self.resolve_node_id(sensory.get("SMELL_FOOD_L_1", 0))
+        self.idx_smell_food_r_1 = self.resolve_node_id(sensory.get("SMELL_FOOD_R_1", 48))
+        self.idx_smell_food_l_2 = self.resolve_node_id(sensory.get("SMELL_FOOD_L_2", 1))
+        self.idx_smell_food_r_2 = self.resolve_node_id(sensory.get("SMELL_FOOD_R_2", 56))
+        self.idx_smell_bird_l_1 = self.resolve_node_id(sensory.get("SMELL_BIRD_L_1", 16))
+        self.idx_smell_bird_r_1 = self.resolve_node_id(sensory.get("SMELL_BIRD_R_1", 32))
+        self.idx_smell_bird_r_2 = self.resolve_node_id(sensory.get("SMELL_BIRD_R_2", 40))
 
         # Dual Muscle outputs
-        self.idx_out_l_1 = motors.get("OUT_L_1", 23)
-        self.idx_out_l_2 = motors.get("OUT_L_2", 31)
-        self.idx_out_r_1 = motors.get("OUT_R_1", 39)
-        self.idx_out_r_2 = motors.get("OUT_R_2", 47)
+        self.idx_out_l_1 = self.resolve_node_id(motors.get("OUT_L_1", 23))
+        self.idx_out_l_2 = self.resolve_node_id(motors.get("OUT_L_2", 31))
+        self.idx_out_r_1 = self.resolve_node_id(motors.get("OUT_R_1", 39))
+        self.idx_out_r_2 = self.resolve_node_id(motors.get("OUT_R_2", 47))
 
         # 2. Parse Morphological Actuators (Thrust, Vector Placements, Forces & Mouth Jaw)
         actuators_cfg = morphology.get("actuators", {})
@@ -4926,8 +4943,12 @@ class OrganismBlueprint:
         self.bite_force = 1.0
 
         motor_groupings = species_data.get("motor_groupings", {})
-        self.motor_l = np.array(motor_groupings.get("LEFT", []), dtype=np.int32)
-        self.motor_r = np.array(motor_groupings.get("RIGHT", []), dtype=np.int32)
+        raw_motor_l = motor_groupings.get("LEFT", [])
+        raw_motor_r = motor_groupings.get("RIGHT", [])
+        resolved_l = [self.resolve_node_id(m) for m in raw_motor_l if self.resolve_node_id(m) >= 0]
+        resolved_r = [self.resolve_node_id(m) for m in raw_motor_r if self.resolve_node_id(m) >= 0]
+        self.motor_l = np.array(resolved_l, dtype=np.int32)
+        self.motor_r = np.array(resolved_r, dtype=np.int32)
 
         # Check explicit actuator configs in morphology
         if actuators_cfg:
@@ -5008,15 +5029,23 @@ class OrganismBlueprint:
         raw_domains = species_data.get("astrocyte_domains", {})
 
         if isinstance(raw_domains, dict):
-            self.named_domains = raw_domains
-            self.domain_labels = list(raw_domains.keys())
-            self.astrocyte_domains = list(raw_domains.values())
+            resolved_named = {}
+            for dom_name, nodes in raw_domains.items():
+                res_nodes = []
+                for n in nodes:
+                    n_idx = self.resolve_node_id(n)
+                    if 0 <= n_idx < self.num_neurons:
+                        res_nodes.append(n_idx)
+                resolved_named[dom_name] = res_nodes
+            self.named_domains = resolved_named
+            self.domain_labels = list(resolved_named.keys())
+            self.astrocyte_domains = list(resolved_named.values())
             self.domain_name_to_idx = {name: i for i, name in enumerate(self.domain_labels)}
         else:
             # Backward compatibility for legacy list-of-lists
-            self.named_domains = {f"DOMAIN_{i}": raw_domains[i] for i in range(len(raw_domains))}
+            self.named_domains = {f"DOMAIN_{i}": [self.resolve_node_id(n) for n in raw_domains[i] if self.resolve_node_id(n) >= 0] for i in range(len(raw_domains))}
             self.domain_labels = [f"DOMAIN_{i}" for i in range(len(raw_domains))]
-            self.astrocyte_domains = list(raw_domains)
+            self.astrocyte_domains = list(self.named_domains.values())
             self.domain_name_to_idx = {f"DOMAIN_{i}": i for i in range(len(raw_domains))}
 
         self.num_domains = len(self.astrocyte_domains)
@@ -5105,18 +5134,25 @@ class OrganismBlueprint:
         # Iterate through sensory, interoception, motor, etc.
         for category, mappings in species_data.get("anatomy", {}).items():
             for node_name, node_val in mappings.items():
-                # Ensure we only grab direct integer indices
-                if isinstance(node_val, int): 
+                node_idx = self.resolve_node_id(node_val)
+                if 0 <= node_idx < self.num_neurons:
                     if "EYE" in node_name:
                         # Protect the entire array from Apoptosis
-                        self.protected_nodes_mask[node_val : node_val + 64] = True
+                        self.protected_nodes_mask[node_idx : node_idx + 64] = True
                     else:
-                        self.protected_nodes_mask[node_val] = True
+                        self.protected_nodes_mask[node_idx] = True
+
+        # Support explicit protected_nodes list from JSON (labels or integer IDs)
+        for p in species_data.get("protected_nodes", []):
+            p_idx = self.resolve_node_id(p)
+            if 0 <= p_idx < self.num_neurons:
+                self.protected_nodes_mask[p_idx] = True
 
         self.neuro_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
         for d in species_data.get("neurogenesis_domains", []):
-            if d < len(self.neuro_domains_mask):
-                self.neuro_domains_mask[d] = True
+            d_idx = self.resolve_domain_idx(d)
+            if 0 <= d_idx < len(self.neuro_domains_mask):
+                self.neuro_domains_mask[d_idx] = True
 
         # 6. Cognitive & Limbic Fear Gating Domains Mask:
         # Targets the cognitive & hippocampal core (Hippocampus + associative interneurons)
@@ -5127,7 +5163,29 @@ class OrganismBlueprint:
         id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
 
         cog_bounds = species_data.get("microservice_partitions", {}).get("COGNITIVE_CORE", {}).get("nodes", None)
-        sensory_set = set(species_data.get("anatomy", {}).get("sensory", {}).values())
+        if cog_bounds is not None and len(cog_bounds) >= 2:
+            low_b = cog_bounds[0]
+            high_b = cog_bounds[1]
+            if isinstance(low_b, str):
+                if low_b in self.anatomy_map:
+                    low_b = self.anatomy_map[low_b]
+                elif low_b in self.named_domains and len(self.named_domains[low_b]) > 0:
+                    low_b = min(self.named_domains[low_b])
+                elif low_b.isdigit():
+                    low_b = int(low_b)
+            if isinstance(high_b, str):
+                if high_b in self.anatomy_map:
+                    high_b = self.anatomy_map[high_b]
+                elif high_b in self.named_domains and len(self.named_domains[high_b]) > 0:
+                    high_b = max(self.named_domains[high_b])
+                elif high_b.isdigit():
+                    high_b = int(high_b)
+            try:
+                cog_bounds = (int(low_b), int(high_b))
+            except (ValueError, TypeError):
+                cog_bounds = None
+
+        sensory_set = set([self.resolve_node_id(v) for v in species_data.get("anatomy", {}).get("sensory", {}).values()])
         reflex_set = set(self.reflex_sensors)
         motor_set = set(self.motor_nodes)
 
@@ -5200,6 +5258,28 @@ class OrganismBlueprint:
         self.bots_sensor_nodes = np.array(bots_nodes, dtype=np.int32)
         self.bots_sensor_angles = np.array(bots_angles, dtype=np.float64)
         self.bots_sensor_radii = np.array(bots_radii, dtype=np.float64)
+
+    def resolve_node_id(self, val):
+        """Resolves an anatomical node label (e.g. 'OUT_L_1') or integer index to a valid neuron index."""
+        if isinstance(val, (int, np.integer)):
+            return int(val)
+        if isinstance(val, str):
+            if hasattr(self, 'anatomy_map') and val in self.anatomy_map:
+                return self.anatomy_map[val]
+            if val.isdigit() or (val.startswith("-") and val[1:].isdigit()):
+                return int(val)
+        return -1
+
+    def resolve_domain_idx(self, val):
+        """Resolves an astrocyte domain label (e.g. 'CORE1') or integer index to its domain index."""
+        if isinstance(val, (int, np.integer)):
+            return int(val)
+        if isinstance(val, str):
+            if hasattr(self, 'domain_name_to_idx') and val in self.domain_name_to_idx:
+                return self.domain_name_to_idx[val]
+            if val.isdigit():
+                return int(val)
+        return -1
 
     def get_domain_nodes(self, domain_name):
         """Returns node indices belonging to a named astrocyte domain."""
