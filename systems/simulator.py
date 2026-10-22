@@ -116,7 +116,8 @@ def fast_physics_step(
     bite_power, has_bite_actuator, idx_bite, bite_force,
     # Phase 5.6 Sleep-Wake & Satiety
     rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
-    fear_domains_mask=None
+    fear_domains_mask=None,
+    nitric_oxide=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -248,7 +249,8 @@ def fast_physics_step(
         p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, 
         circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
-        fear_domains_mask
+        fear_domains_mask,
+        nitric_oxide
     )
 
     if vlpo_state[0] == 1:
@@ -404,7 +406,8 @@ def run_amortized_headless_kernel(
     eggs_buffer, eggs_active,
     min_x, max_x, min_y, max_y,
     food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown,
-    fear_domains_mask=None
+    fear_domains_mask=None,
+    nitric_oxide=None
 ):
     steps_executed = 0
     is_dead = False
@@ -470,7 +473,8 @@ def run_amortized_headless_kernel(
             tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
             bite_power, has_bite_actuator, idx_bite, bite_force,
             rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
-            fear_domains_mask
+            fear_domains_mask,
+            nitric_oxide
         )
 
         if meal_triggered:
@@ -607,6 +611,7 @@ class WormEnvironment:
         self.vesicular_zinc = np.ones(self.blueprint.num_neurons, dtype=np.float64)
         self.sac_ach = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.sac_gaba = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
+        self.nitric_oxide = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
         self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
@@ -880,6 +885,7 @@ class WormEnvironment:
         self.vesicular_zinc.fill(1.0)
         self.sac_ach.fill(0.0)
         self.sac_gaba.fill(0.0)
+        self.nitric_oxide.fill(0.0)
         self.resurrected_nodes.fill(False)
         self.resurrected_domains.fill(0)
         self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
@@ -1065,7 +1071,8 @@ class WormEnvironment:
                 self.headless_eggs_buffer, self.headless_eggs_active,
                 min_x, max_x, min_y, max_y,
                 food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown,
-                self.blueprint.fear_domains_mask
+                self.blueprint.fear_domains_mask,
+                self.nitric_oxide
             )
 
             self.frames_lived += steps_done
@@ -1207,7 +1214,8 @@ class WormEnvironment:
             self.blueprint.tactile_sensor_nodes, self.blueprint.tactile_sensor_angles, self.blueprint.tactile_sensor_radii,
             self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force,
             self.rem_ach, self.satiety_cck, self.satiety_leptin, self.satiety_ghrelin, self.a1_receptors,
-            self.blueprint.fear_domains_mask
+            self.blueprint.fear_domains_mask,
+            self.nitric_oxide
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door

@@ -103,6 +103,7 @@ def main():
     vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
+    nitric_oxide = np.zeros(num_neurons, dtype=np.float64)
     circadian_phase = np.zeros(1, dtype=np.float64)
     # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
     rem_ach = np.zeros(1, dtype=np.float64)
@@ -169,7 +170,8 @@ def main():
         blueprint.motor_domain_mask,
         blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
         circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
-        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask
+        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
+        nitric_oxide
     )
     print("✅ Local Numba matrix compiled. Ready to stream!")
 
@@ -200,6 +202,7 @@ def main():
         metabolic_waste.fill(0.0)
         neuron_fatigue.fill(0.0)
         synaptic_tags.fill(0.0)
+        nitric_oxide.fill(0.0)
 
         stomach[0] = 1000.0
         neuron_health.fill(1.0)
@@ -395,7 +398,8 @@ def main():
                                 blueprint.motor_domain_mask,
                                 blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
                                 circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
-                                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask
+                                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
+                                nitric_oxide
                             )
 
                             # Accumulate exact activations for each motor node (thrusters and OUT_BITE)

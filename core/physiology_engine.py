@@ -323,7 +323,8 @@ def brain_step(
     vlpo_state, idx_pain_l, idx_pain_r, idx_pain_int, motor_domain_mask,
     p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
     rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
-    fear_domains_mask=None
+    fear_domains_mask=None,
+    nitric_oxide=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -533,6 +534,20 @@ def brain_step(
 
         calcium[i] *= calcium_decay 
 
+        # RETROGRADE GAS MESSENGER: NITRIC OXIDE (nNOS) KINETICS
+        # Neuronal Nitric Oxide Synthase (nNOS) is Ca2+/calmodulin-dependent.
+        # Strong postsynaptic activation and Ca2+ influx synthesizes gaseous NO,
+        # which diffuses retrogradely to scale presynaptic transmitter release on subsequent passes.
+        if nitric_oxide is not None:
+            # Rapid oxidative gas clearance (t_1/2 ~ 2-3 frames)
+            nitric_oxide[i] *= 0.70
+            if activations[i] > 0.0 and calcium[i] > 0.0:
+                nos_synthesis = 0.35 * activations[i] * (calcium[i] / (calcium[i] + 0.40))
+                if b_type == 6:
+                    # SC_WFV_LOOMING: Enhanced nNOS expression in tectal looming detectors
+                    nos_synthesis *= 1.5
+                nitric_oxide[i] = min(1.0, nitric_oxide[i] + nos_synthesis)
+
         # CELL-SPECIFIC TRANSMITTER RELEASE & TRANSMISSION
         if b_type == 2:
             # STARBURST AMACRINE CELL (SAC) DUAL-TRANSMITTER KINETICS
@@ -686,6 +701,11 @@ def brain_step(
         else:
             signal_in = (inputs[i] + noise_val - inhibition) * a1_attenuation
         
+        # Retrograde gas messenger (Nitric Oxide) modulation of incoming presynaptic release
+        retrograde_gain = 1.0
+        if nitric_oxide is not None:
+            retrograde_gain += 0.50 * nitric_oxide[i]
+
         # --- CSC SPARSE MATH: Find all incoming signals 'j' targeted at 'i' ---
         start_ptr = csc_indptr[i]
         end_ptr = csc_indptr[i + 1]
@@ -714,13 +734,13 @@ def brain_step(
                             # Photic stimulation hyperpolarizes photoreceptors (signals[j] -> 0.0),
                             # deactivating mGluR6 and reopening TRPM1 cation channels (drive -> 1.0).
                             sig_on = 1.0 - max(0.0, min(1.0, signals[j]))
-                            signal_in += sig_on * w * gaba_c_shunt
+                            signal_in += sig_on * w * gaba_c_shunt * retrograde_gain
                         else:
                             # IONOTROPIC AMPA/KAINATE RECEPTORS (OFF-Bipolar Pathway)
                             # Photoreceptor tonic glutamate in darkness directly depolarizes OFF-bipolar cells.
                             # Photic stimulation hyperpolarizes photoreceptors, silencing OFF-bipolar cells.
                             sig_off = max(0.0, min(1.0, signals[j]))
-                            signal_in += sig_off * w * gaba_c_shunt
+                            signal_in += sig_off * w * gaba_c_shunt * retrograde_gain
                     else:
                         sig_j = signals[j]
                         if b_type_j == 3:
@@ -737,7 +757,8 @@ def brain_step(
                             # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG neurosteroid
                             signal_in += sig_j * w * (1.0 + (0.8 * thprog_level))
                         else:
-                            signal_in += sig_j * w
+                            # Excitatory transmission modulated by retrograde Nitric Oxide gas
+                            signal_in += sig_j * w * retrograde_gain
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         gaba_applied = 0.0
@@ -1051,13 +1072,17 @@ def brain_step(
                 else:
                     # Postsynaptic STDP coincidence tagging:
                     # Immature abGCs exhibit high coincidence sensitivity (lower induction threshold & 2.2x tag boost)
+                    no_tag_factor = 1.0
+                    if nitric_oxide is not None:
+                        no_tag_factor += 0.40 * nitric_oxide[j]
+
                     if is_abgc_j:
                         if node_traces[i] > 0.05 and node_traces[j] > 0.05 and calcium[j] > (p_gaba_start * 0.25):
-                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * effective_lr_mult * 2.2))
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * effective_lr_mult * 2.2 * no_tag_factor))
                     else:
                         # Standard postsynaptic STDP coincidence tagging
                         if node_traces[i] > 0.1 and node_traces[j] > 0.1 and calcium[j] > (p_gaba_start * 0.5):
-                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * effective_lr_mult))
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * effective_lr_mult * no_tag_factor))
 
                 # Coordinated embryonic co-activation builds astrocyte eligibility tags
                 if is_embryonic and node_traces[i] > 0.04 and node_traces[j] > 0.04:
