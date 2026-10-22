@@ -388,6 +388,7 @@ class OrganismBlueprint:
         id_photo = PROFILE_MAP.get("ANALOG_PHOTORECEPTOR", 1)
         id_sac = PROFILE_MAP.get("SAC_DUAL_TRANSMITTER", 2)
         id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
+        id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
 
         cog_bounds = species_data.get("microservice_partitions", {}).get("COGNITIVE_CORE", {}).get("nodes", None)
         if cog_bounds is not None and len(cog_bounds) >= 2:
@@ -425,7 +426,7 @@ class OrganismBlueprint:
             if any(n in motor_set or n in reflex_set for n in d_nodes):
                 continue
             # Exclude retinal / visual domains
-            if any(self.node_biophysics_type[n] in (id_photo, id_sac) for n in d_nodes):
+            if any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in d_nodes):
                 continue
             # Exclude pure peripheral sensory receptor domains
             if any(n in sensory_set for n in d_nodes):
@@ -540,6 +541,9 @@ class OrganismBlueprint:
         id_dg = PROFILE_MAP.get("DG_GRANULE_CELL", 3)
         id_hilar = PROFILE_MAP.get("HILAR_MOSSY_CELL", 4)
         id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
+        id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
+        id_sc_premotor = PROFILE_MAP.get("SC_PREMOTOR_VECTOR", 7)
+        id_sc_opn = PROFILE_MAP.get("SC_FIXATION_OPN", 8)
 
         # 1. HILAR_MOSSY_CELL (Type 4) connects strictly and exclusively to/from DG_GRANULE_CELL (Type 3)
         hilar_nodes = np.where(self.node_biophysics_type == id_hilar)[0]
@@ -548,11 +552,12 @@ class OrganismBlueprint:
             mask[np.ix_(hilar_nodes, non_dg_nodes)] = 0.0
             mask[np.ix_(non_dg_nodes, hilar_nodes)] = 0.0
 
-        # 2. ANALOG_PHOTORECEPTOR (Type 1) strictly projects to SAC_DUAL_TRANSMITTER (Type 2)
+        # 2. ANALOG_PHOTORECEPTOR (Type 1) strictly projects to visual layers: SAC_DUAL_TRANSMITTER (Type 2) or SC_WFV_LOOMING (Type 6)
         photo_nodes = np.where(self.node_biophysics_type == id_photo)[0]
         if len(photo_nodes) > 0:
-            non_sac_nodes = np.where(self.node_biophysics_type != id_sac)[0]
-            mask[np.ix_(photo_nodes, non_sac_nodes)] = 0.0
+            target_types = [id_sac, id_sc_wfv]
+            non_visual_nodes = np.where(~np.isin(self.node_biophysics_type, target_types))[0]
+            mask[np.ix_(photo_nodes, non_visual_nodes)] = 0.0
 
         # 3. DG_GRANULE_CELL (Type 3): No direct recurrent excitation (recurrence forced through Hilus)
         dg_nodes = np.where(self.node_biophysics_type == id_dg)[0]
@@ -574,10 +579,6 @@ class OrganismBlueprint:
             mask[np.ix_(ret_l, vis_r)] = 0.0
         if len(ret_r) > 0 and len(vis_l) > 0:
             mask[np.ix_(ret_r, vis_l)] = 0.0
-
-        id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
-        id_sc_premotor = PROFILE_MAP.get("SC_PREMOTOR_VECTOR", 7)
-        id_sc_opn = PROFILE_MAP.get("SC_FIXATION_OPN", 8)
 
         # 6. SC_WFV_LOOMING (Type 6): Superficial looming detector
         # - Masked to 0.0 against direct motor actuators (OUT_L, OUT_R, OUT_M, OUT_BITE)
@@ -764,13 +765,13 @@ class OrganismBlueprint:
 
         for d1 in range(self.num_domains):
             nodes1 = self.astrocyte_domains[d1] if d1 < len(self.astrocyte_domains) else []
-            is_retina1 = any(self.node_biophysics_type[n] in (id_photo, id_sac) for n in nodes1) if len(nodes1) > 0 else False
+            is_retina1 = any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in nodes1) if len(nodes1) > 0 else False
             is_hippo1 = any(self.node_biophysics_type[n] in (id_dg, id_hilar) for n in nodes1) if len(nodes1) > 0 else False
             is_cpg1 = any(self.node_biophysics_type[n] == id_cpg for n in nodes1) if len(nodes1) > 0 else False
 
             for d2 in range(d1 + 1, self.num_domains):
                 nodes2 = self.astrocyte_domains[d2] if d2 < len(self.astrocyte_domains) else []
-                is_retina2 = any(self.node_biophysics_type[n] in (id_photo, id_sac) for n in nodes2) if len(nodes2) > 0 else False
+                is_retina2 = any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in nodes2) if len(nodes2) > 0 else False
                 is_hippo2 = any(self.node_biophysics_type[n] in (id_dg, id_hilar) for n in nodes2) if len(nodes2) > 0 else False
                 is_cpg2 = any(self.node_biophysics_type[n] == id_cpg for n in nodes2) if len(nodes2) > 0 else False
 
