@@ -34,6 +34,23 @@
             "description": "CPG, Steering & Actuator Drive (Runs on Core 3)"
         }
     },
+    "topology_2_5d": {
+        "enabled": true,
+        "motherboard": {
+            "grid_size": [32, 32]
+        },
+        "daughterboards": {
+            "HIPPOCAMPUS": {
+                "slot_pin": [21.0, 16.0],
+                "description": "Laminated Hippocampal Formation (DG Granule & Hilar Mossy Cells)",
+                "domains": {
+                    "CORE1": {"z": 1.0, "origin": [16, 12]},
+                    "CORE2": {"z": 1.0, "origin": [16, 6]},
+                    "CORE3": {"z": 2.0, "origin": [16, 0]}
+                }
+            }
+        }
+    },
     "biophysics_profiles": {
         "RETINA_L": "ANALOG_PHOTORECEPTOR",
         "RETINA_R": "ANALOG_PHOTORECEPTOR",

@@ -311,11 +311,9 @@ class OrganismBlueprint:
                     self.motor_domain_mask[d] = True
                     break
 
-        # 4. Wiring Economy & Distance Buffer
+        # 4. Wiring Economy & Distance Buffer (Slot-Routed 2.5D Topology)
         self.neuron_type = np.zeros(self.num_neurons, dtype=np.int32)
-        self.distance_buffer = np.zeros(self.num_neurons * self.num_neurons, dtype=np.float32)
-        grid_size = int(math.ceil(math.sqrt(self.num_neurons)))
-        self.r_max = 3.2	
+        self.r_max = 3.2
 
         seed = species_data.get("topology_seed", 42)
         topology_rng = np.random.RandomState(seed)
@@ -327,11 +325,7 @@ class OrganismBlueprint:
             else:
                 self.neuron_type[i] = 0
 
-        for i in range(self.num_neurons):
-            c1, r1 = i // grid_size, i % grid_size
-            for j in range(self.num_neurons):
-                c2, r2 = j // grid_size, j % grid_size
-                self.distance_buffer[i * self.num_neurons + j] = math.sqrt((c1 - c2)**2 + (r1 - r2)**2)
+        self.distance_buffer = self._build_distance_buffer(species_data)
 
         # 5. Genomic Bounds
         self._build_genome_bounds()
@@ -579,6 +573,105 @@ class OrganismBlueprint:
             mask[np.ix_(ret_r, vis_l)] = 0.0
 
         return mask.flatten()
+
+    def _build_distance_buffer(self, species_data):
+        """
+        Constructs the N x N pairwise distance buffer.
+        Supports slot-routed 2.5D Motherboard + Daughterboard architecture.
+        Falls back seamlessly to 2D Euclidean grid if topology_2_5d is omitted or disabled.
+        """
+        grid_size = int(math.ceil(math.sqrt(self.num_neurons)))
+        topo_2_5d = species_data.get("topology_2_5d", {})
+        enabled = topo_2_5d.get("enabled", True) if topo_2_5d else False
+
+        self.topology_2_5d_enabled = enabled
+        self.daughterboards = topo_2_5d.get("daughterboards", {}) if enabled else {}
+        self.node_coords_3d = np.zeros((self.num_neurons, 3), dtype=np.float32)
+        self.node_slot_coords = np.zeros((self.num_neurons, 2), dtype=np.float32)
+        self.node_card_ids = ["MOTHERBOARD"] * self.num_neurons
+
+        # 1. Initialize default 2D motherboard coordinates for all neurons
+        for i in range(self.num_neurons):
+            c = float(i // grid_size)
+            r = float(i % grid_size)
+            self.node_coords_3d[i] = [c, r, 0.0]
+            self.node_slot_coords[i] = [c, r]
+
+        # 2. If 2.5D enabled, map daughterboards, slots, and layer heights
+        if enabled and self.daughterboards:
+            for card_name, card_info in self.daughterboards.items():
+                slot_pin = card_info.get("slot_pin", [16.0, 16.0])
+                slot_x, slot_y = float(slot_pin[0]), float(slot_pin[1])
+
+                card_domains = card_info.get("domains", {})
+                for dom_name, dom_cfg in card_domains.items():
+                    if dom_name in self.named_domains:
+                        nodes = self.named_domains[dom_name]
+                        z_layer = float(dom_cfg.get("z", 1.0))
+                        origin = dom_cfg.get("origin", None)
+                        if origin is not None:
+                            orig_c, orig_r = float(origin[0]), float(origin[1])
+                        else:
+                            orig_c, orig_r = 0.0, 0.0
+
+                        for n in nodes:
+                            if 0 <= n < self.num_neurons:
+                                self.node_card_ids[n] = card_name
+                                c = float(n // grid_size)
+                                r = float(n % grid_size)
+                                local_x = c - orig_c
+                                local_y = r - orig_r
+                                self.node_coords_3d[n] = [local_x, local_y, z_layer]
+                                self.node_slot_coords[n] = [slot_x, slot_y]
+
+        # 3. Vectorized pairwise slot-routed distance calculation
+        dist_matrix = np.zeros((self.num_neurons, self.num_neurons), dtype=np.float32)
+        coords = self.node_coords_3d
+        slots = self.node_slot_coords
+        card_array = np.array(self.node_card_ids)
+
+        for i in range(self.num_neurons):
+            c_i = card_array[i]
+            xi, yi, zi = coords[i]
+            si_x, si_y = slots[i]
+
+            j_indices = np.arange(i, self.num_neurons)
+            same_card = (card_array[i:] == c_i)
+            diff_card = ~same_card
+
+            # Same card / motherboard: 3D Euclidean distance
+            if np.any(same_card):
+                same_j = j_indices[same_card]
+                dx = xi - coords[same_j, 0]
+                dy = yi - coords[same_j, 1]
+                dz = zi - coords[same_j, 2]
+                d_same = np.sqrt(dx*dx + dy*dy + dz*dz)
+                dist_matrix[i, same_j] = d_same
+                dist_matrix[same_j, i] = d_same
+
+            # Cross card: Slot-routed metric (zi + dist_mb(slot_i, slot_j) + zj)
+            if np.any(diff_card):
+                diff_j = j_indices[diff_card]
+                ds_x = si_x - slots[diff_j, 0]
+                ds_y = si_y - slots[diff_j, 1]
+                d_mb = np.sqrt(ds_x*ds_x + ds_y*ds_y)
+                d_cross = zi + d_mb + coords[diff_j, 2]
+                dist_matrix[i, diff_j] = d_cross
+                dist_matrix[diff_j, i] = d_cross
+
+        return dist_matrix.flatten()
+
+    def get_node_coords_3d(self, node_idx):
+        """Returns (x, y, z) 3D coordinate for a given neuron node index."""
+        if 0 <= node_idx < self.num_neurons:
+            return tuple(self.node_coords_3d[node_idx])
+        return (0.0, 0.0, 0.0)
+
+    def get_node_card(self, node_idx):
+        """Returns the card identifier (e.g. 'MOTHERBOARD' or 'HIPPOCAMPUS') for a neuron."""
+        if 0 <= node_idx < self.num_neurons:
+            return self.node_card_ids[node_idx]
+        return "UNKNOWN"
 
     def _build_syncytium_matrix(self):
         """Constructs the gap junction network dynamically based on physical 2D grid adjacency and biophysical partitions."""
