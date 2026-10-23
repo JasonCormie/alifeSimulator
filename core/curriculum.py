@@ -205,8 +205,8 @@ class Curriculum:
             spawn_radius=None, 
             unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT" ]) 
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.50, 0.60)
-            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.40, 0.60)
-            + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.20, 0.40),
+            + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.50, 0.60)
+            + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.30, 0.40),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=22000,
@@ -224,8 +224,8 @@ class Curriculum:
             spawn_radius=600, 
             unlocked_nodes=self._resolve_nodes(["AMYGDALA_BLA", "AMYGDALA_CEA", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"]) 
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.60, 0.70)
-            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.60, 0.70)
-            + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.40, 0.60),
+            + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.60, 0.70)
+            + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.40, 0.60),
             spawn_predators=True,
             num_birds=10,
             stagnation_patience=24000,

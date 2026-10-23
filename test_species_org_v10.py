@@ -157,6 +157,7 @@ def test_v10_blood_brain_barrier_and_syncytium():
     id_premotor = PROFILE_MAP["SC_PREMOTOR_VECTOR"]
     id_opn = PROFILE_MAP["SC_FIXATION_OPN"]
     id_dg = PROFILE_MAP["DG_GRANULE_CELL"]
+    id_hilar = PROFILE_MAP["HILAR_MOSSY_CELL"]
 
     wfv_nodes = np.where(bp.node_biophysics_type == id_wfv)[0]
     premotor_nodes = np.where(bp.node_biophysics_type == id_premotor)[0]
@@ -171,16 +172,55 @@ def test_v10_blood_brain_barrier_and_syncytium():
     assert np.all(mask[np.ix_(premotor_nodes, bp.motor_nodes)] == 1.0), "Premotor must drive motor actuators!"
     assert np.all(mask[np.ix_(premotor_nodes, dg_nodes)] == 0.0), "Premotor must not project directly to Hippocampus!"
 
-    # 3. Astrocyte Syncytium: PULSE bridged to GEN3 on Motherboard
+    # 3. Retinal Shield & SAC Optical Isolation
+    sac_l = bp.named_domains["SAC_L"]
+    sac_r = bp.named_domains["SAC_R"]
+    allowed_sac_l = set(ret_l + sac_l)
+    allowed_sac_r = set(ret_r + sac_r)
+    non_sac_l = [n for n in range(bp.num_neurons) if n not in allowed_sac_l]
+    non_sac_r = [n for n in range(bp.num_neurons) if n not in allowed_sac_r]
+    assert np.all(mask[:, ret_l] == 0.0), "RETINA_L must receive ZERO incoming projections!"
+    assert np.all(mask[:, ret_r] == 0.0), "RETINA_R must receive ZERO incoming projections!"
+    assert np.all(mask[np.ix_(non_sac_l, sac_l)] == 0.0), "SAC_L must only receive input from RETINA_L and SAC_L!"
+    assert np.all(mask[np.ix_(non_sac_r, sac_r)] == 0.0), "SAC_R must only receive input from RETINA_R and SAC_R!"
+    print("  ✅ Retinal Shield & SAC Optical Isolation validated.")
+
+    # 4. 2.5D Daughterboard Air-Gap Constraint
+    vis_l_nodes = [n for n, cid in enumerate(bp.node_card_ids) if cid == "CARD_VIS_L"]
+    vis_r_nodes = [n for n, cid in enumerate(bp.node_card_ids) if cid == "CARD_VIS_R"]
+    cog_nodes = [n for n, cid in enumerate(bp.node_card_ids) if cid == "CARD_COG_DG"]
+    assert np.all(mask[np.ix_(vis_l_nodes, vis_r_nodes)] == 0.0), "CARD_VIS_L must not project directly to CARD_VIS_R!"
+    assert np.all(mask[np.ix_(vis_r_nodes, vis_l_nodes)] == 0.0), "CARD_VIS_R must not project directly to CARD_VIS_L!"
+    assert np.all(mask[np.ix_(vis_l_nodes, cog_nodes)] == 0.0), "CARD_VIS_L must not project directly to CARD_COG_DG!"
+    assert np.all(mask[np.ix_(cog_nodes, vis_l_nodes)] == 0.0), "CARD_COG_DG must not project directly to CARD_VIS_L!"
+    assert np.all(mask[np.ix_(vis_r_nodes, cog_nodes)] == 0.0), "CARD_VIS_R must not project directly to CARD_COG_DG!"
+    assert np.all(mask[np.ix_(cog_nodes, vis_r_nodes)] == 0.0), "CARD_COG_DG must not project directly to CARD_VIS_R!"
+    print("  ✅ 2.5D Daughterboard Air-Gap Constraint verified across all 3 daughtercards.")
+
+    # 5. Somatosensory & Spinal Reflex Shield
+    spinal_nodes = []
+    for d in ["SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"]:
+        spinal_nodes.extend(bp.named_domains.get(d, []))
+    spinal_and_somatic = list(dict.fromkeys(spinal_nodes + bp.reflex_sensors + bp.motor_nodes))
+    hippo_nodes = np.where(np.isin(bp.node_biophysics_type, [id_dg, id_hilar]))[0]
+    vis_nodes = vis_l_nodes + vis_r_nodes
+
+    assert np.all(mask[np.ix_(spinal_and_somatic, hippo_nodes)] == 0.0), "Spinal/somatic reflexes must not project to Hippocampus!"
+    assert np.all(mask[np.ix_(spinal_and_somatic, vis_nodes)] == 0.0), "Spinal/somatic reflexes must not project to Visual Cards!"
+    print("  ✅ Somatosensory & Spinal Reflex Shield verified (Hippocampus & Visual Cards protected).")
+
+    # 6. Astrocyte Syncytium: PULSE bridged to GEN3 on Motherboard
     pulse_idx = bp.domain_name_to_idx["PULSE"]
-    gen3_idx = bp.domain_name_to_idx["GEN3"]
+    gen3_l_idx = bp.domain_name_to_idx.get("GEN3_L", bp.domain_name_to_idx.get("GEN3"))
+    gen3_r_idx = bp.domain_name_to_idx.get("GEN3_R", gen3_l_idx)
     core3_idx = bp.domain_name_to_idx["CORE3"]
     amygdala_idx = bp.domain_name_to_idx["AMYGDALA"]
 
-    assert bp.syncytium_adjacency[pulse_idx, gen3_idx] == 1, "PULSE must be connected to GEN3 in syncytium!"
+    assert bp.syncytium_adjacency[pulse_idx, gen3_l_idx] == 1, "PULSE must be connected to GEN3_L in syncytium!"
+    assert bp.syncytium_adjacency[pulse_idx, gen3_r_idx] == 1, "PULSE must be connected to GEN3_R in syncytium!"
     assert bp.syncytium_adjacency[pulse_idx, core3_idx] == 0, "PULSE must NOT bridge to Hippocampus (CORE3)!"
     assert bp.syncytium_adjacency[pulse_idx, amygdala_idx] == 0, "PULSE must NOT bridge to AMYGDALA!"
-    print("  ✅ PULSE successfully bridged to GEN3 on Motherboard; Locomotor Glial Barrier preserved.")
+    print("  ✅ PULSE successfully bridged to GEN3_L/R on Motherboard; Locomotor Glial Barrier preserved.")
 
 
 def test_v10_end_to_end_simulation():

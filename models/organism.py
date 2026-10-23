@@ -641,6 +641,67 @@ class OrganismBlueprint:
                 mask[np.ix_(opn_nodes, premotor_nodes)] = 1.0
                 mask[np.ix_(premotor_nodes, opn_nodes)] = 1.0
 
+        # 9. Retinal Shield & SAC Optical Isolation
+        # - Raw photoreceptors (RETINA_L, RETINA_R) receive ZERO incoming projections.
+        # - Starburst Amacrine Cells (SAC_L, SAC_R) are dedicated retinal direction-selective interneurons.
+        #   They strictly receive feedforward input from ipsilateral RETINA and recurrent SAC inhibition.
+        #   All non-ipsilateral or non-retinal incoming projections (Motherboard, Cognitive Core, Contralateral) masked to 0.0.
+        sac_l = self.named_domains.get("SAC_L", [])
+        sac_r = self.named_domains.get("SAC_R", [])
+        if len(ret_l) > 0:
+            mask[:, ret_l] = 0.0
+        if len(ret_r) > 0:
+            mask[:, ret_r] = 0.0
+        if len(sac_l) > 0:
+            allowed_sac_l_src = ret_l + sac_l
+            non_sac_l_src = [n for n in range(self.num_neurons) if n not in allowed_sac_l_src]
+            mask[np.ix_(non_sac_l_src, sac_l)] = 0.0
+        if len(sac_r) > 0:
+            allowed_sac_r_src = ret_r + sac_r
+            non_sac_r_src = [n for n in range(self.num_neurons) if n not in allowed_sac_r_src]
+            mask[np.ix_(non_sac_r_src, sac_r)] = 0.0
+
+        # 10. 2.5D Daughterboard Air-Gap Constraint (Slot-Bus Topology)
+        # Daughterboards (CARD_VIS_L, CARD_VIS_R, CARD_COG_DG) are physical PCBs seated into separate
+        # Motherboard slots (WEST, EAST, NORTH). No mid-air cables or traces exist between daughtercards.
+        # All inter-card communication must route through the Motherboard chassis.
+        if hasattr(self, 'node_card_ids') and len(self.node_card_ids) == self.num_neurons:
+            daughtercards = ["CARD_VIS_L", "CARD_VIS_R", "CARD_COG_DG"]
+            for i, c1 in enumerate(daughtercards):
+                c1_nodes = [n for n, cid in enumerate(self.node_card_ids) if cid == c1]
+                if not c1_nodes:
+                    continue
+                for c2 in daughtercards[i + 1:]:
+                    c2_nodes = [n for n, cid in enumerate(self.node_card_ids) if cid == c2]
+                    if not c2_nodes:
+                        continue
+                    mask[np.ix_(c1_nodes, c2_nodes)] = 0.0
+                    mask[np.ix_(c2_nodes, c1_nodes)] = 0.0
+
+        # 11. Somatosensory & Spinal Reflex Shield
+        # - SPINAL_REFLEX (L, M, R) and somatic mechanoreceptors/nociceptors (TOUCH, PAIN) are caudal reflex arcs.
+        # - Ascending noise to Hippocampus (DG Type 3, Hilar Type 4) masked to 0.0 (protects pattern separation).
+        # - Projections to Visual Cards (CARD_VIS_L, CARD_VIS_R) masked to 0.0 (prevents somatosensory pollution of vision).
+        spinal_domains = ["SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"]
+        spinal_nodes = []
+        for d in spinal_domains:
+            spinal_nodes.extend(self.named_domains.get(d, []))
+        spinal_and_somatic = list(dict.fromkeys(spinal_nodes + self.reflex_sensors + self.motor_nodes))
+
+        hippo_nodes = np.where(np.isin(self.node_biophysics_type, [id_dg, id_hilar]))[0]
+        if len(hippo_nodes) > 0 and len(spinal_and_somatic) > 0:
+            mask[np.ix_(spinal_and_somatic, hippo_nodes)] = 0.0
+
+        if hasattr(self, 'node_card_ids') and len(self.node_card_ids) == self.num_neurons:
+            vis_card_nodes = [n for n, cid in enumerate(self.node_card_ids) if cid in ("CARD_VIS_L", "CARD_VIS_R")]
+            if len(vis_card_nodes) > 0:
+                if len(spinal_and_somatic) > 0:
+                    mask[np.ix_(spinal_and_somatic, vis_card_nodes)] = 0.0
+                # Non-visual sensory nodes (olfactory, thermal, interoception, CPG) cannot directly drive visual cards
+                non_vis_sensory = [n for n in self.sensory_and_cpg_nodes if n not in vis_card_nodes]
+                if len(non_vis_sensory) > 0:
+                    mask[np.ix_(non_vis_sensory, vis_card_nodes)] = 0.0
+
         return mask.flatten()
 
     def _build_distance_buffer(self, species_data):
