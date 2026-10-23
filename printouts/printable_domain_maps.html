@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Astrocyte Domain Maps - species_org_v10 (Printable)</title>
+    <style>
+        @page {
+            size: letter portrait;
+            margin: 0.25in;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #555;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            color: #000;
+        }
+
+        .no-print-bar {
+            background-color: #1a1a1a;
+            color: #fff;
+            padding: 12px 24px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+            position: sticky;
+            top: 0;
+            z-index: 1000;
+        }
+
+        .no-print-bar h1 {
+            margin: 0;
+            font-size: 16px;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+        }
+
+        .print-btn {
+            background-color: #0066cc;
+            color: white;
+            border: none;
+            padding: 8px 18px;
+            font-size: 14px;
+            font-weight: bold;
+            border-radius: 4px;
+            cursor: pointer;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+            transition: background-color 0.15s ease;
+        }
+
+        .print-btn:hover {
+            background-color: #0052a3;
+        }
+
+        .pages-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 20px;
+            padding: 20px 0;
+        }
+
+        .page {
+            background: #ffffff;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+            width: 8.5in;
+            height: 11in;
+            box-sizing: border-box;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            page-break-after: always;
+            break-after: page;
+            overflow: hidden;
+        }
+
+        .page:last-child {
+            page-break-after: avoid;
+            break-after: avoid;
+        }
+
+        .page img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: block;
+        }
+
+        @media print {
+            body {
+                background-color: #ffffff;
+            }
+
+            .no-print-bar {
+                display: none !important;
+            }
+
+            .pages-container {
+                gap: 0;
+                padding: 0;
+            }
+
+            .page {
+                box-shadow: none;
+                width: 100vw;
+                height: 100vh;
+                margin: 0;
+                padding: 0;
+                page-break-after: always;
+                break-after: page;
+            }
+
+            .page:last-child {
+                page-break-after: avoid;
+                break-after: avoid;
+            }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="no-print-bar">
+        <div>
+            <h1>species_org_v10.json &bull; Astrocyte Domain Maps (4 Cards)</h1>
+            <span style="font-size: 12px; color: #aaa;">High-contrast 300 DPI Black &amp; White Printable Sheets</span>
+        </div>
+        <button class="print-btn" onclick="window.print()">&#128438; Print All Sheets (Ctrl+P)</button>
+    </div>
+
+    <div class="pages-container">
+        <!-- SHEET 1 -->
+        <div class="page">
+            <img src="card_vis_l_domain_map.png" alt="Sheet 1: CARD_VIS_L Astrocyte Domain Map">
+        </div>
+
+        <!-- SHEET 2 -->
+        <div class="page">
+            <img src="card_vis_r_domain_map.png" alt="Sheet 2: CARD_VIS_R Astrocyte Domain Map">
+        </div>
+
+        <!-- SHEET 3 -->
+        <div class="page">
+            <img src="card_cog_dg_domain_map.png" alt="Sheet 3: CARD_COG_DG Astrocyte Domain Map">
+        </div>
+
+        <!-- SHEET 4 -->
+        <div class="page">
+            <img src="motherboard_domain_map.png" alt="Sheet 4: MOTHERBOARD Astrocyte Domain Map">
+        </div>
+    </div>
+
+</body>
+</html>
