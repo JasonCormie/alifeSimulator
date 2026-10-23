@@ -37,6 +37,12 @@ ENABLE_DEEP_LOGGING = False
 # False = Full Brain Activation & Calcium Grid
 # True  = Mini Stereoscopic Vision Retinotopic Calcium Map (2x 8x8 Grids)
 SHOW_VISION_HEATMAP = False
+SHOW_ISOMETRIC = True
+ISO_ORBIT_ANGLE = 0
+ISO_SHOW_CARD_VIS_L = True
+ISO_SHOW_CARD_VIS_R = True
+ISO_SHOW_CARD_COG_DG = True
+ISO_COLLAPSE_ALL = False
 domain_colors = {}
 lbl_font = None
 font = None
@@ -509,6 +515,387 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
             lbl_surface = active_font.render(lbl_text, True, color)
             screen.blit(lbl_surface, (x - lbl_surface.get_width() // 2, y + y_offset))
 
+def draw_network_isometric(surface, neuron_health, activations, weights, env, blueprint):
+    """
+    Renders 2.5D Isometric Brain Architecture with:
+    - 3D-on-2D projection of Motherboard and Vertical Daughterboards
+    - Hotkey toggling of individual cards ([1] VIS_L, [2] VIS_R, [3] COG_DG, [0] Motherboard Only)
+    - 90-degree Camera Orbit ([Q] and [E])
+    - Real-time 16-pin Ghost Slot connector strips when cards are removed
+    - Synaptic Highways, Neuron Spikes, Calcium halos, and Astrocyte Domain slabs
+    """
+    global ISO_ORBIT_ANGLE, ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_COLLAPSE_ALL
+
+    topo_2_5d = blueprint.raw_json.get("topology_2_5d", {}) if hasattr(blueprint, "raw_json") else {}
+    mb_cfg = topo_2_5d.get("motherboard", {}) if topo_2_5d else {}
+    mb_grid = mb_cfg.get("grid_size", [int(math.sqrt(blueprint.num_neurons)), int(math.sqrt(blueprint.num_neurons))])
+    mb_w = int(mb_grid[0])
+    mb_h = int(mb_grid[1])
+    cx = (mb_w - 1) / 2.0
+    cy = (mb_h - 1) / 2.0
+    u_center = surface.get_width() // 2
+    v_base = 620
+
+    if mb_w <= 16:
+        scale_xy = 21.0
+        scale_z = 15.0
+        node_rad = 4
+    else:
+        scale_xy = 11.0
+        scale_z = 12.0
+        node_rad = 3
+
+    font_mono = get_cached_font(10, bold=True, mono=True)
+    lbl_font_iso = get_cached_font(9, bold=False, mono=True)
+
+    def project_iso_point(x, y, z):
+        x_c = x - cx
+        y_c = y - cy
+        if ISO_ORBIT_ANGLE == 90:
+            rx, ry = -y_c, x_c
+        elif ISO_ORBIT_ANGLE == 180:
+            rx, ry = -x_c, -y_c
+        elif ISO_ORBIT_ANGLE == 270:
+            rx, ry = y_c, -x_c
+        else:
+            rx, ry = x_c, y_c
+
+        cos30 = 0.8660254
+        sin30 = 0.5
+        u = u_center + (rx - ry) * cos30 * scale_xy
+        v = v_base + (rx + ry) * sin30 * scale_xy - z * scale_z
+        depth = (rx + ry) + 0.005 * z
+        return int(u), int(v), depth
+
+    def is_node_visible(node_idx):
+        if ISO_COLLAPSE_ALL:
+            card = blueprint.get_node_card(node_idx)
+            return card == "MOTHERBOARD"
+        card = blueprint.get_node_card(node_idx)
+        if card in ("CARD_VIS_L", "VIS_L", "CARD_VISUAL"):
+            return ISO_SHOW_CARD_VIS_L
+        elif card in ("CARD_VIS_R", "VIS_R"):
+            return ISO_SHOW_CARD_VIS_R
+        elif card in ("CARD_COG_DG", "HIPPOCAMPUS", "COG_DG", "CARD_COGNITIVE"):
+            return ISO_SHOW_CARD_COG_DG
+        return True
+
+    # 1. Floor Diamond & Grid
+    corners = [(0, 0, 0), (mb_w - 1, 0, 0), (mb_w - 1, mb_h - 1, 0), (0, mb_h - 1, 0)]
+    floor_pts = [project_iso_point(*pt)[:2] for pt in corners]
+    pygame.draw.polygon(surface, (16, 22, 30), floor_pts)
+    pygame.draw.polygon(surface, (40, 55, 75), floor_pts, width=2)
+
+    step = 4 if mb_w <= 16 else 8
+    for i in range(0, mb_w, step):
+        p_start = project_iso_point(i, 0, 0)[:2]
+        p_end = project_iso_point(i, mb_h - 1, 0)[:2]
+        pygame.draw.line(surface, (25, 34, 46), p_start, p_end, 1)
+    for j in range(0, mb_h, step):
+        p_start = project_iso_point(0, j, 0)[:2]
+        p_end = project_iso_point(mb_w - 1, j, 0)[:2]
+        pygame.draw.line(surface, (25, 34, 46), p_start, p_end, 1)
+
+    # 2. Astrocyte Domains Backdrops
+    daughterboards = topo_2_5d.get("daughterboards", {})
+    astrocyte_domains = blueprint.astrocyte_domains
+    for d_idx, domain in enumerate(astrocyte_domains):
+        if not domain:
+            continue
+        v_nodes = [n for n in domain if is_node_visible(n)]
+        if not v_nodes:
+            continue
+
+        xs = [blueprint.node_coords_3d[n, 0] for n in v_nodes]
+        ys = [blueprint.node_coords_3d[n, 1] for n in v_nodes]
+        zs = [blueprint.node_coords_3d[n, 2] for n in v_nodes]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        min_z, max_z = min(zs), max(zs)
+
+        card = blueprint.get_node_card(v_nodes[0])
+        pad = 0.35
+        card_cfg = daughterboards.get(card, {})
+        slot_bus_cfg = card_cfg.get("slot_bus", {})
+        card_edge = slot_bus_cfg.get("edge", "").upper()
+
+        if card == "MOTHERBOARD":
+            pts = [
+                (min_x - pad, min_y - pad, 0.0),
+                (max_x + pad, min_y - pad, 0.0),
+                (max_x + pad, max_y + pad, 0.0),
+                (min_x - pad, max_y + pad, 0.0)
+            ]
+        elif card_edge == "WEST" or card in ("CARD_VIS_L", "VIS_L", "CARD_VISUAL"):
+            pts = [
+                (0.0, min_y - pad, min_z - pad),
+                (0.0, max_y + pad, min_z - pad),
+                (0.0, max_y + pad, max_z + pad),
+                (0.0, min_y - pad, max_z + pad)
+            ]
+        elif card_edge == "EAST" or card in ("CARD_VIS_R", "VIS_R"):
+            x_edge = float(mb_w - 1)
+            pts = [
+                (x_edge, min_y - pad, min_z - pad),
+                (x_edge, max_y + pad, min_z - pad),
+                (x_edge, max_y + pad, max_z + pad),
+                (x_edge, min_y - pad, max_z + pad)
+            ]
+        elif card_edge == "NORTH" or card in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE"):
+            pts = [
+                (min_x - pad, 0.0, min_z - pad),
+                (max_x + pad, 0.0, min_z - pad),
+                (max_x + pad, 0.0, max_z + pad),
+                (min_x - pad, 0.0, max_z + pad)
+            ]
+        elif card_edge == "SOUTH":
+            y_edge = float(mb_h - 1)
+            pts = [
+                (min_x - pad, y_edge, min_z - pad),
+                (max_x + pad, y_edge, min_z - pad),
+                (max_x + pad, y_edge, max_z + pad),
+                (min_x - pad, y_edge, max_z + pad)
+            ]
+        else:
+            continue
+
+        poly_2d = [project_iso_point(*pt)[:2] for pt in pts]
+        domain_col = domain_colors.get(d_idx, (31, 31, 31))
+        gaba_level = env.ambient_gaba[d_idx] if (env is not None and hasattr(env, 'ambient_gaba')) else 0.0
+        intensity = min(235, int((gaba_level / 2.0) * 235))
+        if intensity > 10:
+            border_color = (20 + intensity // 2, 20, 20 + intensity)
+            border_w = 2
+        else:
+            border_color = (max(domain_col[0] + 25, 45), max(domain_col[1] + 25, 55), max(domain_col[2] + 25, 70))
+            border_w = 1
+
+        pygame.draw.polygon(surface, domain_col, poly_2d)
+        pygame.draw.polygon(surface, border_color, poly_2d, width=border_w)
+
+    # 2.5 Astrocyte Syncytium Gap Junction Conduits
+    domain_centers = {}
+    for d in range(blueprint.num_domains):
+        nodes = astrocyte_domains[d] if d < len(astrocyte_domains) else []
+        v_nodes = [n for n in nodes if is_node_visible(n)]
+        if not v_nodes:
+            continue
+        cx_d = float(np.mean([blueprint.node_coords_3d[n, 0] for n in v_nodes]))
+        cy_d = float(np.mean([blueprint.node_coords_3d[n, 1] for n in v_nodes]))
+        cz_d = float(np.mean([blueprint.node_coords_3d[n, 2] for n in v_nodes]))
+        domain_centers[d] = (cx_d, cy_d, cz_d)
+
+    if hasattr(blueprint, 'syncytium_adjacency'):
+        adj_matrix = blueprint.syncytium_adjacency
+        for d1 in range(blueprint.num_domains):
+            for d2 in range(d1 + 1, blueprint.num_domains):
+                if adj_matrix[d1, d2] == 1 and d1 in domain_centers and d2 in domain_centers:
+                    p1 = project_iso_point(*domain_centers[d1])[:2]
+                    p2 = project_iso_point(*domain_centers[d2])[:2]
+                    is_open = True
+                    if env is not None:
+                        if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
+                            is_open = False
+                        if hasattr(env, 'norepinephrine') and (env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5):
+                            is_open = False
+
+                    if is_open:
+                        if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
+                            gj_col = (100, 200, 255)
+                            gj_w = 4
+                        else:
+                            gj_col = (130, 135, 155)
+                            gj_w = 2
+                    else:
+                        gj_col = (255, 50, 50)
+                        gj_w = 1
+                    pygame.draw.line(surface, gj_col, p1, p2, gj_w)
+
+    # 2.6 Chemical Telemetry Pods (DA, 5HT, NE, ACh)
+    if env is not None and hasattr(env, 'dopamine'):
+        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+        for d in range(blueprint.num_domains):
+            if d not in domain_centers:
+                continue
+            u_pod, v_pod = project_iso_point(*domain_centers[d])[:2]
+            levels = [env.dopamine[d], env.serotonin[d], env.norepinephrine[d], env.acetylcholine[d]]
+            bar_w = 2
+            max_h = 8
+            total_w = 4 * bar_w + 3
+            pod_x = u_pod - total_w // 2
+            pod_y = v_pod - max_h // 2
+            pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
+            pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
+            for k, lvl in enumerate(levels):
+                h = int(min(1.0, max(0.0, lvl)) * max_h)
+                if h > 0:
+                    pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
+
+    # 3. Daughterboard Wireframes & Ghost Slots
+    alpha_surf = pygame.Surface((surface.get_width(), surface.get_height()), pygame.SRCALPHA)
+
+    for card_name, card_info in daughterboards.items():
+        slot_bus = card_info.get("slot_bus", {})
+        edge = slot_bus.get("edge", "").upper()
+        card_size = card_info.get("card_size", [16, 16])
+        c_h = card_size[1]
+        is_active = False
+        if card_name in ("CARD_VIS_L", "VIS_L", "CARD_VISUAL"): is_active = ISO_SHOW_CARD_VIS_L and not ISO_COLLAPSE_ALL
+        elif card_name in ("CARD_VIS_R", "VIS_R"): is_active = ISO_SHOW_CARD_VIS_R and not ISO_COLLAPSE_ALL
+        elif card_name in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE"): is_active = ISO_SHOW_CARD_COG_DG and not ISO_COLLAPSE_ALL
+
+        pins = int(slot_bus.get("pins", 16))
+        for p in range(pins):
+            if edge == "WEST": pin_pt = project_iso_point(0, p, 0)[:2]
+            elif edge == "EAST": pin_pt = project_iso_point(mb_w - 1, p, 0)[:2]
+            elif edge == "NORTH": pin_pt = project_iso_point(p, 0, 0)[:2]
+            else: pin_pt = project_iso_point(p, mb_h - 1, 0)[:2]
+
+            pin_col = (245, 195, 65) if not is_active else (50, 200, 230)
+            pygame.draw.rect(surface, pin_col, (pin_pt[0] - 2, pin_pt[1] - 2, 5, 5))
+
+        if is_active:
+            if edge == "WEST":
+                b_pts = [(0, 0, 0), (0, pins - 1, 0), (0, pins - 1, c_h), (0, 0, c_h)]
+                lbl_pos = project_iso_point(0, (pins - 1) / 2.0, c_h + 0.5)[:2]
+                card_lbl = f"[1] {card_name}"
+            elif edge == "EAST":
+                b_pts = [(mb_w - 1, 0, 0), (mb_w - 1, pins - 1, 0), (mb_w - 1, pins - 1, c_h), (mb_w - 1, 0, c_h)]
+                lbl_pos = project_iso_point(mb_w - 1, (pins - 1) / 2.0, c_h + 0.5)[:2]
+                card_lbl = f"[2] {card_name}"
+            elif edge == "NORTH":
+                b_pts = [(0, 0, 0), (pins - 1, 0, 0), (pins - 1, 0, c_h), (0, 0, c_h)]
+                lbl_pos = project_iso_point((pins - 1) / 2.0, 0, c_h + 0.5)[:2]
+                card_lbl = f"[3] {card_name}"
+            else:
+                continue
+
+            card_poly = [project_iso_point(*pt)[:2] for pt in b_pts]
+            pygame.draw.polygon(alpha_surf, (25, 45, 65, 45), card_poly)
+            pygame.draw.polygon(surface, (65, 175, 215), card_poly, width=1)
+            txt_s = font_mono.render(card_lbl, True, (90, 210, 245))
+            surface.blit(txt_s, (lbl_pos[0] - txt_s.get_width() // 2, lbl_pos[1] - 14))
+        else:
+            if edge == "WEST": g_pos = project_iso_point(0, 7.5, 0)[:2]; g_lbl = "WEST 16-PIN GHOST SLOT [1]"; dx, dy = -150, 20
+            elif edge == "EAST": g_pos = project_iso_point(mb_w - 1, 7.5, 0)[:2]; g_lbl = "EAST 16-PIN GHOST SLOT [2]"; dx, dy = 30, 20
+            elif edge == "NORTH": g_pos = project_iso_point(7.5, 0, 0)[:2]; g_lbl = "NORTH 16-PIN GHOST SLOT [3]"; dx, dy = 0, -35
+            else: continue
+
+            badge_rect = pygame.Rect(g_pos[0] + dx, g_pos[1] + dy, 210, 36)
+            pygame.draw.rect(surface, (28, 24, 18), badge_rect, border_radius=6)
+            pygame.draw.rect(surface, (240, 190, 60), badge_rect, width=1, border_radius=6)
+            txt_g1 = font_mono.render(g_lbl, True, (245, 205, 80))
+            txt_g2 = lbl_font_iso.render("Card hidden; pin I/O & Ca2+ live!", True, (200, 180, 140))
+            surface.blit(txt_g1, (badge_rect.x + 8, badge_rect.y + 4))
+            surface.blit(txt_g2, (badge_rect.x + 8, badge_rect.y + 18))
+            pygame.draw.line(surface, (240, 190, 60), (badge_rect.left if dx > 0 else badge_rect.right, badge_rect.centery), g_pos, 1)
+
+    surface.blit(alpha_surf, (0, 0))
+
+    # 4. Projected Coordinates & Depth Sorting
+    proj_coords = {}
+    node_depths = []
+    for i in range(blueprint.num_neurons):
+        c3d = blueprint.node_coords_3d[i]
+        u, v, depth = project_iso_point(c3d[0], c3d[1], c3d[2])
+        proj_coords[i] = (u, v)
+        node_depths.append((depth, i))
+
+    # 5. Synaptic Highways
+    for i in range(blueprint.num_neurons):
+        if not is_node_visible(i): continue
+        for j in range(blueprint.num_neurons):
+            if not is_node_visible(j): continue
+            w = weights[i * blueprint.num_neurons + j]
+            if abs(w) > 0.35:
+                thickness = max(1, min(6, int(abs(w) * 3)))
+                is_active = activations[i] > 0.5
+                if blueprint.neuron_type[i] == 1:
+                    col = (255, 255, 255) if is_active else (75, 80, 95)
+                else:
+                    if blueprint.node_signs[i] > 0:
+                        col = (100, 255, 100) if is_active else (20, 80, 20)
+                    else:
+                        col = (255, 100, 100) if is_active else (90, 25, 25)
+                draw_directional_synapse(surface, col, proj_coords[i], proj_coords[j], thickness)
+
+    # 6. Neuron Nodes & Badges (Sorted Back-to-Front)
+    node_depths.sort(key=lambda item: item[0])
+    labels_dict = blueprint.get_node_labels()
+    tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
+    env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
+    physio_dna = getattr(env, 'physio_dna', np.full(20, 0.5)) if env is not None else np.full(20, 0.5)
+
+    for depth, i in node_depths:
+        if not is_node_visible(i): continue
+        u, v = proj_coords[i]
+        intensity = max(0, min(255, int(neuron_health[i] * 255)))
+
+        if i in blueprint.sensory_and_cpg_nodes:
+            base_color = (100, 100, intensity)
+        elif i in blueprint.motor_nodes:
+            base_color = (intensity, 128, 128)
+        else:
+            base_color = (150, intensity, 150)
+
+        if i in tactile_nodes and env_inputs[i] > 0.1:
+            base_color = (200, 200, 255)
+        elif hasattr(blueprint, 'idx_pain_l') and i in [blueprint.idx_pain_l, getattr(blueprint, 'idx_pain_r', -1), getattr(blueprint, 'idx_stomach_cramp', -1), getattr(blueprint, 'idx_pain_int', -1)] and env_inputs[i] > 0.1:
+            base_color = (255, 50, 50)
+        elif hasattr(blueprint, 'idx_amygdala_bla') and i == blueprint.idx_amygdala_bla and activations[blueprint.idx_amygdala_bla] > physio_dna[10]:
+            base_color = (255, 100, 100)
+        elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
+            base_color = (255, 100, 100)
+
+        pygame.draw.circle(surface, base_color, (u, v), node_rad)
+
+        if activations[i] > 0.5 or env_inputs[i] > 0.5:
+            pygame.draw.circle(surface, (255, 255, 255), (u, v), max(1, node_rad // 2))
+
+        if env is not None and hasattr(env, 'calcium') and env.calcium[i] > 0.05:
+            calc_intensity = min(1.0, env.calcium[i] / 1.5)
+            border_col = (0, int(calc_intensity * 255), int(calc_intensity * 255))
+            pygame.draw.circle(surface, border_col, (u, v), node_rad + 2, width=1)
+
+    # Separate label pass on top
+    for depth, i in node_depths:
+        if not is_node_visible(i): continue
+        if i in labels_dict:
+            u, v = proj_coords[i]
+            lbl_text = labels_dict[i]
+            col = (200, 200, 200)
+            if "smell_food" in lbl_text: col = (150, 255, 150)
+            elif "smell_bird" in lbl_text: col = (255, 100, 100)
+            elif "touch" in lbl_text: col = (200, 200, 255)
+            elif "pain" in lbl_text or "cramp" in lbl_text: col = (255, 50, 50)
+            elif "out" in lbl_text: col = (255, 255, 255)
+            elif "amyg" in lbl_text: col = (255, 120, 120)
+            elif lbl_text in ["hunger", "sated", "cpg"]: col = (255, 200, 100)
+
+            y_offset = 12 if "out" in lbl_text else -16
+            lbl_surf = lbl_font_iso.render(lbl_text, True, col)
+            surface.blit(lbl_surf, (u - lbl_surf.get_width() // 2, v + y_offset))
+
+    # 7. Forensic Top Ribbon HUD
+    hud_rect = pygame.Rect(20, 125, surface.get_width() - 40, 32)
+    pygame.draw.rect(surface, (22, 28, 38), hud_rect, border_radius=6)
+    pygame.draw.rect(surface, (45, 60, 80), hud_rect, width=1, border_radius=6)
+
+    vis_l_str = "ON" if ISO_SHOW_CARD_VIS_L and not ISO_COLLAPSE_ALL else "GHOST"
+    vis_r_str = "ON" if ISO_SHOW_CARD_VIS_R and not ISO_COLLAPSE_ALL else "GHOST"
+    cog_str = "ON" if ISO_SHOW_CARD_COG_DG and not ISO_COLLAPSE_ALL else "GHOST"
+    hud_text = f"[1] VIS_L: {vis_l_str}   [2] VIS_R: {vis_r_str}   [3] COG_DG: {cog_str}   [0] Motherboard Only   [Q/E] Orbit: {ISO_ORBIT_ANGLE}°   [I] 3D Iso"
+    hud_s = font_mono.render(hud_text, True, (180, 220, 250))
+    surface.blit(hud_s, (hud_rect.centerx - hud_s.get_width() // 2, hud_rect.centery - hud_s.get_height() // 2))
+
+    # Bottom Legend
+    leg_rect = pygame.Rect(20, surface.get_height() - 65, surface.get_width() - 40, 32)
+    pygame.draw.rect(surface, (22, 28, 38), leg_rect, border_radius=6)
+    pygame.draw.rect(surface, (45, 60, 80), leg_rect, width=1, border_radius=6)
+    leg_text = "LEGEND: [Square] = 16-Pin Slot Bus | (Dot) = Spiking + Ca2+ Border | Lines = Synapses (Green=Exc, Red=Inh, White=Sens/Motor)"
+    leg_s = font_mono.render(leg_text, True, (160, 180, 200))
+    surface.blit(leg_s, (leg_rect.centerx - leg_s.get_width() // 2, leg_rect.centery - leg_s.get_height() // 2))
+
 # =========================================================================
 # THREE-PANEL ANATOMICAL DISPLAY RENDERING ROUTINES & SHM MONITOR
 # =========================================================================
@@ -978,7 +1365,7 @@ def run_shm_monitor(client_id, blueprint, env_blueprint, args, screen, sim_surfa
                 if event.type == pygame.QUIT:
                     running = False
                 elif event.type == pygame.KEYDOWN:
-                    if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    if event.key == pygame.K_ESCAPE:
                         running = False
                     elif event.key in (pygame.K_3, pygame.K_p):
                         show_three_panel = not show_three_panel
@@ -1053,16 +1440,44 @@ def run_main_visualizer():
         for event in pygame.event.get():
             if event.type == pygame.QUIT: 
                 running = False
-            elif event.type == pygame.KEYDOWN and event.key == pygame.K_f:
-                fast_mode = not fast_mode
-            elif event.type == pygame.KEYDOWN and event.key in (pygame.K_v, pygame.K_c):
-                SHOW_VISION_HEATMAP = not SHOW_VISION_HEATMAP
-                mode_str = "Stereoscopic Vision (2x 8x8 Grids)" if SHOW_VISION_HEATMAP else "Full Brain Calcium Map"
-                print(f"👁️ Visualizer Display Mode Toggled -> {mode_str}")
-            elif event.type == pygame.KEYDOWN and event.key in (pygame.K_3, pygame.K_p):
-                SHOW_THREE_PANEL = not SHOW_THREE_PANEL
-                mode_str = "Three-Panel Anatomical Display" if SHOW_THREE_PANEL else "Full Brain Network Diagram"
-                print(f"📊 Visualizer View Mode Toggled -> {mode_str}")
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    running = False
+                elif event.key == pygame.K_f:
+                    fast_mode = not fast_mode
+                elif event.key in (pygame.K_v, pygame.K_c):
+                    SHOW_VISION_HEATMAP = not SHOW_VISION_HEATMAP
+                    mode_str = "Stereoscopic Vision (2x 8x8 Grids)" if SHOW_VISION_HEATMAP else "Full Brain Calcium Map"
+                    print(f"👁️ Visualizer Display Mode Toggled -> {mode_str}")
+                elif event.key == pygame.K_p:
+                    SHOW_THREE_PANEL = not SHOW_THREE_PANEL
+                    mode_str = "Three-Panel Anatomical Display" if SHOW_THREE_PANEL else "Full Brain Network Diagram"
+                    print(f"📊 Visualizer View Mode Toggled -> {mode_str}")
+                elif event.key == pygame.K_i:
+                    SHOW_ISOMETRIC = not SHOW_ISOMETRIC
+                    mode_str = "2.5D Isometric 3D View" if SHOW_ISOMETRIC else "2D Flat Grid View"
+                    print(f"📐 Brain Visualizer Projection Toggled -> {mode_str}")
+                elif event.key == pygame.K_1:
+                    ISO_SHOW_CARD_VIS_L = not ISO_SHOW_CARD_VIS_L
+                    print(f"🃏 CARD_VIS_L Toggled -> {'ON' if ISO_SHOW_CARD_VIS_L else 'OFF (Ghost Slot)'}")
+                elif event.key == pygame.K_2:
+                    ISO_SHOW_CARD_VIS_R = not ISO_SHOW_CARD_VIS_R
+                    print(f"🃏 CARD_VIS_R Toggled -> {'ON' if ISO_SHOW_CARD_VIS_R else 'OFF (Ghost Slot)'}")
+                elif event.key == pygame.K_3:
+                    if SHOW_ISOMETRIC:
+                        ISO_SHOW_CARD_COG_DG = not ISO_SHOW_CARD_COG_DG
+                        print(f"🃏 CARD_COG_DG Toggled -> {'ON' if ISO_SHOW_CARD_COG_DG else 'OFF (Ghost Slot)'}")
+                    else:
+                        SHOW_THREE_PANEL = not SHOW_THREE_PANEL
+                elif event.key == pygame.K_0:
+                    ISO_COLLAPSE_ALL = not ISO_COLLAPSE_ALL
+                    print(f"🏢 Motherboard Only Mode -> {'ON (Collapsed)' if ISO_COLLAPSE_ALL else 'OFF (Restored)'}")
+                elif event.key == pygame.K_q:
+                    ISO_ORBIT_ANGLE = (ISO_ORBIT_ANGLE - 90) % 360
+                    print(f"🔄 Isometric Orbit -> {ISO_ORBIT_ANGLE}°")
+                elif event.key == pygame.K_e:
+                    ISO_ORBIT_ANGLE = (ISO_ORBIT_ANGLE + 90) % 360
+                    print(f"🔄 Isometric Orbit -> {ISO_ORBIT_ANGLE}°")
         is_dead, death_reason, meal_triggered, bird_attacking = env.step(fast_mode=fast_mode)
         dyn_mutation = curriculum.get_active_mutation_rate(TARGET_TIER) 
 
@@ -1206,7 +1621,10 @@ def run_main_visualizer():
 
         if not fast_mode:
             sim_surface.fill((30, 30, 30))
-            dash_surface.fill((50, 50, 50))
+            if SHOW_THREE_PANEL or SHOW_ISOMETRIC:
+                dash_surface.fill((14, 18, 25))
+            else:
+                dash_surface.fill((50, 50, 50))
             screen.fill((20, 20, 20))
 
             # 1. Arena Bounds
@@ -1353,16 +1771,21 @@ def run_main_visualizer():
                 dash_surface.blit(lbl_font.render(f"HEALTH: {env.worm_health[0]:.1f}%", True, (255, 255, 255)), (a_bar_x, v_bar_y + 22))
 
                 # 8. Render Forensic Brain Network
-                ui_grid_width = int(math.sqrt(blueprint.num_neurons))
-                ui_margin_x = 50
-                ui_margin_y = 190 
-                ui_spacing_x = min(100, 800 // max(1, ui_grid_width)) 
-                ui_spacing_y = min(100, 800 // max(1, ui_grid_width)) 
+                if SHOW_ISOMETRIC:
+                    draw_network_isometric(dash_surface, env.neuron_health, env.activations, env.weights, env, blueprint)
+                    if SHOW_VISION_HEATMAP:
+                        draw_vision_heatmap(dash_surface, env.activations, env.calcium, 20, 165)
+                else:
+                    ui_grid_width = int(math.sqrt(blueprint.num_neurons))
+                    ui_margin_x = 50
+                    ui_margin_y = 190 
+                    ui_spacing_x = min(100, 800 // max(1, ui_grid_width)) 
+                    ui_spacing_y = min(100, 800 // max(1, ui_grid_width)) 
 
-                draw_activation_heatmap(dash_surface, env.activations, env.calcium, 250, 5)
-                draw_gap_junctions(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
-                draw_network(dash_surface, env.neuron_health, env.activations, env.weights, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
-                draw_telemetry_pods(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
+                    draw_activation_heatmap(dash_surface, env.activations, env.calcium, 250, 5)
+                    draw_gap_junctions(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
+                    draw_network(dash_surface, env.neuron_health, env.activations, env.weights, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
+                    draw_telemetry_pods(dash_surface, env, blueprint, ui_margin_x, ui_margin_y, ui_spacing_x, ui_spacing_y)
 
             screen.blit(sim_surface, (0, 0))
             screen.blit(dash_surface, (int(env_blueprint.width), 0))

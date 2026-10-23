@@ -316,7 +316,8 @@ class OrganismBlueprint:
 
         # 4. Wiring Economy & Distance Buffer (Slot-Routed 2.5D Topology)
         self.neuron_type = np.zeros(self.num_neurons, dtype=np.int32)
-        self.r_max = 3.2
+        topo_2_5d = species_data.get("topology_2_5d", {})
+        self.r_max = float(species_data.get("r_max", topo_2_5d.get("motherboard", {}).get("r_max", 3.2)))
 
         seed = species_data.get("topology_seed", 42)
         topology_rng = np.random.RandomState(seed)
@@ -571,14 +572,20 @@ class OrganismBlueprint:
             mask[np.ix_(cpg_nodes, hippo_and_retina)] = 0.0
 
         # 5. Interocular Retinal Insulation: Left/Right retinas connect only to ipsilateral visual cortex
+        left_vis_domains = ["RETINA_L", "SAC_L", "VISUAL_CORTEX_L", "SSC_L"]
+        right_vis_domains = ["RETINA_R", "SAC_R", "VISUAL_CORTEX_R", "SSC_R"]
+        left_nodes = []
+        for d in left_vis_domains:
+            left_nodes.extend(self.named_domains.get(d, []))
+        right_nodes = []
+        for d in right_vis_domains:
+            right_nodes.extend(self.named_domains.get(d, []))
         ret_l = self.named_domains.get("RETINA_L", [])
         ret_r = self.named_domains.get("RETINA_R", [])
-        vis_l = self.named_domains.get("VISUAL_CORTEX_L", [])
-        vis_r = self.named_domains.get("VISUAL_CORTEX_R", [])
-        if len(ret_l) > 0 and len(vis_r) > 0:
-            mask[np.ix_(ret_l, vis_r)] = 0.0
-        if len(ret_r) > 0 and len(vis_l) > 0:
-            mask[np.ix_(ret_r, vis_l)] = 0.0
+        if len(ret_l) > 0 and len(right_nodes) > 0:
+            mask[np.ix_(ret_l, right_nodes)] = 0.0
+        if len(ret_r) > 0 and len(left_nodes) > 0:
+            mask[np.ix_(ret_r, left_nodes)] = 0.0
 
         # 6. SC_WFV_LOOMING (Type 6): Superficial looming detector
         # - Masked to 0.0 against direct motor actuators (OUT_L, OUT_R, OUT_M, OUT_BITE)
@@ -653,38 +660,91 @@ class OrganismBlueprint:
         self.node_card_ids = ["MOTHERBOARD"] * self.num_neurons
 
         # 1. Initialize default 2D motherboard coordinates for all neurons
-        for i in range(self.num_neurons):
-            c = float(i // grid_size)
-            r = float(i % grid_size)
-            self.node_coords_3d[i] = [c, r, 0.0]
-            self.node_slot_coords[i] = [c, r]
+        mb_cfg = topo_2_5d.get("motherboard", {}) if topo_2_5d else {}
+        mb_grid = mb_cfg.get("grid_size", None)
+        mb_nodes = mb_cfg.get("nodes", None)
+
+        if mb_grid is not None and mb_nodes is not None and len(mb_nodes) >= 2:
+            mb_w = int(mb_grid[0])
+            start_n = int(mb_nodes[0])
+            end_n = int(mb_nodes[1])
+            for i in range(self.num_neurons):
+                if start_n <= i <= end_n:
+                    m = i - start_n
+                    c = float(m % mb_w)
+                    r = float(m // mb_w)
+                else:
+                    c = float(i // grid_size)
+                    r = float(i % grid_size)
+                self.node_coords_3d[i] = [c, r, 0.0]
+                self.node_slot_coords[i] = [c, r]
+        else:
+            for i in range(self.num_neurons):
+                c = float(i // grid_size)
+                r = float(i % grid_size)
+                self.node_coords_3d[i] = [c, r, 0.0]
+                self.node_slot_coords[i] = [c, r]
 
         # 2. If 2.5D enabled, map daughterboards, slots, and layer heights
         if enabled and self.daughterboards:
             for card_name, card_info in self.daughterboards.items():
-                slot_pin = card_info.get("slot_pin", [16.0, 16.0])
-                slot_x, slot_y = float(slot_pin[0]), float(slot_pin[1])
-
+                slot_bus = card_info.get("slot_bus", None)
                 card_domains = card_info.get("domains", {})
-                for dom_name, dom_cfg in card_domains.items():
-                    if dom_name in self.named_domains:
-                        nodes = self.named_domains[dom_name]
-                        z_layer = float(dom_cfg.get("z", 1.0))
-                        origin = dom_cfg.get("origin", None)
-                        if origin is not None:
-                            orig_c, orig_r = float(origin[0]), float(origin[1])
-                        else:
-                            orig_c, orig_r = 0.0, 0.0
 
-                        for n in nodes:
-                            if 0 <= n < self.num_neurons:
-                                self.node_card_ids[n] = card_name
-                                c = float(n // grid_size)
-                                r = float(n % grid_size)
-                                local_x = c - orig_c
-                                local_y = r - orig_r
-                                self.node_coords_3d[n] = [local_x, local_y, z_layer]
-                                self.node_slot_coords[n] = [slot_x, slot_y]
+                if slot_bus is not None:
+                    # Multi-pin connector bus architecture (v10)
+                    edge = str(slot_bus.get("edge", "WEST")).upper()
+                    pins = int(slot_bus.get("pins", 16))
+                    for dom_name, dom_cfg in card_domains.items():
+                        if dom_name in self.named_domains:
+                            nodes = self.named_domains[dom_name]
+                            z_base = float(dom_cfg.get("z_base", dom_cfg.get("z", 1.0)))
+                            cols = int(dom_cfg.get("cols", pins))
+                            for k, n in enumerate(nodes):
+                                if 0 <= n < self.num_neurons:
+                                    self.node_card_ids[n] = card_name
+                                    c = float(k % cols)
+                                    r = float(k // cols)
+                                    z_layer = z_base + r
+                                    if edge == "WEST":
+                                        self.node_coords_3d[n] = [0.0, c, z_layer]
+                                        self.node_slot_coords[n] = [0.0, c]
+                                    elif edge == "EAST":
+                                        self.node_coords_3d[n] = [float(pins - 1), c, z_layer]
+                                        self.node_slot_coords[n] = [float(pins - 1), c]
+                                    elif edge == "NORTH":
+                                        self.node_coords_3d[n] = [c, 0.0, z_layer]
+                                        self.node_slot_coords[n] = [c, 0.0]
+                                    elif edge == "SOUTH":
+                                        self.node_coords_3d[n] = [c, float(pins - 1), z_layer]
+                                        self.node_slot_coords[n] = [c, float(pins - 1)]
+                                    else:
+                                        self.node_coords_3d[n] = [c, r, z_layer]
+                                        self.node_slot_coords[n] = [c, r]
+                else:
+                    # Single slot_pin architecture (v9)
+                    slot_pin = card_info.get("slot_pin", [16.0, 16.0])
+                    slot_x, slot_y = float(slot_pin[0]), float(slot_pin[1])
+
+                    for dom_name, dom_cfg in card_domains.items():
+                        if dom_name in self.named_domains:
+                            nodes = self.named_domains[dom_name]
+                            z_layer = float(dom_cfg.get("z", 1.0))
+                            origin = dom_cfg.get("origin", None)
+                            if origin is not None:
+                                orig_c, orig_r = float(origin[0]), float(origin[1])
+                            else:
+                                orig_c, orig_r = 0.0, 0.0
+
+                            for n in nodes:
+                                if 0 <= n < self.num_neurons:
+                                    self.node_card_ids[n] = card_name
+                                    c = float(n // grid_size)
+                                    r = float(n % grid_size)
+                                    local_x = c - orig_c
+                                    local_y = r - orig_r
+                                    self.node_coords_3d[n] = [local_x, local_y, z_layer]
+                                    self.node_slot_coords[n] = [slot_x, slot_y]
 
         # 3. Vectorized pairwise slot-routed distance calculation
         dist_matrix = np.zeros((self.num_neurons, self.num_neurons), dtype=np.float32)
@@ -791,12 +851,23 @@ class OrganismBlueprint:
 
                 connected = False
                 for n1 in nodes1:
-                    c1, r1 = n1 // grid_size, n1 % grid_size
+                    card1 = self.node_card_ids[n1]
                     for n2 in nodes2:
-                        c2, r2 = n2 // grid_size, n2 % grid_size
-                        if abs(r1 - r2) + abs(c1 - c2) == 1:
-                            connected = True
-                            break
+                        card2 = self.node_card_ids[n2]
+                        if self.topology_2_5d_enabled:
+                            if card1 == card2:
+                                dx = abs(self.node_coords_3d[n1, 0] - self.node_coords_3d[n2, 0])
+                                dy = abs(self.node_coords_3d[n1, 1] - self.node_coords_3d[n2, 1])
+                                dz = abs(self.node_coords_3d[n1, 2] - self.node_coords_3d[n2, 2])
+                                if (dx + dy + dz) <= 1.05:
+                                    connected = True
+                                    break
+                        else:
+                            c1, r1 = n1 // grid_size, n1 % grid_size
+                            c2, r2 = n2 // grid_size, n2 % grid_size
+                            if abs(r1 - r2) + abs(c1 - c2) == 1:
+                                connected = True
+                                break
                     if connected:
                         break
                 if connected:
