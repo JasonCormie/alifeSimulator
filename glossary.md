@@ -54,6 +54,10 @@ This glossary documents the biological and neurological systems that have been a
 * **Biological Function:** Synthesized by the Locus Coeruleus (LC). During wakefulness, it acts as the primary fight-or-flight alarm, sensitizing the amygdala to threats and suppressing vegetative behavior. During slow-wave (NREM) sleep, it fires in synchronized infraslow pulses (~50 s rhythm) that drive vasomotor contractions, mechanically pumping cerebrospinal fluid to clear metabolic debris.
 * **Engine Implementation:** Modeled as `norepinephrine[0]` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Spikes violently upon taking damage and decays slowly (`* 0.99`), decoupling panic from instantaneous pain. During NREM sleep, it transitions into a smooth infraslow sine wave that modulates the glymphatic clearance multiplier (`metabolic_waste *= max(0.2, 0.95 - (ne * 0.40))`).
 
+**Nitric Oxide (NO) (The Gaseous Retrograde Volume Messenger)**
+* **Biological Function:** A highly diffusible, membrane-permeable gaseous neurotransmitter synthesized on demand by neuronal nitric oxide synthase (nNOS) following calcium influx through active NMDA receptors. Bypassing standard vesicular exocytosis, it diffuses three-dimensionally through extracellular fluid and cell membranes to stimulate soluble guanylyl cyclase (sGC) in neighboring presynaptic boutons, accumulating cyclic GMP (cGMP) and driving heterosynaptic retrograde Long-Term Potentiation (LTP) across local volume microenvironments.
+* **Engine Implementation:** Modeled via the `nitric_oxide` array and `no_step` in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Triggered when postsynaptic calcium exceeds `0.4`, undergoing multi-domain isotropic spatial volume diffusion and exponential decay. Retrogradely amplifies presynaptic eligibility traces and LTP weight updates.
+
 **Orexin / Hypocretin (The Homeostatic Wake Stabilizer & Hunger Driver)**
 * **Biological Function:** Neuropeptides synthesized in the lateral hypothalamus that stabilize the wake state of the sleep-wake flip-flop switch, preventing sudden transitions into sleep while coordinating appetite and energetic expenditure.
 * **Engine Implementation:** Modeled as `orexin_level` in [core/physiology_engine.py:L295](file:///home/jason/projects/alife/core/physiology_engine.py#L295). Calculated dynamically as the inverse of stomach fullness (`1.0 - (stomach[0] / max_stomach)`). High orexin acts as an arousal multiplier: it lowers firing thresholds, widens sensory detection envelopes, and prevents sleep onset during starvation.
@@ -118,9 +122,16 @@ This glossary documents the biological and neurological systems that have been a
 * **Biological Function:** Retinal interneurons with radially symmetric dendrites that corelease two neurotransmitters with drastically different kinetics: rapid excitatory Acetylcholine ($\tau \approx 5.5\text{ ms}$) and delayed inhibitory GABA ($\tau \approx 54.2\text{ ms}$). This kinetic disparity computes the directional selectivity of moving visual stimuli directly on the retina.
 * **Engine Implementation:** Modeled as biophysics type `b_type == 2` (`SAC_AMACRINE`) in [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py). Evaluates dual-transmitter kinetics across neighboring retinotopic nodes, calculating motion vectors (predator looming vs. food trajectory) without requiring algorithmic shortcuts or central cortical delay lines.
 
+**Superior Colliculus (SC) / Optic Tectum (Superficial, Intermediate & Deep Layers)**
+* **Biological Function:** A multi-layered midbrain sensorimotor structure that transforms visual and multisensory space into coordinates for orienting and escape movements:
+  * *Superficial SC (sSC):* Exclusively retinorecipient visual sensory layer specialized for rapid motion detection and looming shadow discrimination.
+  * *Intermediate SC (iSC):* Multisensory integration switchboard that merges visual, acoustic, and somatosensory inputs, gating attentional priority.
+  * *Deep SC (dSC):* Motor output and premotor command layer driving ballistic orienting turns, avoidance maneuvers, and rapid escape flinches.
+* **Engine Implementation:** Modeled via distinct biophysical profiles in [models/organism.py](file:///home/jason/projects/alife/models/organism.py) and [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py): `SSC_SUPERFICIAL` (Type 6), `ISC_INTERMEDIATE` (Type 7), and `DSC_DEEP` (Type 8). Distributed across dedicated astrocyte domains with laminar synaptic filtering.
+
 **The Amygdala (Node 12 - Threat & Trauma Processing)**
 * **Biological Function:** An almond-shaped complex of nuclei deep in the temporal lobes that processes fearful and threatening stimuli, mediates fear conditioning, and triggers autonomic survival reflexes.
-* **Engine Implementation:** Dedicated sensory node `idx_fear` (Node 12). When stimulated by predator visual proximity or physical trauma, it triggers systemic overrides: lowering escape motor thresholds, recruiting norepinephrine, and flooding deep cognitive layers with GABA to shut down exploratory foraging in favor of survival reflexes.
+* **Engine Implementation:** Dedicated sensory node `idx_fear` (Node 12). When stimulated by predator visual proximity or physical trauma, it triggers systemic overrides: lowering escape motor thresholds, recruiting norepinephrine, and flooding deep cognitive layers with GABA to shut down exploratory foraging in favor of survival reflexes. Insulated from ambient GABA shutdown by a specialized astrocytic microenvironment (`fear_domains_mask`) so predator alarms stay alert even during high background GABA tone.
 
 **The Central Pattern Generator (CPG) (Node 42 - Rhythmic Locomotion)**
 * **Biological Function:** Biological neural circuits capable of producing rhythmic patterned motor outputs (such as crawling, walking, or swimming) autonomously, without requiring rhythmic sensory input or cortical command loops.
@@ -149,6 +160,10 @@ This glossary documents the biological and neurological systems that have been a
 **The Ventrolateral Preoptic Nucleus (VLPO) (The Sleep Switch)**
 * **Biological Function:** A cluster of GABAergic and galaninergic neurons in the anterior hypothalamus that promotes sleep by directly inhibiting the major ascending monoaminergic and cholinergic arousal systems (LC, Raphe, TMN).
 * **Engine Implementation:** Modeled as boolean `vlpo_state[0]`. Operates as a mutual-inhibition flip-flop switch triggered when `adenosine_pool` exceeds threshold. When active, it deploys `1.0` ambient GABA across neural domains, enforcing sleep paralysis and initiating the nocturnal glymphatic flush.
+
+**Touch Reflex Bilateral Sensory Arrays (TOUCH_L & TOUCH_R)**
+* **Biological Function:** Bilateral mechanoreceptive whiskers or rostral setae flanking the head that detect physical contacts and obstacles on either side of the body, driving monosynaptic directional motor flinches to steer away from barriers or predators.
+* **Engine Implementation:** Sensory nodes `idx_touch_l` and `idx_touch_r` in `blueprint.reflex_sensors` mapped directly to motor actuators via the spinal reflex bypass mask in [models/organism.py](file:///home/jason/projects/alife/models/organism.py). Whiskers illuminate cyan on the client canvas upon physical contact.
 
 ---
 
@@ -213,3 +228,11 @@ This glossary documents the biological and neurological systems that have been a
 **The REM Split & REM Atonia (Dreaming & Motor Paralysis)**
 * **Biological Function:** The paradoxical state of sleep where the brain becomes as electrically active as wakefulness (high ACh) to consolidate memories, while monoamines (NE/5-HT) are completely silenced, and somatic motor neurons in the spinal cord are hyperpolarized by glycine and GABA (Atonia) to prevent dream enactment.
 * **Engine Implementation:** Triggered during deep sleep cycles (`coma_counter[0] > 200`). Acetylcholine surges to `1.0`, while `norepinephrine[0]` and `serotonin[0]` are clamped to `0.0`. Motor domains are selectively clamped with `1.0` ambient GABA to prevent thruster movement during dream replay.
+
+**2.5D Isometric Multi-Card Brain Topology (The PCI Daughterboard Architecture)**
+* **Biological / Neuromorphic Function:** Biological brains mitigate axonal wire length and volume constraints by folding neural sheets into stacked cortical columns, laminar layers, and subcortical nuclei. In neuromorphic hardware, this is mirrored by a modular printed circuit board architecture: a horizontal subcortical motherboard chassis hosting upright vertical daughterboards connected via high-density edge connectors.
+* **Engine Implementation:** Defined in `topology_2_5d` in [species_org_v10.json](file:///home/jason/projects/alife/species_org_v10.json) and executed in [models/organism.py](file:///home/jason/projects/alife/models/organism.py). Features a compacted $16 \times 16$ Motherboard (nodes 768..1023) and three $16 \times 16$ vertical daughterboards (`CARD_VIS_L`, `CARD_VIS_R`, `CARD_COG_DG`, 256 nodes each). Inter-board axonal distances are strictly evaluated via 16-pin connector buses along the West, East, and North board perimeters, eliminating non-physical coordinate tunneling while reducing Euclidean wiring tax by 4x on the compacted chassis.
+
+**Ghost Slots (Subcortical Bus & Connector Pin Forensics)**
+* **Biological / Neuromorphic Function:** In modular systems, isolating or uncoupling a specialized peripheral board allows engineers to observe the baseline throughput, timing, and calcium dynamics of the underlying subcortical bus without cortical feedback noise.
+* **Engine Implementation:** Real-time visual toggling (`[1]`, `[2]`, `[3]`, `[0]`) in [runners/headed.py](file:///home/jason/projects/alife/runners/headed.py). Toggling off a daughterboard hides all vertical nodes ($Z > 0$) while illuminating the 16 base connector pins in gold along the motherboard edge alongside a floating callout badge, indicating live slot bus traffic and intracellular calcium dynamics.

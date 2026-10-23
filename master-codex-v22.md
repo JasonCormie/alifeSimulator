@@ -63,7 +63,10 @@ The brain's structure is governed by dynamic JSON schemas (e.g., `species_org_v7
   2. *Photoreceptor Target Restriction:* `ANALOG_PHOTORECEPTOR` (Type 1) projects *strictly* to `SAC_DUAL_TRANSMITTER` (Type 2). Projections from photoreceptors to motor, hippocampal, or general interneurons are permanently masked to `0.0`, preventing aberrant `mGluR6-TRPM1` sign-inverting cascades on non-retinal cells.
   3. *Dentate Gyrus Recurrent Severing ($DG \rightarrow DG = 0$):* `DG_GRANULE_CELL` (Type 3) nodes cannot form direct excitatory synapses onto other granule cells. All recurrent modulation must flow through the Hilar loop (`HILAR_MOSSY_CELL` and basket interneurons), preserving the 1–10% sparse pattern separation ceiling and preventing epileptic runaway synchronization.
   4. *Locomotor CPG Efferent Insulation:* `CPG_BURST_OSCILLATOR` (Type 5) nodes cannot project ascending connections into the Hippocampus (`DG_GRANULE_CELL`, `HILAR_MOSSY_CELL`) or the Retinas (`ANALOG_PHOTORECEPTOR`), protecting delicate cognitive representations from motor burst noise.
-  5. *Interocular Retinal Insulation:* `RETINA_L` connects exclusively to `VISUAL_CORTEX_L`, and `RETINA_R` connects exclusively to `VISUAL_CORTEX_R`. Photoreceptors cannot cross the midline to innervate the contralateral eye.
+  5. *Interocular Retinal Insulation:* `RETINA_L`, `SAC_L`, `VISUAL_CORTEX_L`, and `SSC_L` are strictly isolated from all contralateral visual layers (`RETINA_R`, `SAC_R`, `VISUAL_CORTEX_R`, `SSC_R`), preventing aberrant hemispheric cross-talk while permitting binocular convergence onto intermediate tectal and motor hubs.
+  6. *Superior Colliculus Laminar Routing:* `SSC_SUPERFICIAL` (Type 6) receives sensory input exclusively from ipsilateral visual layers and projects to `ISC_INTERMEDIATE` (Type 7). `DSC_DEEP` (Type 8) projects downstream to premotor and motor actuators (`OUT_*`) for ballistic escape responses while blocking ascending recurrent loops into the retina.
+  7. *Amygdala Protective Microenvironment:* Amygdala fear nodes (`idx_amygdala_bla`, `idx_amygdala_cea`) are protected from ambient GABA suppression via localized `fear_domains_mask` gating, ensuring life-or-death alarms stay responsive during high background GABA tone.
+  8. *Bilateral Tactile Reflex Arcs:* Both `TOUCH_L` and `TOUCH_R` mechanoreceptors are registered in `REFLEX_SENSORS`, forming monosynaptic bypasses to motor actuators for instantaneous, sub-millisecond obstacle flinches.
 * **Dale's Principle:** The engine strictly enforces Dale's Principle. A neuron is born as either Excitatory or Inhibitory and cannot change its sign throughout its lifespan. This is governed by immutable `node_signs` assigned during neurogenesis.
 
 ### **1.4 Generalized Morphology (Data-Oriented Sensors)**
@@ -436,3 +439,42 @@ Derived from comparative synthesis against the 59 research documents in the **Al
 * **Divergent Adenosine Receptors:** Disentangle `adenosine_pool` into $A_1$ (presynaptic inhibition of cortical and cholinergic wake centers) vs. $A_{2A}$ (excitatory drive to GABAergic/Galaninergic VLPO neurons).
 * **Aminergic-Cholinergic Reciprocal REM Flip-Flop:** Replace the hardcoded frame modulo with an emergent reciprocal push-pull interaction between monoaminergic REM-Off and cholinergic REM-On neurons.
 * **Multi-Scale Satiety Peptide Kinetics:** Decompose the unified stomach scalar into fast-acting gastric distension (CCK), circulating caloric reserves (Leptin), and orexigenic hunger pressure (Ghrelin).
+
+---
+
+## **Part 15: 2.5D Multi-Card Architecture & Retrograde Gas Signaling**
+
+### **15.1 Nitric Oxide (NO) Retrograde Gaseous Volume Signaling**
+* **Enzymatic nNOS Activation:** Modeled in `core/physiology_engine.py` via `no_step`. When post-synaptic intracellular calcium exceeds `0.4` following active NMDA cascades, neuronal nitric oxide synthase synthesizes the membrane-permeable gas Nitric Oxide (`nitric_oxide` array).
+* **Isotropic 3D Volume Diffusion:** Unlike classical vesicular transmitters confined to the synaptic cleft, NO diffuses three-dimensionally across cell membranes and extracellular fluid, creating an isotropic volume signaling sphere centered on active postsynaptic sites.
+* **Presynaptic cGMP Cascade & Heterosynaptic LTP:** Diffusing NO acts retrogradely on presynaptic terminals within its volume envelope to stimulate soluble guanylyl cyclase (sGC) and accumulate cyclic GMP (cGMP). This amplifies presynaptic vesicle release probability and potentiates eligibility tags (`synaptic_tags`), enabling heterosynaptic plasticity across local axonal microenvironments.
+* **Exponential Clearance:** Cleared by rapid spatial decay and metabolic inactivation, restricting gaseous amplification to localized temporal windows.
+
+### **15.2 Full 4-Card 2.5D Brain Topology & 16-Pin Slot Buses (`species_org_v10.json`)**
+To eliminate the severe Euclidean wire length penalties inherent in flattening multi-laminar biological structures onto a single flat $32 \times 32$ plane, the architecture transitions to a full 4-card 2.5D topology:
+* **Compacted $16 \times 16$ Subcortical Motherboard:** Houses 256 subcortical neurons (nodes [768..1023]) managing somatic motor hubs, central pattern generators, pain nociception, metabolic satiety, and the central tectal switchboard.
+  - Motherboard spatial density allows compacting $r_{max}$ to `3.2`, reducing the quadratic Euclidean distance tax by 4x.
+* **Three $16 \times 16$ Vertical PCI Daughterboards (256 Nodes Each):**
+  - **`CARD_VIS_L` (Left Retino-Tectal & Visual Card, Nodes [0..255]):** Stands vertically on the West board edge ($X=0$), hosting Retina, Starburst Amacrine Cells, Visual Cortex V1, and Superficial SC.
+  - **`CARD_VIS_R` (Right Retino-Tectal & Visual Card, Nodes [256..511]):** Stands vertically on the East board edge ($X=15$), hosting contralateral visual processing.
+  - **`CARD_COG_DG` (Hippocampal Cognitive Card, Nodes [512..767]):** Stands vertically on the North board edge ($Y=0$), hosting Dentate Gyrus Granule Cells, Adult-Born Granule Cells, and Hilar Mossy Cells.
+* **16-Pin Edge Slot Connector Buses:**
+  - Card-to-motherboard and card-to-card axonal connectivity is strictly routed through physical 16-pin connector buses along the West, East, and North board perimeters.
+  - **Anti-Tunneling Distance Metric:** Axons traversing between boards must travel down the daughterboard to the slot bus, cross the motherboard chassis, and ascend to the target card. Non-physical coordinate "tunneling" through empty 3D space is permanently blocked.
+* **Syncytium Matrix 3D Bridge:** In `models/organism.py:_build_syncytium_matrix`, gap junction adjacency evaluates 3D Euclidean distances, seamlessly bridging the locomotor oscillator `PULSE` to `GEN3` on the motherboard while preserving the Locomotor Glial Barrier.
+
+### **15.3 2.5D Isometric 3D Visualizer & Ghost Slots (`runners/headed.py`)**
+* **Native Pygame Isometric Projection:** Implements a high-performance 3D-on-2D isometric projection (`draw_network_isometric`) in `runners/headed.py` without external OpenGL or C dependencies:
+  - Projected Coordinates: $u = u_{\text{center}} + (rx - ry) \cdot \cos(30^\circ) \cdot \text{scale}_{xy}$, $v = v_{\text{base}} + (rx + ry) \cdot \sin(30^\circ) \cdot \text{scale}_{xy} - z \cdot \text{scale}_z$.
+  - Depth-Sorted Rendering: Primitives and nodes sort back-to-front by `depth = (rx + ry) + 0.005 * z`.
+* **Individual Daughterboard Toggling & Ghost Slots:**
+  - Key-press toggles: `[1]` (`CARD_VIS_L`), `[2]` (`CARD_VIS_R`), `[3]` (`CARD_COG_DG`), and `[0]` (Motherboard Only).
+  - When a card is detached, vertical nodes ($Z > 0$) collapse into **Ghost Slots**: the 16 base connector pins illuminate in gold along the motherboard chassis with floating callout badges, providing direct forensic inspection of subcortical slot bus traffic and intracellular calcium dynamics.
+* **90° Camera Orbit & Mode Toggling:**
+  - Orbit camera smoothly in 90° increments using `[Q]` and `[E]`.
+  - Toggle between 2.5D Isometric View and classic 2D Flat Grid View with `[I]`.
+  - Toggle between Full Brain Network and Three-Panel Anatomical Display with `[P]`.
+* **Preservation of Core Look & Feel:**
+  - Preserves exact node color coding, action potential white firing flashes, and cyan calcium working-memory halos.
+  - Astrocyte domain slabs feature biological non-overlapping margins (`pad = 0.35`), glowing purple/violet as ambient GABA accumulates.
+  - Astrocyte syncytium gap junction conduits and 4-bar chemical telemetry pods (DA, 5-HT, NE, ACh) are projected directly onto 3D domain centroids.

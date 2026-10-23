@@ -56,15 +56,19 @@ Evolution progresses through a structured **Phylogenetic Curriculum** (Tiers 0�
   - `ANALOG_PHOTORECEPTOR` (Type 1) strictly projects to ipsilateral `SAC_DUAL_TRANSMITTER` (Type 2), blocking non-retinal mGluR6 ON/OFF cascades.
   - `DG_GRANULE_CELL` (Type 3) direct recurrent excitation is severed ($DG \rightarrow DG = 0$), forcing recurrence through the Hilar loop to preserve sparse pattern separation.
   - `CPG_BURST_OSCILLATOR` (Type 5) cannot project ascending connections into the Hippocampus or Retinas.
-  - Interocular retinal insulation ensures left and right retinas only project to their respective ipsilateral visual cortex.
+  - Interocular retinal insulation: Retinotopic visual layers (`RETINA`, `SAC`, `VISUAL_CORTEX`, `SSC`) are strictly insulated from contralateral visual layers to prevent aberrant interocular cross-talk before tectal integration.
+  - Superior Colliculus laminar routing: Midbrain tectal nodes (`SSC_SUPERFICIAL`, `ISC_INTERMEDIATE`, `DSC_DEEP`) enforce strict laminar sensorimotor routing from visual inputs to ballistic motor outputs.
+  - Bilateral mechanoreceptive reflexes: Both `TOUCH_L` and `TOUCH_R` whiskers form monosynaptic spinal reflex bypasses to motor actuators for sub-millisecond turning flinches.
 * **Syncytial Partitioning & Glial Barriers:** Astrocytic gap junction networks (`_build_syncytium_matrix`) are partitioned by `node_biophysics_type`:
   - Retinal Müller glia (`ANALOG_PHOTORECEPTOR`, `SAC_DUAL_TRANSMITTER`) form an isolated retinal syncytium.
   - Hippocampal Glia Limitans isolates `DG_GRANULE_CELL` and `HILAR_MOSSY_CELL` (`CORE1/2/3`) into an exclusive hippocampal loop, blocking gap junctions to `SPINAL_REFLEX` and motor domains.
   - Locomotor CPG domains (`CPG_BURST_OSCILLATOR`) are decoupled from cognitive and sensory astrocytes.
 * **Amygdala Fear Gating Partitioning:** Amygdala threat-induced ambient GABA pulses are gated via `fear_domains_mask`:
   - Full Cognitive & Limbic Core (`DG_GRANULE_CELL`, `HILAR_MOSSY_CELL`, `SOMATOSENSORY`, associative interneurons) is transiently suppressed during acute predator panic to halt exploratory overthinking.
+  - Amygdala fear nodes (`idx_amygdala_bla`, `idx_amygdala_cea`) are protected from ambient GABA shutdown, ensuring life-or-death alarms stay responsive during high background GABA tone.
   - Motor actuators (`OUT_*`), Central Pattern Generators (`OUT_M`), Spinal Reflexes (`SPINAL_REFLEX`), and Retinas are strictly excluded, preserving instantaneous escape locomotion.
-  - Disentangled from `neuro_domains_mask`, which remains strictly dedicated to adult neurogenesis in `CORE1` and `CORE2`.
+* **Nitric Oxide (NO) Retrograde Gas Signaling:** Active postsynaptic sites ($Ca^{2+} > 0.4$) synthesize membrane-permeable Nitric Oxide gas, which diffuses across extracellular volume to stimulate presynaptic cGMP and heterosynaptically potentiate local plasticity tags.
+* **2.5D Modular PCI Topology:** Neurons are partitioned across a compacted $16 \times 16$ Subcortical Motherboard and three $16 \times 16$ vertical PCI Daughterboards (`CARD_VIS_L`, `CARD_VIS_R`, `CARD_COG_DG`) linked via 16-pin connector buses with strict anti-tunneling metrics, reducing Euclidean wiring tax by 4x.
 * **Genomic Parameter Purity:** No hardcoded trait fallbacks are permitted. Ontogenetic milestones (Embryonic duration `physio_dna[18]`, Juvenile duration `physio_dna[19]`) flow strictly from the individual's genome.
 
 ---
@@ -122,7 +126,8 @@ Expected output:
 ├── makemd.sh                 # Engine source concatenator (generates combined.md)
 ├── master-codex-v22.md       # Authoritative biological codex & AI context anchor
 ├── glossary.md               # Scientific glossary of all biological systems
-├── species_org_v7_3.json     # Active 1024-node morphological blueprint schema
+├── species_org_v10.json      # Full 4-card 2.5D morphological blueprint schema (active)
+├── species_org_v7_3.json     # Classic flat 2D 1024-node morphological blueprint schema
 ├── core/                     # High-performance JIT simulation kernels
 │   ├── physics_engine.py     # Kinematics, collisions, predators, raycasts, sensors
 │   ├── physiology_engine.py  # Spiking LIF/EIF, STDP, astrocytes, monoamines, sleep
@@ -228,30 +233,38 @@ python runners/headed.py [--tier TIER] [--species SPECIES_PATH] [--three-panel] 
 #### DESCRIPTION
 `headed.py` loads a saved champion genome or initializes a baseline organism in a graphical PyGame sandbox. It renders physical kinematics (body segments, food items, predators, eggs, scent gradients) alongside real-time neural monitors (synaptic firing, calcium influx, monoamine levels, and retinotopic views).
 
+Supports both the classic 2D flat grid view and the **2.5D Isometric 3D Visualizer with PCI Daughterboards**, rendering upright vertical cards (`CARD_VIS_L`, `CARD_VIS_R`, `CARD_COG_DG`), illuminated 16-pin connector buses, and live "Ghost Slots".
+
 Runs strictly in read-only forensic debug mode—physics constants cannot be overridden in this runner.
 
 #### OPTIONS
 * `--tier <int>`  
   The curriculum tier environment to visualize (0 to 5). Defaults to `0`.
 * `--species <path>`  
-  Path to species JSON blueprint schema. Defaults to `species_org_v7_3.json`.
+  Path to species JSON blueprint schema. Defaults to `species_org_v7_3.json` (supports `species_org_v10.json` for 2.5D 4-card architecture).
 * `--three-panel`  
   Boot directly into Three-Panel Anatomical Display mode (Visual Cortex, Cognitive Core, Motor Hub).
 * `--shm-monitor <id>`  
   Attach as a zero-copy observer to an external organism running in POSIX shared memory (`/dev/shm`).
 
 #### INTERACTIVE KEYBINDINGS
-| Key | Action |
-|:---:|:---|
-| **`F`** | **Toggle Fast Mode:** Switches between real-time frame rate (60 FPS) and uncapped CPU simulation speed. |
-| **`V` / `C`** | **Toggle Retinoscopic View:** Switches between Full Brain Calcium Map and Stereoscopic Vision Retinotopic Heatmaps (2x 8x8 grids). |
-| **`3` / `P`** | **Toggle Panel Layout:** Toggles between Full Brain Network Diagram and Three-Panel Anatomical Partition Layout. |
-| **`ESC` / Window Close** | Closes the visualizer. |
+| Key | Action | Description |
+|:---:|:---|:---|
+| **`1`** | **Toggle Left Visual Card:** | Toggles `CARD_VIS_L` between active 3D PCI card and Motherboard Ghost Slot. |
+| **`2`** | **Toggle Right Visual Card:** | Toggles `CARD_VIS_R` between active 3D PCI card and Motherboard Ghost Slot. |
+| **`3`** | **Toggle Cognitive DG Card:** | In isometric mode, toggles `CARD_COG_DG` (Dentate Gyrus / Hippocampus); in 2D mode, toggles 3-panel display. |
+| **`0`** | **Motherboard Only Mode:** | Collapses all 3 daughterboard cards to inspect subcortical chassis & slot traffic. |
+| **`Q` / `E`** | **Orbit Camera (90°):** | Rotates the 3D isometric viewpoint by 90° CCW (`Q`) or 90° CW (`E`). |
+| **`I`** | **Toggle 2D / 2.5D Projection:** | Switches between 2.5D Isometric 3D View and classic 2D Flat Grid View. |
+| **`P`** | **Toggle Panel Layout:** | Toggles between Full Brain Network Diagram and Three-Panel Anatomical Partition Layout. |
+| **`V` / `C`** | **Toggle Retinoscopic View:** | Toggles mini Stereoscopic Vision Retinotopic Heatmaps (2x 8x8 grids). |
+| **`F`** | **Toggle Fast Mode:** | Switches between real-time frame rate (60 FPS) and uncapped CPU simulation speed. |
+| **`ESC` / Window Close** | **Exit:** | Safely closes the visualizer. |
 
 #### EXAMPLES
-Visualize the Tier 1 champion:
+Visualize species v10 in 2.5D isometric mode:
 ```bash
-python runners/headed.py --tier 1
+python runners/headed.py --species species_org_v10.json
 ```
 Launch directly in 3-panel anatomical mode:
 ```bash
@@ -487,8 +500,12 @@ done
 ```
 
 ### Core Verification Tests:
+* `test_species_org_v10.py`: Verifies full 4-card 2.5D architecture, 16-pin slot buses, compacted $16 \times 16$ motherboard, syncytium 3D matrix, and live simulation steps.
+* `test_headed_phase_a.py`: Verifies `headed.py` isometric rendering, daughterboard card toggling, ghost slots, and 2D fallback.
 * `test_juvenile_bite_feeding.py`: Verifies that passive contact feeding is restricted to Stage 1 Embryos, and active jaw biting (`OUT_BITE > 0.08`) is strictly enforced in Stage 2 Juveniles and Stage 3 Adults.
 * `test_cognitive_partition.py`: Verifies DG Granule cell 1–10% population firing ceiling (sparse pattern separation), Hilar Mossy cell EIF dynamics, basket cell lateral inhibition, and Tsodyks-Markram presynaptic detonation.
+* `test_phase4_nitric_oxide.py`: Verifies nitric oxide calcium-gated postsynaptic synthesis, isotropic volume diffusion, and retrograde LTP amplification.
+* `test_phase3_superior_colliculus.py`: Verifies superior colliculus biophysical profiles (`SSC_SUPERFICIAL`, `ISC_INTERMEDIATE`, `DSC_DEEP`) and laminar routing.
 * `test_harrowing_gaba.py`: Verifies embryonic protocadherin pruning and initial astroglial Harrowing.
 * `test_sleep_satiety_dynamics.py`: Verifies NREM/REM sleep transitions and glymphatic clearance.
 * `test_retinotopic_phototransduction.py`: Verifies 3D raycasting and sign-inverting bipolar retinal pathways.
