@@ -7254,7 +7254,7 @@ def run_shm_monitor(client_id, blueprint, env_blueprint, args, screen, sim_surfa
 
 
 def run_main_visualizer():
-    global SHOW_VISION_HEATMAP, env, initial_dna
+    global SHOW_VISION_HEATMAP, SHOW_ISOMETRIC, ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_COLLAPSE_ALL, ISO_ORBIT_ANGLE, env, initial_dna
     SHOW_THREE_PANEL = args.three_panel
     cpg_wave_history = [0.0] * 60
     fast_mode = False
