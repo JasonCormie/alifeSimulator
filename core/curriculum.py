@@ -83,28 +83,29 @@ class Curriculum:
         if isinstance(domain_names, str):
             domain_names = [domain_names]
 
-        # Domain alias resolution for seamless compatibility between legacy (v7_3) and modern (v8+) schemas
+        # Domain alias resolution for seamless compatibility across v7_3, v8+, and v10 2.5D schemas
+        alias_map = {
+            "SENSORY": ["OLFACTORY", "THERMAL", "OLFACTORY_L", "OLFACTORY_R", "THERMAL_L", "THERMAL_R"],
+            "SOMATOSENSORY": ["AMYGDALA", "INTERO"],
+            "OLFACTORY": ["OLFACTORY_L", "OLFACTORY_R", "SENSORY"],
+            "THERMAL": ["THERMAL_L", "THERMAL_R", "SENSORY"],
+            "VISUAL_CORTEX_L": ["SAC_L", "SSC_L"],
+            "VISUAL_CORTEX_R": ["SAC_R", "SSC_R"],
+            "GEN2": ["GEN3_L", "GEN3_R", "GEN3"],
+            "GEN3": ["GEN3_L", "GEN3_R"],
+            "GEN4": ["OLFACTORY_L", "OLFACTORY_R", "THERMAL_L", "THERMAL_R"],
+            "SOMA2": ["AMYGDALA", "INTERO"],
+            "CORE4": ["PULSE"],
+            "SPINAL_REFLEX": ["SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"],
+        }
+
         resolved_domains = []
         for d_name in domain_names:
-            if d_name in self.domain_hidden_pools:
+            if d_name in self.domain_hidden_pools and d_name not in resolved_domains:
                 resolved_domains.append(d_name)
-            elif d_name == "SENSORY":
-                for alt in ["OLFACTORY", "THERMAL"]:
-                    if alt in self.domain_hidden_pools and alt not in resolved_domains:
-                        resolved_domains.append(alt)
-            elif d_name == "SOMATOSENSORY":
-                for alt in ["AMYGDALA", "INTERO"]:
-                    if alt in self.domain_hidden_pools and alt not in resolved_domains:
-                        resolved_domains.append(alt)
-            elif d_name == "OLFACTORY" and "SENSORY" in self.domain_hidden_pools:
-                if "SENSORY" not in resolved_domains:
-                    resolved_domains.append("SENSORY")
-            elif d_name == "THERMAL" and "SENSORY" in self.domain_hidden_pools:
-                if "SENSORY" not in resolved_domains:
-                    resolved_domains.append("SENSORY")
-            else:
-                # If domain is not in the blueprint, ignore silently if it has no interneurons
-                pass
+            for alt in alias_map.get(d_name, []):
+                if alt in self.domain_hidden_pools and alt not in resolved_domains:
+                    resolved_domains.append(alt)
 
         selected = []
         for d_name in resolved_domains:
@@ -113,7 +114,7 @@ class Curriculum:
             end_idx = int(len(pool) * end_ratio)
             selected.extend(pool[start_idx:end_idx])
             
-        return selected        
+        return selected     
         
     def _resolve_domains(self, domain_names):
         """Extracts all node indices from a list of named astrocyte domains."""

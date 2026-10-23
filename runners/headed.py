@@ -1006,24 +1006,30 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         bx = b_cfg["rect"].x
         by = b_cfg["rect"].y
 
-        if card == "MOTHERBOARD":
-            lc = int(blueprint.node_coords_3d[n, 0])
-            lr = int(blueprint.node_coords_3d[n, 1])
-        elif card == "CARD_VIS_L":
-            lc = int(blueprint.node_coords_3d[n, 1])
-            lr = 16 - int(blueprint.node_coords_3d[n, 2])
-        elif card == "CARD_VIS_R":
-            lc = int(blueprint.node_coords_3d[n, 1])
-            lr = 16 - int(blueprint.node_coords_3d[n, 2])
-        elif card == "CARD_COG_DG":
-            lc = int(blueprint.node_coords_3d[n, 0])
-            lr = 16 - int(blueprint.node_coords_3d[n, 2])
-        else:
+        if card == "CARD_VIS_L":
             lc = n % 16
             lr = n // 16
-
-        lc = max(0, min(15, lc))
-        lr = max(0, min(15, lr))
+        elif card == "CARD_VIS_R":
+            off = n - 256
+            lc = off % 16
+            lr = off // 16
+        elif card == "CARD_COG_DG":
+            if n >= 672:
+                off = n - 672
+                lc = off % 16
+                lr = off // 16
+            elif n >= 592:
+                off = n - 592
+                lc = off % 16
+                lr = 6 + (off // 16)
+            else:
+                off = n - 512
+                lc = off % 16
+                lr = 11 + (off // 16)
+        else:
+            off = n - 768
+            lc = off % 16
+            lr = off // 16
 
         sx = bx + off_x + lc * step_x
         sy = by + off_y + lr * step_y
