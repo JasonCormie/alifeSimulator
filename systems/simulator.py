@@ -188,10 +188,17 @@ def fast_physics_step(
     inputs[idx_sated] = 1.0 if stomach_ratio > 80.0 else 0.0
     inputs[idx_stomach_cramp] = 1.0 if stomach_ratio < 5.0 else 0.0
         
-    inputs[idx_touch_l] = 1.0 if touch_l else 0.0
-    inputs[idx_touch_r] = 1.0 if touch_r else 0.0
-    inputs[idx_pain_l] = 1.0 if pain_l else 0.0
-    inputs[idx_pain_r] = 1.0 if pain_r else 0.0
+    has_tactile_array = (len(tactile_sensor_nodes) > 0 and tactile_sensor_nodes[0] >= 0)
+    if not has_tactile_array:
+        if idx_touch_l >= 0:
+            inputs[idx_touch_l] = 1.0 if touch_l else 0.0
+        if idx_touch_r >= 0:
+            inputs[idx_touch_r] = 1.0 if touch_r else 0.0
+        
+    if idx_pain_l >= 0:
+        inputs[idx_pain_l] = 1.0 if pain_l else 0.0
+    if idx_pain_r >= 0:
+        inputs[idx_pain_r] = 1.0 if pain_r else 0.0
 
     if bird_attacking:
         inputs[idx_pain_int] = 1.0

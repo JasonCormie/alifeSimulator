@@ -538,40 +538,44 @@ def physics_step(
     next_y = worm_y[0] + math.sin(worm_angle[0]) * thrust
     
     # ====================================================================
-    # 3. BOUNDARY COLLISIONS (Whiskers & Motor-Intent Pain)
+    # 3. BOUNDARY CLAMPING & NOCICEPTIVE BLUNT TRAUMA
     # ====================================================================
-    # X-Axis Bounds (10px glass margin)
-    if next_x <= 25.0: 
-        touch_l = True
-        if next_x <= 10.0 and motor_l > 0.0:
-            pain_l = True
-        if next_x <= 10.0:
-            next_x = 10.0
-            
-    elif next_x >= env_width - 25.0: 
-        touch_r = True
-        if next_x >= env_width - 10.0 and motor_r > 0.0:
-            pain_r = True
-        if next_x >= env_width - 10.0:
-            next_x = env_width - 10.0
-            
-    # Y-Axis Bounds
-    if next_y <= 25.0:
-        touch_l = True
-        if next_y <= 10.0 and (motor_l > 0.0 or motor_r > 0.0):
-            pain_l = True
-        if next_y <= 10.0:
-            next_y = 10.0
-            
-    elif next_y >= env_height - 25.0:
-        touch_r = True
-        if next_y >= env_height - 10.0 and (motor_l > 0.0 or motor_r > 0.0):
-            pain_r = True
-        if next_y >= env_height - 10.0:
-            next_y = env_height - 10.0
+    wall_dx = 0.0
+    wall_dy = 0.0
+
+    if next_x <= 10.0:
+        next_x = 10.0
+        wall_dx -= 1.0
+    elif next_x >= env_width - 10.0:
+        next_x = env_width - 10.0
+        wall_dx += 1.0
+
+    if next_y <= 10.0:
+        next_y = 10.0
+        wall_dy -= 1.0
+    elif next_y >= env_height - 10.0:
+        next_y = env_height - 10.0
+        wall_dy += 1.0
 
     worm_x[0] = next_x
     worm_y[0] = next_y
+
+    # Motor-intent blunt trauma: trigger nociceptors on the side of head contacting wall
+    if (wall_dx != 0.0 or wall_dy != 0.0) and (motor_l > 0.0 or motor_r > 0.0):
+        wall_angle = math.atan2(wall_dy, wall_dx)
+        rel_wall_angle = (wall_angle - worm_angle[0] + math.pi) % (2.0 * math.pi) - math.pi
+        if abs(rel_wall_angle) <= (math.pi / 2.0 + 0.1):
+            if rel_wall_angle < -0.1:
+                if motor_l > 0.0:
+                    pain_l = True
+            elif rel_wall_angle > 0.1:
+                if motor_r > 0.0:
+                    pain_r = True
+            else:
+                if motor_l > 0.0:
+                    pain_l = True
+                if motor_r > 0.0:
+                    pain_r = True
 
     if pain_l or pain_r:
         worm_health[0] = max(0.0, worm_health[0] - 0.5)
@@ -584,6 +588,49 @@ def physics_step(
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
         inputs, env_width, env_height
     )
+
+    # Derive left/right touch flags directly from active tactile sensors
+    has_tactile_array = False
+    has_lateral_sensor = False
+    for i in range(len(tactile_sensor_nodes)):
+        t_node = tactile_sensor_nodes[i]
+        if t_node >= 0:
+            has_tactile_array = True
+            if abs(tactile_sensor_angles[i]) >= 0.35:
+                has_lateral_sensor = True
+            if t_node < len(inputs) and inputs[t_node] > 0.1:
+                # Lateral whiskers (outside +/- 20 deg frontal cone)
+                if tactile_sensor_angles[i] <= -0.35:
+                    touch_l = True
+                elif tactile_sensor_angles[i] >= 0.35:
+                    touch_r = True
+                elif not has_lateral_sensor:
+                    # Only fallback to frontal whiskers if organism has no lateral whiskers
+                    if tactile_sensor_angles[i] < 0.0:
+                        touch_l = True
+                    else:
+                        touch_r = True
+
+    # Fallback orientation-aware proximity touch for legacy models without tactile array
+    if not has_tactile_array:
+        prox_dx = 0.0
+        prox_dy = 0.0
+        if next_x <= 25.0: prox_dx -= 1.0
+        elif next_x >= env_width - 25.0: prox_dx += 1.0
+        if next_y <= 25.0: prox_dy -= 1.0
+        elif next_y >= env_height - 25.0: prox_dy += 1.0
+
+        if prox_dx != 0.0 or prox_dy != 0.0:
+            p_ang = math.atan2(prox_dy, prox_dx)
+            rel_p = (p_ang - worm_angle[0] + math.pi) % (2.0 * math.pi) - math.pi
+            if abs(rel_p) <= (math.pi / 2.0 + 0.1):
+                if rel_p < -0.1:
+                    touch_l = True
+                elif rel_p > 0.1:
+                    touch_r = True
+                else:
+                    touch_l = True
+                    touch_r = True
 
     # =======================================================
     # 5. FOOD CONSUMPTION (Directional Bite)

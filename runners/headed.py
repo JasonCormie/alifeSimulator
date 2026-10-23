@@ -212,25 +212,19 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
                 overlap_y_top = max(r1_top, r2_top)
                 overlap_y_bot = min(r1_bot, r2_bot)
                 
-                if overlap_x_left < overlap_x_right:
+                if overlap_x_left <= overlap_x_right:
                     shared_x = (overlap_x_left + overlap_x_right) // 2
-                    start_pt = (shared_x, r1["cy"])
-                    end_pt = (shared_x, r2["cy"])
-                elif overlap_y_top < overlap_y_bot:
+                    pts_2d = [(shared_x, r1["cy"]), (shared_x, r2["cy"])]
+                elif overlap_y_top <= overlap_y_bot:
                     shared_y = (overlap_y_top + overlap_y_bot) // 2
-                    start_pt = (r1["cx"], shared_y)
-                    end_pt = (r2["cx"], shared_y)
+                    pts_2d = [(r1["cx"], shared_y), (r2["cx"], shared_y)]
                 else:
                     dx = abs(r1["cx"] - r2["cx"])
                     dy = abs(r1["cy"] - r2["cy"])
                     if dx > dy:
-                        shared_y = r1["cy"] if r1["h"] <= r2["h"] else r2["cy"]
-                        start_pt = (r1["cx"], shared_y)
-                        end_pt = (r2["cx"], shared_y)
+                        pts_2d = [(r1["cx"], r1["cy"]), (r2["cx"], r1["cy"]), (r2["cx"], r2["cy"])]
                     else:
-                        shared_x = r1["cx"] if r1["w"] <= r2["w"] else r2["cx"]
-                        start_pt = (shared_x, r1["cy"])
-                        end_pt = (shared_x, r2["cy"])
+                        pts_2d = [(r1["cx"], r1["cy"]), (r1["cx"], r2["cy"]), (r2["cx"], r2["cy"])]
 
                 is_open = True
                 if env.stomach[0] < (blueprint.max_stomach * 0.1):
@@ -241,15 +235,23 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
                 if is_open:
                     if env.vlpo_state[0] > 0:
                         color = (100, 200, 255)
-                        width = 10
+                        width = 15
                     else:
                         color = (150, 150, 160)
-                        width = max(3, int(5 * (100 / spacing_x)))
+                        width = 10
                 else:
                     color = (255, 50, 50)
-                    width = max(1, int(3 * (100 / spacing_x)))
+                    width = 5
                     
-                pygame.draw.line(surface, color, start_pt, end_pt, width)
+                cap_r = max(width // 2, 2)
+                if len(pts_2d) == 2:
+                    pygame.draw.line(surface, color, pts_2d[0], pts_2d[1], width)
+                    pygame.draw.circle(surface, color, pts_2d[0], cap_r)
+                    pygame.draw.circle(surface, color, pts_2d[1], cap_r)
+                else:
+                    pygame.draw.lines(surface, color, False, pts_2d, width)
+                    for p in pts_2d:
+                        pygame.draw.circle(surface, color, p, cap_r)
 
 # STREAMING_CHUNK:Defining chemical telemetry pod renderer... 
 def draw_telemetry_pods(surface, env, blueprint, offset_x, offset_y, grid_spacing_x, grid_spacing_y):
@@ -598,8 +600,15 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         pygame.draw.line(surface, (25, 34, 46), p_start, p_end, 1)
 
     # 2. Astrocyte Domains Backdrops
-    daughterboards = topo_2_5d.get("daughterboards", {})
     astrocyte_domains = blueprint.astrocyte_domains
+    named_domains = blueprint.raw_json.get("astrocyte_domains", {}) if hasattr(blueprint, "raw_json") else {}
+    dom_names = list(named_domains.keys()) if isinstance(named_domains, dict) else [f"DOM_{d}" for d in range(blueprint.num_domains)]
+
+    domain_centers = {}
+    domain_bounds_3d = {}
+    domain_polygons = {}
+    daughterboards = topo_2_5d.get("daughterboards", {})
+
     for d_idx, domain in enumerate(astrocyte_domains):
         if not domain:
             continue
@@ -613,6 +622,16 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         min_x, max_x = min(xs), max(xs)
         min_y, max_y = min(ys), max(ys)
         min_z, max_z = min(zs), max(zs)
+        cx_d = float(np.mean(xs))
+        cy_d = float(np.mean(ys))
+        cz_d = float(np.mean(zs))
+        domain_centers[d_idx] = (cx_d, cy_d, cz_d)
+        domain_bounds_3d[d_idx] = {
+            "min_x": float(np.min(xs)), "max_x": float(np.max(xs)),
+            "min_y": float(np.min(ys)), "max_y": float(np.max(ys)),
+            "min_z": float(np.min(zs)), "max_z": float(np.max(zs)),
+            "cx": cx_d, "cy": cy_d, "cz": cz_d
+        }
 
         card = blueprint.get_node_card(v_nodes[0])
         pad = 0.35
@@ -661,7 +680,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             continue
 
         poly_2d = [project_iso_point(*pt)[:2] for pt in pts]
-        domain_col = domain_colors.get(d_idx, (31, 31, 31))
+        domain_col = domain_colors.get(d_idx, (28, 34, 44))
         gaba_level = env.ambient_gaba[d_idx] if (env is not None and hasattr(env, 'ambient_gaba')) else 0.0
         intensity = min(235, int((gaba_level / 2.0) * 235))
         if intensity > 10:
@@ -671,28 +690,81 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             border_color = (max(domain_col[0] + 25, 45), max(domain_col[1] + 25, 55), max(domain_col[2] + 25, 70))
             border_w = 1
 
-        pygame.draw.polygon(surface, domain_col, poly_2d)
-        pygame.draw.polygon(surface, border_color, poly_2d, width=border_w)
+        dom_lbl = dom_names[d_idx] if d_idx < len(dom_names) else f"D{d_idx}"
+        domain_polygons[d_idx] = (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl)
 
-    # 2.5 Astrocyte Syncytium Gap Junction Conduits
-    domain_centers = {}
-    for d in range(blueprint.num_domains):
-        nodes = astrocyte_domains[d] if d < len(astrocyte_domains) else []
-        v_nodes = [n for n in nodes if is_node_visible(n)]
-        if not v_nodes:
-            continue
-        cx_d = float(np.mean([blueprint.node_coords_3d[n, 0] for n in v_nodes]))
-        cy_d = float(np.mean([blueprint.node_coords_3d[n, 1] for n in v_nodes]))
-        cz_d = float(np.mean([blueprint.node_coords_3d[n, 2] for n in v_nodes]))
-        domain_centers[d] = (cx_d, cy_d, cz_d)
-
+    # 2. Astrocyte Syncytium Gap Junction Conduits (Rendered BEHIND domain backdrops)
     if hasattr(blueprint, 'syncytium_adjacency'):
         adj_matrix = blueprint.syncytium_adjacency
         for d1 in range(blueprint.num_domains):
             for d2 in range(d1 + 1, blueprint.num_domains):
-                if adj_matrix[d1, d2] == 1 and d1 in domain_centers and d2 in domain_centers:
-                    p1 = project_iso_point(*domain_centers[d1])[:2]
-                    p2 = project_iso_point(*domain_centers[d2])[:2]
+                if adj_matrix[d1, d2] == 1 and d1 in domain_bounds_3d and d2 in domain_bounds_3d:
+                    b1 = domain_bounds_3d[d1]
+                    b2 = domain_bounds_3d[d2]
+                    nodes1 = astrocyte_domains[d1] if d1 < len(astrocyte_domains) else []
+                    nodes2 = astrocyte_domains[d2] if d2 < len(astrocyte_domains) else []
+                    card1 = blueprint.get_node_card(nodes1[0]) if nodes1 else ""
+                    card2 = blueprint.get_node_card(nodes2[0]) if nodes2 else ""
+
+                    ov_x_min = max(b1["min_x"], b2["min_x"])
+                    ov_x_max = min(b1["max_x"], b2["max_x"])
+                    ov_y_min = max(b1["min_y"], b2["min_y"])
+                    ov_y_max = min(b1["max_y"], b2["max_y"])
+                    ov_z_min = max(b1["min_z"], b2["min_z"])
+                    ov_z_max = min(b1["max_z"], b2["max_z"])
+
+                    # 3D Manhattan orthogonal routing
+                    if card1 == "MOTHERBOARD" and card2 == "MOTHERBOARD":
+                        # Routed along Motherboard X-Y chassis axes (Z=0.0)
+                        if ov_x_min <= ov_x_max:
+                            shared_x = (ov_x_min + ov_x_max) / 2.0
+                            pts_3d = [(shared_x, b1["cy"], 0.0), (shared_x, b2["cy"], 0.0)]
+                        elif ov_y_min <= ov_y_max:
+                            shared_y = (ov_y_min + ov_y_max) / 2.0
+                            pts_3d = [(b1["cx"], shared_y, 0.0), (b2["cx"], shared_y, 0.0)]
+                        else:
+                            dx = abs(b1["cx"] - b2["cx"])
+                            dy = abs(b1["cy"] - b2["cy"])
+                            if dx > dy:
+                                pts_3d = [(b1["cx"], b1["cy"], 0.0), (b2["cx"], b1["cy"], 0.0), (b2["cx"], b2["cy"], 0.0)]
+                            else:
+                                pts_3d = [(b1["cx"], b1["cy"], 0.0), (b1["cx"], b2["cy"], 0.0), (b2["cx"], b2["cy"], 0.0)]
+
+                    elif card1 in ("CARD_VIS_L", "VIS_L", "CARD_VISUAL", "CARD_VIS_R", "VIS_R") and card1 == card2:
+                        # Routed along visual daughterboard Y-Z axes
+                        x_const = b1["cx"]
+                        if ov_y_min <= ov_y_max:
+                            shared_y = (ov_y_min + ov_y_max) / 2.0
+                            pts_3d = [(x_const, shared_y, b1["cz"]), (x_const, shared_y, b2["cz"])]
+                        elif ov_z_min <= ov_z_max:
+                            shared_z = (ov_z_min + ov_z_max) / 2.0
+                            pts_3d = [(x_const, b1["cy"], shared_z), (x_const, b2["cy"], shared_z)]
+                        else:
+                            pts_3d = [(x_const, b1["cy"], b1["cz"]), (x_const, b2["cy"], b1["cz"]), (x_const, b2["cy"], b2["cz"])]
+
+                    elif card1 in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE") and card1 == card2:
+                        # Routed along cognitive daughterboard X-Z axes
+                        y_const = b1["cy"]
+                        if ov_x_min <= ov_x_max:
+                            shared_x = (ov_x_min + ov_x_max) / 2.0
+                            pts_3d = [(shared_x, y_const, b1["cz"]), (shared_x, y_const, b2["cz"])]
+                        elif ov_z_min <= ov_z_max:
+                            shared_z = (ov_z_min + ov_z_max) / 2.0
+                            pts_3d = [(b1["cx"], y_const, shared_z), (b2["cx"], y_const, shared_z)]
+                        else:
+                            pts_3d = [(b1["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b2["cz"])]
+
+                    else:
+                        # Inter-card or general 3D Manhattan route
+                        pts_3d = [
+                            (b1["cx"], b1["cy"], b1["cz"]),
+                            (b2["cx"], b1["cy"], b1["cz"]),
+                            (b2["cx"], b2["cy"], b1["cz"]),
+                            (b2["cx"], b2["cy"], b2["cz"])
+                        ]
+
+                    pts_2d = [project_iso_point(*pt)[:2] for pt in pts_3d]
+
                     is_open = True
                     if env is not None:
                         if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
@@ -703,38 +775,39 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                     if is_open:
                         if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
                             gj_col = (100, 200, 255)
-                            gj_w = 4
+                            gj_w = 15
                         else:
                             gj_col = (130, 135, 155)
-                            gj_w = 2
+                            gj_w = 10
                     else:
                         gj_col = (255, 50, 50)
-                        gj_w = 1
-                    pygame.draw.line(surface, gj_col, p1, p2, gj_w)
+                        gj_w = 5
 
-    # 2.6 Chemical Telemetry Pods (DA, 5HT, NE, ACh)
-    if env is not None and hasattr(env, 'dopamine'):
-        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
-        for d in range(blueprint.num_domains):
-            if d not in domain_centers:
-                continue
-            u_pod, v_pod = project_iso_point(*domain_centers[d])[:2]
-            levels = [env.dopamine[d], env.serotonin[d], env.norepinephrine[d], env.acetylcholine[d]]
-            bar_w = 2
-            max_h = 8
-            total_w = 4 * bar_w + 3
-            pod_x = u_pod - total_w // 2
-            pod_y = v_pod - max_h // 2
-            pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
-            pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
-            for k, lvl in enumerate(levels):
-                h = int(min(1.0, max(0.0, lvl)) * max_h)
-                if h > 0:
-                    pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
+                    cap_r = max(gj_w // 2, 2)
+                    if len(pts_2d) == 2:
+                        pygame.draw.line(surface, gj_col, pts_2d[0], pts_2d[1], gj_w)
+                        pygame.draw.circle(surface, gj_col, pts_2d[0], cap_r)
+                        pygame.draw.circle(surface, gj_col, pts_2d[1], cap_r)
+                    else:
+                        pygame.draw.lines(surface, gj_col, False, pts_2d, gj_w)
+                        for p in pts_2d:
+                            pygame.draw.circle(surface, gj_col, p, cap_r)
 
-    # 3. Daughterboard Wireframes & Ghost Slots
+    # 3. Astrocyte Domains Backdrops (Rendered over gap junction conduits)
+    for d_idx, (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl) in domain_polygons.items():
+        pygame.draw.polygon(surface, domain_col, poly_2d)
+        pygame.draw.polygon(surface, border_color, poly_2d, width=border_w)
+
+        # Domain name tag badge on domain backdrop (Offset slightly above center)
+        tag_s = lbl_font_iso.render(dom_lbl, True, (160, 200, 240))
+        c_u, c_v = project_iso_point(cx_d, cy_d, cz_d)[:2]
+        tag_y = c_v - 13
+        tag_bg = pygame.Rect(c_u - tag_s.get_width() // 2 - 3, tag_y - tag_s.get_height() // 2 - 2, tag_s.get_width() + 6, tag_s.get_height() + 4)
+        pygame.draw.rect(surface, (14, 18, 25), tag_bg, border_radius=2)
+        surface.blit(tag_s, (c_u - tag_s.get_width() // 2, tag_y - tag_s.get_height() // 2))
+
+    # 4. Daughterboard Wireframes & Ghost Slots
     alpha_surf = pygame.Surface((surface.get_width(), surface.get_height()), pygame.SRCALPHA)
-
     for card_name, card_info in daughterboards.items():
         slot_bus = card_info.get("slot_bus", {})
         edge = slot_bus.get("edge", "").upper()
@@ -793,7 +866,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
     surface.blit(alpha_surf, (0, 0))
 
-    # 4. Projected Coordinates & Depth Sorting
+    # 5. Projected Coordinates & Depth Sorting
     proj_coords = {}
     node_depths = []
     for i in range(blueprint.num_neurons):
@@ -801,28 +874,9 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         u, v, depth = project_iso_point(c3d[0], c3d[1], c3d[2])
         proj_coords[i] = (u, v)
         node_depths.append((depth, i))
-
-    # 5. Synaptic Highways
-    for i in range(blueprint.num_neurons):
-        if not is_node_visible(i): continue
-        for j in range(blueprint.num_neurons):
-            if not is_node_visible(j): continue
-            w = weights[i * blueprint.num_neurons + j]
-            if abs(w) > 0.35:
-                thickness = max(1, min(6, int(abs(w) * 3)))
-                is_active = activations[i] > 0.5
-                if blueprint.neuron_type[i] == 1:
-                    col = (255, 255, 255) if is_active else (75, 80, 95)
-                else:
-                    if blueprint.node_signs[i] > 0:
-                        col = (100, 255, 100) if is_active else (20, 80, 20)
-                    else:
-                        col = (255, 100, 100) if is_active else (90, 25, 25)
-                draw_directional_synapse(surface, col, proj_coords[i], proj_coords[j], thickness)
-
-    # 6. Neuron Nodes & Badges (Sorted Back-to-Front)
     node_depths.sort(key=lambda item: item[0])
-    labels_dict = blueprint.get_node_labels()
+
+    # 6. Neuron Nodes (Sorted Back-to-Front)
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
     env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
     physio_dna = getattr(env, 'physio_dna', np.full(20, 0.5)) if env is not None else np.full(20, 0.5)
@@ -858,7 +912,46 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             border_col = (0, int(calc_intensity * 255), int(calc_intensity * 255))
             pygame.draw.circle(surface, border_col, (u, v), node_rad + 2, width=1)
 
-    # Separate label pass on top
+    # 7. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
+    if env is not None and hasattr(env, 'dopamine'):
+        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+        for d in range(blueprint.num_domains):
+            if d not in domain_centers:
+                continue
+            u_pod, v_pod = project_iso_point(*domain_centers[d])[:2]
+            levels = [env.dopamine[d], env.serotonin[d], env.norepinephrine[d], env.acetylcholine[d]]
+            bar_w = 2
+            max_h = 8
+            total_w = 4 * bar_w + 3
+            pod_x = u_pod - total_w // 2
+            pod_y = v_pod + 5
+            pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
+            pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
+            for k, lvl in enumerate(levels):
+                h = int(min(1.0, max(0.0, lvl)) * max_h)
+                if h > 0:
+                    pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
+
+    # 8. Synaptic Highways (Synapses rendered on top of nodes)
+    for i in range(blueprint.num_neurons):
+        if not is_node_visible(i): continue
+        for j in range(blueprint.num_neurons):
+            if not is_node_visible(j): continue
+            w = weights[i * blueprint.num_neurons + j]
+            if abs(w) > 0.35:
+                thickness = max(1, min(6, int(abs(w) * 3)))
+                is_active = activations[i] > 0.5
+                if blueprint.neuron_type[i] == 1:
+                    col = (255, 255, 255) if is_active else (75, 80, 95)
+                else:
+                    if blueprint.node_signs[i] > 0:
+                        col = (100, 255, 100) if is_active else (20, 80, 20)
+                    else:
+                        col = (255, 100, 100) if is_active else (90, 25, 25)
+                draw_directional_synapse(surface, col, proj_coords[i], proj_coords[j], thickness)
+
+    # 9. Anatomical Badges & Labels
+    labels_dict = blueprint.get_node_labels()
     for depth, i in node_depths:
         if not is_node_visible(i): continue
         if i in labels_dict:
@@ -1117,6 +1210,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     dom_names = list(named_domains.keys()) if isinstance(named_domains, dict) else [f"DOM_{d}" for d in range(blueprint.num_domains)]
 
     domain_centers = {}
+    domain_rects = {}
+    domain_rect_render = {}
     for d_idx, domain in enumerate(blueprint.astrocyte_domains):
         if not domain: continue
         card = blueprint.get_node_card(domain[0])
@@ -1133,86 +1228,82 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         pad_x = 9
         pad_y = 8
         rect = pygame.Rect(min_x - pad_x, min_y - pad_y, (max_x - min_x) + pad_x * 2, (max_y - min_y) + pad_y * 2)
+        domain_rects[d_idx] = rect
 
         gaba = env.ambient_gaba[d_idx] if (env is not None and hasattr(env, 'ambient_gaba')) else 0.0
         intensity = min(235, int((gaba / 2.0) * 235))
         domain_col = domain_colors.get(d_idx, (31, 31, 31))
         border_col = (20 + intensity // 2, 20, 20 + intensity) if intensity > 10 else (domain_col[0] + 25, domain_col[1] + 25, domain_col[2] + 35)
-
-        pygame.draw.rect(surface, domain_col, rect, border_radius=6)
-        pygame.draw.rect(surface, border_col, rect, width=2 if intensity > 10 else 1, border_radius=6)
-
         dom_lbl = dom_names[d_idx] if d_idx < len(dom_names) else f"D{d_idx}"
-        tag_s = f_dom_tag.render(dom_lbl, True, (160, 195, 230))
-        tag_bg = pygame.Rect(rect.x + 4, rect.y + 2, tag_s.get_width() + 4, tag_s.get_height() + 2)
-        pygame.draw.rect(surface, (14, 18, 25), tag_bg, border_radius=2)
-        surface.blit(tag_s, (rect.x + 6, rect.y + 3))
+        domain_rect_render[d_idx] = (rect, domain_col, border_col, intensity, dom_lbl)
 
-    # 4. Gap Junction Conduits
+    # 3. Gap Junction Conduits (Between domains - rendered BEHIND domain backdrops)
     if hasattr(blueprint, "syncytium_adjacency"):
         adj = blueprint.syncytium_adjacency
         for d1 in range(blueprint.num_domains):
             for d2 in range(d1 + 1, blueprint.num_domains):
-                if adj[d1, d2] == 1 and d1 in domain_centers and d2 in domain_centers:
-                    p1 = domain_centers[d1]
-                    p2 = domain_centers[d2]
+                if adj[d1, d2] == 1 and d1 in domain_rects and d2 in domain_rects:
+                    r1 = domain_rects[d1]
+                    r2 = domain_rects[d2]
+
+                    overlap_x_left = max(r1.left, r2.left)
+                    overlap_x_right = min(r1.right, r2.right)
+                    overlap_y_top = max(r1.top, r2.top)
+                    overlap_y_bottom = min(r1.bottom, r2.bottom)
+
+                    if overlap_x_left <= overlap_x_right:
+                        shared_x = (overlap_x_left + overlap_x_right) // 2
+                        pts_2d = [(shared_x, r1.centery), (shared_x, r2.centery)]
+                    elif overlap_y_top <= overlap_y_bottom:
+                        shared_y = (overlap_y_top + overlap_y_bottom) // 2
+                        pts_2d = [(r1.centerx, shared_y), (r2.centerx, shared_y)]
+                    else:
+                        dx = abs(r1.centerx - r2.centerx)
+                        dy = abs(r1.centery - r2.centery)
+                        if dx > dy:
+                            pts_2d = [(r1.centerx, r1.centery), (r2.centerx, r1.centery), (r2.centerx, r2.centery)]
+                        else:
+                            pts_2d = [(r1.centerx, r1.centery), (r1.centerx, r2.centery), (r2.centerx, r2.centery)]
+
                     is_open = True
                     if env is not None:
                         if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
                             is_open = False
                         if hasattr(env, 'norepinephrine') and (env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5):
                             is_open = False
-                    col = (100, 200, 255) if is_open else (255, 50, 50)
-                    pygame.draw.line(surface, col, p1, p2, 2 if is_open else 1)
 
-    # 5. Chemical Telemetry Pods
-    if env is not None and hasattr(env, 'dopamine'):
-        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
-        for d_idx, (cx, cy) in domain_centers.items():
-            levels = [env.dopamine[d_idx], env.serotonin[d_idx], env.norepinephrine[d_idx], env.acetylcholine[d_idx]]
-            bar_w = 2
-            max_h = 7
-            total_w = 4 * bar_w + 3
-            pod_x = cx - total_w // 2
-            pod_y = cy - max_h // 2
-            pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
-            pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
-            for k, lvl in enumerate(levels):
-                h = int(min(1.0, max(0.0, lvl)) * max_h)
-                if h > 0:
-                    pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
-
-    # 6. Synaptic Highways (Intra-board and Inter-board)
-    for i in range(blueprint.num_neurons):
-        card_i = blueprint.get_node_card(i)
-        if not board_configs.get(card_i, {}).get("active", True): continue
-        for j in range(blueprint.num_neurons):
-            w = weights[i * blueprint.num_neurons + j]
-            if abs(w) > 0.35:
-                card_j = blueprint.get_node_card(j)
-                if not board_configs.get(card_j, {}).get("active", True): continue
-                thickness = max(1, min(4, int(abs(w) * 2.5)))
-                is_active = activations[i] > 0.5
-                if blueprint.neuron_type[i] == 1:
-                    col = (255, 255, 255) if is_active else (75, 80, 95)
-                else:
-                    if blueprint.node_signs[i] > 0:
-                        col = (100, 255, 100) if is_active else (25, 85, 25)
+                    if is_open:
+                        if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
+                            gj_col = (100, 200, 255)
+                            gj_w = 15
+                        else:
+                            gj_col = (130, 135, 155)
+                            gj_w = 10
                     else:
-                        col = (255, 100, 100) if is_active else (95, 30, 30)
+                        gj_col = (255, 50, 50)
+                        gj_w = 5
 
-                if card_i != card_j:
-                    if is_active:
-                        col = (255, 215, 80)
-                        thickness = max(2, thickness)
+                    cap_r = max(gj_w // 2, 2)
+                    if len(pts_2d) == 2:
+                        pygame.draw.line(surface, gj_col, pts_2d[0], pts_2d[1], gj_w)
+                        pygame.draw.circle(surface, gj_col, pts_2d[0], cap_r)
+                        pygame.draw.circle(surface, gj_col, pts_2d[1], cap_r)
                     else:
-                        col = (100, 90, 70)
+                        pygame.draw.lines(surface, gj_col, False, pts_2d, gj_w)
+                        for p in pts_2d:
+                            pygame.draw.circle(surface, gj_col, p, cap_r)
 
-                p1 = node_screen_pos[i]
-                p2 = node_screen_pos[j]
-                draw_directional_synapse(surface, col, p1, p2, thickness)
+    # 4. Astrocyte Domain Backdrops (Rendered over gap junction conduits)
+    for d_idx, (rect, domain_col, border_col, intensity, dom_lbl) in domain_rect_render.items():
+        pygame.draw.rect(surface, domain_col, rect, border_radius=6)
+        pygame.draw.rect(surface, border_col, rect, width=2 if intensity > 10 else 1, border_radius=6)
 
-    # 7. Neuron Nodes & Calcium Halos
+        tag_s = f_dom_tag.render(dom_lbl, True, (160, 195, 230))
+        tag_bg = pygame.Rect(rect.x + 4, rect.y + 2, tag_s.get_width() + 4, tag_s.get_height() + 2)
+        pygame.draw.rect(surface, (14, 18, 25), tag_bg, border_radius=2)
+        surface.blit(tag_s, (rect.x + 6, rect.y + 3))
+
+    # 5. Neuron Nodes & Calcium Halos
     node_rad = 5
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
     labels_dict = blueprint.get_node_labels()
@@ -1250,6 +1341,53 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             c_int = min(1.0, env.calcium[i] / 1.5)
             c_col = (0, int(c_int * 255), int(c_int * 255))
             pygame.draw.circle(surface, c_col, (x, y), node_rad + 2, width=1)
+
+    # 6. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
+    if env is not None and hasattr(env, 'dopamine'):
+        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+        for d_idx, (cx, cy) in domain_centers.items():
+            levels = [env.dopamine[d_idx], env.serotonin[d_idx], env.norepinephrine[d_idx], env.acetylcholine[d_idx]]
+            bar_w = 2
+            max_h = 7
+            total_w = 4 * bar_w + 3
+            pod_x = cx - total_w // 2
+            pod_y = cy - max_h // 2
+            pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
+            pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
+            for k, lvl in enumerate(levels):
+                h = int(min(1.0, max(0.0, lvl)) * max_h)
+                if h > 0:
+                    pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
+
+    # 7. Synaptic Highways (Intra-board and Inter-board rendered on top of nodes)
+    for i in range(blueprint.num_neurons):
+        card_i = blueprint.get_node_card(i)
+        if not board_configs.get(card_i, {}).get("active", True): continue
+        for j in range(blueprint.num_neurons):
+            w = weights[i * blueprint.num_neurons + j]
+            if abs(w) > 0.35:
+                card_j = blueprint.get_node_card(j)
+                if not board_configs.get(card_j, {}).get("active", True): continue
+                thickness = max(1, min(4, int(abs(w) * 2.5)))
+                is_active = activations[i] > 0.5
+                if blueprint.neuron_type[i] == 1:
+                    col = (255, 255, 255) if is_active else (75, 80, 95)
+                else:
+                    if blueprint.node_signs[i] > 0:
+                        col = (100, 255, 100) if is_active else (25, 85, 25)
+                    else:
+                        col = (255, 100, 100) if is_active else (95, 30, 30)
+
+                if card_i != card_j:
+                    if is_active:
+                        col = (255, 215, 80)
+                        thickness = max(2, thickness)
+                    else:
+                        col = (100, 90, 70)
+
+                p1 = node_screen_pos[i]
+                p2 = node_screen_pos[j]
+                draw_directional_synapse(surface, col, p1, p2, thickness)
 
     # 8. Anatomical Badges Pass (with vertical staggering)
     for i in range(blueprint.num_neurons):
@@ -1520,6 +1658,14 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
         
         touch_l = bool(idx_tl >= 0 and env.inputs[idx_tl] > 0.1)
         touch_r = bool(idx_tr >= 0 and env.inputs[idx_tr] > 0.1)
+        if hasattr(blueprint, 'tactile_sensor_nodes') and hasattr(blueprint, 'tactile_sensor_angles'):
+            for t_i in range(len(blueprint.tactile_sensor_nodes)):
+                t_idx = blueprint.tactile_sensor_nodes[t_i]
+                if t_idx >= 0 and t_idx < len(env.inputs) and env.inputs[t_idx] > 0.1:
+                    if blueprint.tactile_sensor_angles[t_i] < -0.01:
+                        touch_l = True
+                    elif blueprint.tactile_sensor_angles[t_i] > 0.01:
+                        touch_r = True
         pain_l = bool(idx_pl >= 0 and env.inputs[idx_pl] > 0.1)
         pain_r = bool(idx_pr >= 0 and env.inputs[idx_pr] > 0.1)
         bird_strike = bool(hasattr(env, 'bird_attacking') and env.bird_attacking)

@@ -158,32 +158,63 @@ def multiplayer_physics_step(
             next_y = worm_y[w] + math.sin(worm_angle[w]) * thrust
             speed_array[w] = thrust
 
-            # Boundary Collisions & Blunt-Force Wall Trauma (Directly from physics_engine.py)
+            # Boundary Collisions & Blunt-Force Wall Trauma (Orientation-aware)
+            wall_dx = 0.0
+            wall_dy = 0.0
+            prox_dx = 0.0
+            prox_dy = 0.0
+
             if next_x <= 25.0:
-                touch_l_arr[w] = True
-                if next_x <= 10.0 and motor_l > 0.0:
-                    pain_l_arr[w] = True
+                prox_dx -= 1.0
                 if next_x <= 10.0:
                     next_x = 10.0
+                    wall_dx -= 1.0
             elif next_x >= env_width - 25.0:
-                touch_r_arr[w] = True
-                if next_x >= env_width - 10.0 and motor_r > 0.0:
-                    pain_r_arr[w] = True
+                prox_dx += 1.0
                 if next_x >= env_width - 10.0:
                     next_x = env_width - 10.0
+                    wall_dx += 1.0
 
             if next_y <= 25.0:
-                touch_l_arr[w] = True
-                if next_y <= 10.0 and (motor_l > 0.0 or motor_r > 0.0):
-                    pain_l_arr[w] = True
+                prox_dy -= 1.0
                 if next_y <= 10.0:
                     next_y = 10.0
+                    wall_dy -= 1.0
             elif next_y >= env_height - 25.0:
-                touch_r_arr[w] = True
-                if next_y >= env_height - 10.0 and (motor_l > 0.0 or motor_r > 0.0):
-                    pain_r_arr[w] = True
+                prox_dy += 1.0
                 if next_y >= env_height - 10.0:
                     next_y = env_height - 10.0
+                    wall_dy += 1.0
+
+            # Orientation-aware proximity touch
+            if prox_dx != 0.0 or prox_dy != 0.0:
+                p_ang = math.atan2(prox_dy, prox_dx)
+                rel_p = (p_ang - worm_angle[w] + math.pi) % (2.0 * math.pi) - math.pi
+                if abs(rel_p) <= (math.pi / 2.0 + 0.1):
+                    if rel_p < -0.1:
+                        touch_l_arr[w] = True
+                    elif rel_p > 0.1:
+                        touch_r_arr[w] = True
+                    else:
+                        touch_l_arr[w] = True
+                        touch_r_arr[w] = True
+
+            # Orientation-aware blunt trauma pain
+            if (wall_dx != 0.0 or wall_dy != 0.0) and (motor_l > 0.0 or motor_r > 0.0):
+                w_ang = math.atan2(wall_dy, wall_dx)
+                rel_w = (w_ang - worm_angle[w] + math.pi) % (2.0 * math.pi) - math.pi
+                if abs(rel_w) <= (math.pi / 2.0 + 0.1):
+                    if rel_w < -0.1:
+                        if motor_l > 0.0:
+                            pain_l_arr[w] = True
+                    elif rel_w > 0.1:
+                        if motor_r > 0.0:
+                            pain_r_arr[w] = True
+                    else:
+                        if motor_l > 0.0:
+                            pain_l_arr[w] = True
+                        if motor_r > 0.0:
+                            pain_r_arr[w] = True
 
             worm_x[w] = next_x
             worm_y[w] = next_y
