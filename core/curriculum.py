@@ -62,17 +62,37 @@ class Curriculum:
         """
         Extracts and deterministically shuffles the hidden interneurons 
         for every named astrocyte domain independently.
+
+        Implements Bilateral Projection-Aware Curriculum Unlocking:
+        Long-range projection neurons (neuron_type == 1) act as pioneer axonal scaffolds
+        and are placed at the front of each domain pool before local interneurons
+        (neuron_type == 0). This ensures bilateral symmetry and functional long-range
+        sensorimotor conduits from Tier 0 onwards, preventing hemiparetic developmental bottlenecks.
         """
         all_special = set(self.blueprint.sensory_and_cpg_nodes + self.blueprint.motor_nodes)
+        has_nt = hasattr(self.blueprint, 'neuron_type')
         
         for name, nodes in self.blueprint.named_domains.items():
             # Filter out sensory and motor endpoints located within this domain
             pool = [n for n in nodes if n not in all_special]
             # crc32 is 100% deterministic across all Python runs
             seed_val = 42 + (zlib.crc32(name.encode('utf-8')) % 100000)
-            rng = random.Random(seed_val)
-            rng.shuffle(pool)
-            self.domain_hidden_pools[name] = pool
+
+            if has_nt:
+                projs = [n for n in pool if self.blueprint.neuron_type[n] == 1]
+                locals_ = [n for n in pool if self.blueprint.neuron_type[n] == 0]
+                others = [n for n in pool if self.blueprint.neuron_type[n] not in (0, 1)]
+
+                rng_p = random.Random(seed_val)
+                rng_p.shuffle(projs)
+                rng_l = random.Random(seed_val + 100)
+                rng_l.shuffle(locals_)
+
+                self.domain_hidden_pools[name] = projs + locals_ + others
+            else:
+                rng = random.Random(seed_val)
+                rng.shuffle(pool)
+                self.domain_hidden_pools[name] = pool
             
     def _get_hidden_slice(self, domain_names, start_ratio, end_ratio):
         """
