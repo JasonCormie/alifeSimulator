@@ -634,6 +634,12 @@ class UniversalEvolutionEngine:
                 lineage_age += batch_size
 
         except KeyboardInterrupt:
-            print("\n🛑 SHUTDOWN SIGNAL RECEIVED. Gracefully closing workers...")
+            print(f"\n🛑 SHUTDOWN SIGNAL RECEIVED. Saving peak champion (Score: {absolute_ceiling_score}) and closing workers...")
+            self.save_state_fn({
+                'generation': generation, 'local_target_score': absolute_ceiling_score, 
+                'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
+                'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
+                'best_dna': absolute_best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
+            })
             pool.shutdown(wait=False, cancel_futures=True)
             sys.exit(0)
