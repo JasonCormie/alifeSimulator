@@ -2096,6 +2096,8 @@ def run_main_visualizer():
         if is_dead:
             max_distance_traveled = max(abs(max_x - spawn_x), abs(min_x - spawn_x), abs(max_y - spawn_y), abs(min_y - spawn_y))
             safe_dist = float(max_distance_traveled)
+            if env.spawn_radius is not None:
+                safe_dist = min(float(env.spawn_radius), safe_dist)
             life_score = int((env.frames_lived // 10) + (safe_dist * 2) + (food_eaten_count * 100) - (bird_attack_count * 100))
             print(f"☠️ Worm Died ({env.death_reason}) | Frames: {env.frames_lived} | Clutch: {env.eggs_laid_total} | Score: {life_score}")
 

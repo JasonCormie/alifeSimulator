@@ -1114,6 +1114,10 @@ class WormEnvironment:
         dy = max(abs(max_y - spawn_y), abs(min_y - spawn_y))
         safe_dist = dx if dx > dy else dy
 
+        # Cap distance score to the active tier's food spawn radius to prevent straight-line wall rushing
+        if self.spawn_radius is not None:
+            safe_dist = min(float(self.spawn_radius), safe_dist)
+
         life_score = int((self.frames_lived // 10) + safe_dist + food_bonus + egg_bonus - (bird_attack_count * 1000))
         return max(1, life_score)
 

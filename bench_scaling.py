@@ -62,6 +62,8 @@ def run_triathlon(dna, blueprint, curriculum, tier_id):
         dx = max(abs(max_x - spawn_x), abs(min_x - spawn_x))
         dy = max(abs(max_y - spawn_y), abs(min_y - spawn_y))
         safe_dist = dx if dx > dy else dy
+        if env.spawn_radius is not None:
+            safe_dist = min(float(env.spawn_radius), safe_dist)
 
         life_score = int((env.frames_lived // 10) + safe_dist + food_bonus - (bird_attack_count * 1000))
         scores.append(max(1, life_score))

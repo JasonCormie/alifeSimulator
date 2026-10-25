@@ -223,7 +223,7 @@ class Curriculum:
             name="PHASE 3: RESOURCE MANAGEMENT",
             score_threshold=2000,
             mutation_multiplier=0.60,
-            spawn_radius=None, 
+            spawn_radius=500, 
             unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT" ]) 
             + self._get_hidden_slice(["INTERO"], 0.00, 0.50)
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.40, 0.50)
