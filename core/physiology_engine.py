@@ -495,7 +495,8 @@ def brain_step(
                 activations[i] = 1.0
 
         if stomach[0] > 0.0:
-            recov = vesicle_recovery_rate * 5.0 if b_type == 1 else vesicle_recovery_rate
+            is_sensory_recov = (b_type == 1 or (protected_nodes_mask[i] and not motor_domain_mask[d]))
+            recov = vesicle_recovery_rate * 5.0 if is_sensory_recov else vesicle_recovery_rate
             vesicles[i] = min(max_vesicle_pool, vesicles[i] + recov)
 
         # CELL-SPECIFIC CALCIUM INFLUX & VESICULAR ZINC
@@ -529,6 +530,9 @@ def brain_step(
             elif b_type == 8:
                 # SC_FIXATION_OPN: Low continuous pacemaker calcium turnover
                 calcium[i] += calcium_spike * 0.25
+            elif protected_nodes_mask[i] and not motor_domain_mask[d]:
+                # Primary Sensory Transducers: Low continuous calcium turnover preventing excitotoxic apoptotic cascade
+                calcium[i] += calcium_spike * 0.20
             else:
                 calcium[i] += calcium_spike
 
@@ -671,15 +675,15 @@ def brain_step(
     # ====================================================================
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
+        d = node_to_domain[i]
+        is_sensory = protected_nodes_mask[i] and not motor_domain_mask[d]
 
-        # Analog Photoreceptors (b_type == 1) do not have a refractory lockout period
-        if b_type != 1 and refractory_timers[i] > 0:
+        # Analog Photoreceptors (b_type == 1) and Sensory Transducers do not have a refractory lockout period
+        if b_type != 1 and not is_sensory and refractory_timers[i] > 0:
             continue
         if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
             continue
 
-        d = node_to_domain[i]
-        
         noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier        
         
         # Presynaptic A1 receptor dampening (Gi-coupled inhibition of cognitive transmission)
@@ -698,6 +702,9 @@ def brain_step(
         elif b_type == 6:
             # Superficial looming detector: inhibitory corollary discharge dampens self-motion optical slip
             signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression)) * a1_attenuation
+        elif is_sensory:
+            # Primary Sensory Transducers: Direct environmental transduction exempt from cortical global inhibition and presynaptic A1 attenuation
+            signal_in = inputs[i] + (noise_val * 0.5)
         else:
             signal_in = (inputs[i] + noise_val - inhibition) * a1_attenuation
         
@@ -762,7 +769,7 @@ def brain_step(
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         gaba_applied = 0.0
-        if calcium[i] > p_gaba_start:
+        if not is_sensory and calcium[i] > p_gaba_start:
             gaba_needed = (calcium[i] - p_gaba_start) * p_gaba_mult
             gaba_applied = min(astrocyte_gaba[d], gaba_needed)
             astrocyte_gaba[d] -= gaba_applied
@@ -781,7 +788,8 @@ def brain_step(
             stage1_progress = frames_lived / emb_dur
             # Continuous polarity inversion: +1.0 at frame 0 -> 0.0 at midpoint -> -1.0 at emb_dur
             gaba_polarity = 1.0 - (2.0 * stage1_progress)
-            signal_in += tot_gaba * gaba_polarity
+            if not is_sensory:
+                signal_in += tot_gaba * gaba_polarity
             
             # Trophic somatic growth coupled to depolarizing GABA (VGCC Ca2+ influx & trophic survival)
             if gaba_polarity > 0.0 and tot_gaba > 0.0:
@@ -790,7 +798,7 @@ def brain_step(
         else:
             # Stage 2 Juvenile Critical Period & Stage 3 Adult Lifecycle: canonical hyperpolarizing brake
             # 5a,3a-THPROG allosterically modulates GABA_A channels to amplify juvenile inhibitory charge:
-            if b_type != 1:
+            if b_type != 1 and not is_sensory:
                 signal_in -= tot_gaba * gaba_allosteric_mult
         
         # Basal wear & excitotoxicity
@@ -940,15 +948,19 @@ def brain_step(
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
-            if signal_in > (p_act_thresh + neuron_fatigue[i]):
+            effective_thresh = p_act_thresh if is_sensory else (p_act_thresh + neuron_fatigue[i])
+            if signal_in > effective_thresh:
                 next_activations[i] = 1.0
                 # Inhibitory interneurons (node_signs[i] < 0) transition to fast-spiking precision in adulthood
-                if node_signs[i] < 0.0:
+                if is_sensory:
+                    refractory_timers[i] = 0.0
+                elif node_signs[i] < 0.0:
                     refractory_timers[i] = 1.0 + (1.0 * thprog_level)
                 else:
                     refractory_timers[i] = 2.0 
-                neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
-                if not is_asleep:
+                if not is_sensory:
+                    neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
+                if not is_asleep and not is_sensory:
                     adenosine_pool[d] += 0.05
             else:
                 next_activations[i] = 0.0
