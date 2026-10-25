@@ -85,6 +85,7 @@ class Curriculum:
 
         # Domain alias resolution for seamless compatibility across v7_3, v8+, and v10 2.5D schemas
         alias_map = {
+            # Forward (generic -> subdomains)
             "SENSORY": ["OLFACTORY", "THERMAL", "OLFACTORY_L", "OLFACTORY_R", "THERMAL_L", "THERMAL_R"],
             "SOMATOSENSORY": ["AMYGDALA", "INTERO"],
             "OLFACTORY": ["OLFACTORY_L", "OLFACTORY_R", "SENSORY"],
@@ -97,6 +98,24 @@ class Curriculum:
             "SOMA2": ["AMYGDALA", "INTERO"],
             "CORE4": ["PULSE"],
             "SPINAL_REFLEX": ["SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"],
+
+            # Reverse (subdomains -> generic for v7_3)
+            "OLFACTORY_L": ["OLFACTORY", "SENSORY"],
+            "OLFACTORY_R": ["OLFACTORY", "SENSORY"],
+            "THERMAL_L": ["THERMAL", "SENSORY"],
+            "THERMAL_R": ["THERMAL", "SENSORY"],
+            "GEN3_L": ["GEN3", "GEN2"],
+            "GEN3_R": ["GEN3", "GEN2"],
+            "SPINAL_REFLEX_L": ["SPINAL_REFLEX"],
+            "SPINAL_REFLEX_M": ["SPINAL_REFLEX"],
+            "SPINAL_REFLEX_R": ["SPINAL_REFLEX"],
+            "PULSE": ["CORE4"],
+            "AMYGDALA": ["SOMATOSENSORY", "SOMA2"],
+            "INTERO": ["SOMATOSENSORY", "SOMA2"],
+            "SAC_L": ["VISUAL_CORTEX_L"],
+            "SSC_L": ["VISUAL_CORTEX_L"],
+            "SAC_R": ["VISUAL_CORTEX_R"],
+            "SSC_R": ["VISUAL_CORTEX_R"],
         }
 
         resolved_domains = []

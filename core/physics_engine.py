@@ -591,25 +591,18 @@ def physics_step(
 
     # Derive left/right touch flags directly from active tactile sensors
     has_tactile_array = False
-    has_lateral_sensor = False
     for i in range(len(tactile_sensor_nodes)):
         t_node = tactile_sensor_nodes[i]
         if t_node >= 0:
             has_tactile_array = True
-            if abs(tactile_sensor_angles[i]) >= 0.35:
-                has_lateral_sensor = True
             if t_node < len(inputs) and inputs[t_node] > 0.1:
-                # Lateral whiskers (outside +/- 20 deg frontal cone)
-                if tactile_sensor_angles[i] <= -0.35:
+                if tactile_sensor_angles[i] < 0.0:
                     touch_l = True
-                elif tactile_sensor_angles[i] >= 0.35:
+                elif tactile_sensor_angles[i] > 0.0:
                     touch_r = True
-                elif not has_lateral_sensor:
-                    # Only fallback to frontal whiskers if organism has no lateral whiskers
-                    if tactile_sensor_angles[i] < 0.0:
-                        touch_l = True
-                    else:
-                        touch_r = True
+                else:
+                    touch_l = True
+                    touch_r = True
 
     # Fallback orientation-aware proximity touch for legacy models without tactile array
     if not has_tactile_array:
