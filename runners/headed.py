@@ -12,7 +12,7 @@ import colorsys
 import pickle
 import time
 
-from systems.state_manager import save_and_log_state, load_or_initialize_state
+from systems.state_manager import save_and_log_state, load_or_initialize_state, resolve_lineage_seed
 from systems.simulator import WormEnvironment
 from core.genetics import generate_dna, mutate_dna
 from models.organism import *
@@ -56,6 +56,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
     parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-5).")
     parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
+    parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
     parser.add_argument('--three-panel', action='store_true', help="Start in Three-Panel Anatomical Display mode.")
     parser.add_argument('--shm-monitor', type=int, default=None, help="Organism ID to attach to as a zero-copy shared memory monitor.")
     args = parser.parse_args()
@@ -74,8 +75,9 @@ if __name__ == "__main__":
             state_data = pickle.load(f)
             generation = state_data.get('generation', 0) if isinstance(state_data, dict) else state_data[0]
 
-    blueprint = OrganismBlueprint(json_path=args.species)
-    curriculum = Curriculum(blueprint=blueprint, base_mutation_rate=0.1)
+    LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed)
+    blueprint = OrganismBlueprint(json_path=args.species, seed=LINEAGE_SEED)
+    curriculum = Curriculum(blueprint=blueprint, seed=LINEAGE_SEED, base_mutation_rate=0.1)
 
     try:
         active_tier = curriculum.get_tier(TARGET_TIER)
@@ -94,7 +96,7 @@ if __name__ == "__main__":
         best_dna = npz_data['weights'] if 'weights' in npz_data else npz_data['dna']
         best_score = int(npz_data.get('time', 0))
     else:
-        best_dna = generate_dna(blueprint, curriculum, TARGET_TIER)
+        best_dna = generate_dna(blueprint, curriculum, TARGET_TIER, seed=LINEAGE_SEED)
         best_score = 0
 
     initial_dna = np.copy(best_dna)

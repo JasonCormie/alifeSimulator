@@ -12,7 +12,7 @@ import fcntl
 import math
 
 from systems.evolution_engine import UniversalEvolutionEngine
-from systems.state_manager import save_and_log_state, load_or_initialize_state
+from systems.state_manager import save_and_log_state, load_or_initialize_state, resolve_lineage_seed
 from systems.simulator import WormEnvironment
 from core.genetics import generate_dna, mutate_dna
 from models.organism import OrganismBlueprint
@@ -38,14 +38,16 @@ def acquire_lock():
 parser = argparse.ArgumentParser(description="Headless Evolutionary Trainer")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to train (0-5).")
 parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON.")
+parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
 parser.add_argument('--telemetry', action="store_true", help="Enable diagnostic telemetry logging.")
 args, _ = parser.parse_known_args()
 TARGET_TIER = args.tier
 ENABLE_TELEMETRY = args.telemetry
 diag_logger = TelemetryLogger() if ENABLE_TELEMETRY else None
 
-blueprint = OrganismBlueprint(json_path=args.species)
-curriculum = Curriculum(blueprint=blueprint)
+LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed)
+blueprint = OrganismBlueprint(json_path=args.species, seed=LINEAGE_SEED)
+curriculum = Curriculum(blueprint=blueprint, seed=LINEAGE_SEED)
 active_tier = curriculum.get_tier(TARGET_TIER)
 
 import threading
@@ -92,10 +94,11 @@ def mutate_wrapper(dna):
 
 def load_wrapper():
     gen, tar, stag, stack, node, nodes, edges, dna, tot, count = load_or_initialize_state(
-        lambda: generate_dna(blueprint, curriculum, TARGET_TIER), 
+        lambda: generate_dna(blueprint, curriculum, TARGET_TIER, seed=LINEAGE_SEED), 
         blueprint, 
         curriculum, 
-        TARGET_TIER
+        TARGET_TIER,
+        seed=LINEAGE_SEED
     )
     return {
         'generation': gen, 'local_target_score': tar, 'local_stagnation_counter': stag,
@@ -108,7 +111,8 @@ def save_wrapper(state):
         state['generation'], state['local_target_score'], state['local_stagnation_counter'],
         state['ancestry_stack'], state['current_node_id'], state['dot_nodes'],
         state['dot_edges'], state['best_dna'], state['lineage_total'],
-        state['lineage_count'], TARGET_TIER
+        state['lineage_count'], TARGET_TIER,
+        seed=LINEAGE_SEED
     )
     current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
     os.makedirs("history", exist_ok=True)

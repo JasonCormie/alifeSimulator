@@ -42,7 +42,7 @@ PROFILE_MAP = {
 
 class OrganismBlueprint:
     """Base blueprint for an Artificial Life entity."""
-    def __init__(self, json_path="species_quad_worm.json"):
+    def __init__(self, json_path="species_quad_worm.json", seed=None):
         # Support dict, raw JSON string, or file path
         if isinstance(json_path, dict):
             species_data = json_path
@@ -319,8 +319,12 @@ class OrganismBlueprint:
         topo_2_5d = species_data.get("topology_2_5d", {})
         self.r_max = float(species_data.get("r_max", topo_2_5d.get("motherboard", {}).get("r_max", 3.2)))
 
-        seed = species_data.get("topology_seed", 42)
-        topology_rng = np.random.RandomState(seed)
+        if seed is not None:
+            self.topology_seed = int(seed)
+        else:
+            self.topology_seed = int(species_data.get("topology_seed", 42))
+        self.seed = self.topology_seed
+        topology_rng = np.random.RandomState(self.topology_seed)
 
         special_nodes = set(self.sensory_and_cpg_nodes + self.motor_nodes)
         for i in range(self.num_neurons):

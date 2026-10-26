@@ -4,10 +4,11 @@ import numpy as np
 # =====================================================================
 # --- 2. GENETICS (CREATION & MUTATION) ---
 # =====================================================================
-def generate_dna(blueprint, curriculum, target_tier=0):
+def generate_dna(blueprint, curriculum, target_tier=0, seed=None):
     """Spawns the Adam/Eve of a new bloodline, strictly enforcing Curriculum limits."""
+    rng = np.random.RandomState(seed) if seed is not None else np.random
     # 1. FETAL SYNAPTIC OVERPRODUCTION (Enforcing Dale's Principle)
-    brain_matrix = np.random.uniform(0.01, 0.25, (blueprint.num_neurons, blueprint.num_neurons))
+    brain_matrix = rng.uniform(0.01, 0.25, (blueprint.num_neurons, blueprint.num_neurons))
     
     # 2. ENFORCE DALE'S PRINCIPLE
     # Use the immutable node signs from the blueprint
@@ -19,11 +20,11 @@ def generate_dna(blueprint, curriculum, target_tier=0):
     # --- SENSORY & MOTOR SPARK PLUGS ---
     for node_idx in blueprint.sensory_and_cpg_nodes:
         # Re-apply with higher initial spark, strictly excitatory
-        brain_matrix[node_idx, :] = np.random.uniform(0.1, 0.5, blueprint.num_neurons)
+        brain_matrix[node_idx, :] = rng.uniform(0.1, 0.5, blueprint.num_neurons)
         
     for m_node in blueprint.motor_nodes:  
         # Incoming to motor nodes. Inherits the intrinsic sign of the source node
-        magnitudes = np.random.uniform(0.1, 0.40, blueprint.num_neurons)
+        magnitudes = rng.uniform(0.1, 0.40, blueprint.num_neurons)
         brain_matrix[:, m_node] = magnitudes * node_signs
         
     # Enforce the Anatomy Stencil (Blood-Brain Barrier)
@@ -63,8 +64,9 @@ def generate_dna(blueprint, curriculum, target_tier=0):
     return new_dna
 
 
-def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum):
+def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None):
     """Activates new nodes for the next curriculum tier while preserving old DNA."""
+    rng = np.random.RandomState(seed) if seed is not None else np.random
     num_synapses = blueprint.num_neurons * blueprint.num_neurons
     synapses_1d = dna[:num_synapses].copy()
     physio_dna = dna[num_synapses:].copy()
@@ -86,12 +88,12 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum):
         
         # Outgoing connections (Node -> Others)
         if node in blueprint.sensory_and_cpg_nodes:
-            brain_matrix[node, :] = np.random.uniform(0.1, 0.5, blueprint.num_neurons)
+            brain_matrix[node, :] = rng.uniform(0.1, 0.5, blueprint.num_neurons)
         else:
-            brain_matrix[node, :] = np.random.uniform(0.01, 0.25, blueprint.num_neurons) * my_sign
+            brain_matrix[node, :] = rng.uniform(0.01, 0.25, blueprint.num_neurons) * my_sign
         
         # Incoming connections (Others -> Node)
-        brain_matrix[:, node] = np.random.uniform(0.01, 0.25, blueprint.num_neurons) * existing_signs
+        brain_matrix[:, node] = rng.uniform(0.01, 0.25, blueprint.num_neurons) * existing_signs
 
     # 3. Enforce Anatomy Stencil (Blood-Brain Barrier)
     anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
