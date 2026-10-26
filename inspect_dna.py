@@ -15,6 +15,7 @@ parser = argparse.ArgumentParser(description="DNA Forensics & Microservice Lab")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to inspect.")
 parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
 parser.add_argument('--file', type=str, default="", help="Optional explicit path to .npz champion file.")
+parser.add_argument('--seed', type=int, default=None, help="Optional lineage seed override.")
 args = parser.parse_args()
 
 # ==========================================================
@@ -40,7 +41,7 @@ def get_node_partition(node_id, partitions):
 # ==========================================================
 # 3. FORENSICS ENGINE
 # ==========================================================
-def inspect(tier_id, species_file, explicit_file):
+def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
     filename = explicit_file if explicit_file else f"champions/tier_{tier_id}_best.npz"
     if not os.path.exists(filename):
         print(f"❌ Error: Could not find '{filename}'. Train Tier {tier_id} first.")
@@ -58,9 +59,27 @@ def inspect(tier_id, species_file, explicit_file):
         if 'time' in data:
             lifespan = int(data['time'])
             print(f"🏆 Recorded Champion Score: {lifespan} frames")
-            print(f"   -> Evaluated on Curriculum: Tier {tier_id}\n")
+            print(f"   -> Evaluated on Curriculum: Tier {tier_id}")
 
-        blueprint = OrganismBlueprint(species_file)
+        # Resolve Lineage Seed
+        lineage_seed = None
+        if explicit_seed is not None:
+            lineage_seed = int(explicit_seed)
+        elif 'seed' in data and data['seed'] is not None:
+            lineage_seed = int(data['seed'])
+        else:
+            try:
+                from systems.state_manager import get_persisted_seed
+                lineage_seed = get_persisted_seed(tier_id)
+            except Exception:
+                pass
+
+        if lineage_seed is not None:
+            print(f"🌱 Lineage Seed: {lineage_seed} (Phylogenetically Bound)\n")
+        else:
+            print("🌱 Lineage Seed: None (using blueprint default 42)\n")
+
+        blueprint = OrganismBlueprint(species_file, seed=lineage_seed)
         num_neurons = blueprint.num_neurons
         num_synapses = blueprint.synapse_count
 
@@ -73,7 +92,7 @@ def inspect(tier_id, species_file, explicit_file):
             found_match = False
             for cand_path in sorted(glob.glob("species*.json"), reverse=True):
                 try:
-                    cand_bp = OrganismBlueprint(cand_path)
+                    cand_bp = OrganismBlueprint(cand_path, seed=lineage_seed)
                     if cand_bp.synapse_count + len(cand_bp.physio_start) == len(dna):
                         print(f"   💡 Auto-switched to matching species blueprint: '{cand_path}' ({cand_bp.num_neurons} neurons).\n")
                         species_file = cand_path
@@ -89,7 +108,7 @@ def inspect(tier_id, species_file, explicit_file):
                 return
 
         labels = blueprint.get_node_labels()
-        curriculum = Curriculum(blueprint=blueprint)
+        curriculum = Curriculum(blueprint=blueprint, seed=lineage_seed)
 
         # Load raw JSON for partition and profile definitions
         with open(species_file, "r") as f:
@@ -485,4 +504,4 @@ def inspect(tier_id, species_file, explicit_file):
         traceback.print_exc()
 
 if __name__ == "__main__":
-    inspect(args.tier, args.species, args.file)
+    inspect(args.tier, args.species, args.file, args.seed)
