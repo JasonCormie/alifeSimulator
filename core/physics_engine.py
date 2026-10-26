@@ -383,24 +383,40 @@ def calculate_olfactory_signals(
     smell_falloff, inputs
 ):
     """
-    Cardioid Olfactory Model:
+    Cardioid Olfactory Model with Bulbar Lateral Inhibition (Weber-Fechner Law):
     Eliminates artificial 120° blind zones by providing continuous 360° sensitivity:
       - 100% directional weighting when pointed directly at the plume
       - 62.5% sensitivity at 90° lateral offset
       - 25.0% baseline sensitivity from behind (head shadow floor)
     Maintains strong stereoscopic contrast while allowing the organism to
     detect and turn toward scent sources located behind it.
+
+    Divisive Normalization / Periglomerular Contrast Enhancement:
+    Rather than allowing dense clusters of ambient food to saturate all nostrils
+    to 1.0 (crushing the stereoscopic gradient on an arctan plateau), the bilateral
+    receptors normalize against local ambient scent (I_ambient). This yields
+    scale-invariant directional contrast (delta_I / I_ambient), allowing crisp
+    stereoscopic steering whether surrounded by 1 food or 25 foods.
     """
-    for s in range(len(sensor_nodes)):
+    num_sensors = len(sensor_nodes)
+    if num_sensors == 0:
+        return
+
+    raw_smell = np.zeros(num_sensors, dtype=np.float64)
+    total_raw = 0.0
+    valid_count = 0
+
+    for s in range(num_sensors):
         node_idx = sensor_nodes[s]
         if node_idx < 0 or node_idx >= len(inputs):
             continue
+        valid_count += 1
 
         world_angle = worm_angle + sensor_angles[s]
         nostril_x = worm_x + (math.cos(world_angle) * head_radius * sensor_radii[s])
         nostril_y = worm_y + (math.sin(world_angle) * head_radius * sensor_radii[s])
 
-        total_smell = 0.0
+        s_sum = 0.0
         for t in range(len(targets_x)):
             if targets_active[t]:
                 dx = targets_x[t] - nostril_x
@@ -409,20 +425,44 @@ def calculate_olfactory_signals(
                 if dist < 0.0001:
                     dist = 0.0001
 
-                if dist < 400.0: 
-                    base_intensity = 1.0 / (1.0 + (dist / max(1.0, smell_falloff))) 
-                    
+                if dist < 400.0:
+                    base_intensity = 1.0 / (1.0 + (dist / max(1.0, smell_falloff)))
+
                     # Angle between nostril directional normal and target
                     angle_to_target = math.atan2(dy, dx)
                     angle_diff = abs((angle_to_target - world_angle + math.pi) % (2.0 * math.pi) - math.pi)
-                    
+
                     # Smooth cardioid response: floor at 0.25 prevents dead zones
                     directional_mult = 0.25 + 0.75 * (0.5 * (1.0 + math.cos(angle_diff)))
-                    
-                    total_smell += (base_intensity * directional_mult)
-                    
-        # Sigmoidal arctan compression to [0.0, 1.0]
-        inputs[node_idx] = math.atan(total_smell * 10.0) / (math.pi / 2.0)
+
+                    s_sum += (base_intensity * directional_mult)
+
+        raw_smell[s] = s_sum
+        total_raw += s_sum
+
+    if valid_count == 0 or total_raw < 1e-6:
+        for s in range(num_sensors):
+            node_idx = sensor_nodes[s]
+            if 0 <= node_idx < len(inputs):
+                inputs[node_idx] = 0.0
+        return
+
+    mean_smell = total_raw / float(valid_count)
+
+    # Ambient drive via biological receptor binding kinetics (Hill equation, K_d = 0.30)
+    v_amb = mean_smell / (mean_smell + 0.3)
+
+    # Lateral inhibition / Weber-Fechner contrast enhancement
+    for s in range(num_sensors):
+        node_idx = sensor_nodes[s]
+        if 0 <= node_idx < len(inputs):
+            rel_contrast = (raw_smell[s] - mean_smell) / mean_smell
+            val = v_amb * (1.0 + (1.5 * rel_contrast))
+            if val < 0.0:
+                val = 0.0
+            elif val > 1.0:
+                val = 1.0
+            inputs[node_idx] = val
 
 
 # =======================================================
