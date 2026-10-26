@@ -39,13 +39,19 @@ parser = argparse.ArgumentParser(description="Headless Evolutionary Trainer")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to train (0-5).")
 parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON.")
 parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
+parser.add_argument('--screen-seeds', type=int, default=None, help="Audit N random seeds for Tier 0 viability and report leaderboard.")
 parser.add_argument('--telemetry', action="store_true", help="Enable diagnostic telemetry logging.")
 args, _ = parser.parse_known_args()
 TARGET_TIER = args.tier
 ENABLE_TELEMETRY = args.telemetry
 diag_logger = TelemetryLogger() if ENABLE_TELEMETRY else None
 
-LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed)
+if args.screen_seeds is not None:
+    from systems.state_manager import screen_candidate_seeds_report
+    screen_candidate_seeds_report(args.species, count=args.screen_seeds)
+    sys.exit(0)
+
+LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed, species_path=args.species)
 blueprint = OrganismBlueprint(json_path=args.species, seed=LINEAGE_SEED)
 curriculum = Curriculum(blueprint=blueprint, seed=LINEAGE_SEED)
 active_tier = curriculum.get_tier(TARGET_TIER)

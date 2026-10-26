@@ -75,7 +75,7 @@ if __name__ == "__main__":
             state_data = pickle.load(f)
             generation = state_data.get('generation', 0) if isinstance(state_data, dict) else state_data[0]
 
-    LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed)
+    LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed, species_path=args.species)
     blueprint = OrganismBlueprint(json_path=args.species, seed=LINEAGE_SEED)
     curriculum = Curriculum(blueprint=blueprint, seed=LINEAGE_SEED, base_mutation_rate=0.1)
 
