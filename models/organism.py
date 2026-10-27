@@ -541,6 +541,9 @@ class OrganismBlueprint:
         mask[:, self.sensory_and_cpg_nodes] = 0.0
         np.fill_diagonal(mask, 0.0)
 
+        # Motor Actuator Isolation: Final efferent motor nodes cannot form direct recurrent synapses to other motor nodes
+        mask[np.ix_(self.motor_nodes, self.motor_nodes)] = 0.0
+
         id_photo = PROFILE_MAP.get("ANALOG_PHOTORECEPTOR", 1)
         id_sac = PROFILE_MAP.get("SAC_DUAL_TRANSMITTER", 2)
         id_dg = PROFILE_MAP.get("DG_GRANULE_CELL", 3)

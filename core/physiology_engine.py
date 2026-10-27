@@ -679,8 +679,8 @@ def brain_step(
         is_sensory = protected_nodes_mask[i] and not motor_domain_mask[d]
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
 
-        # Analog Photoreceptors (b_type == 1), Sensory Transducers, and Neuromuscular Motor Actuators do not have a refractory lockout period
-        if b_type != 1 and not is_sensory and not is_motor and refractory_timers[i] > 0:
+        # Analog Photoreceptors (b_type == 1) and Sensory Transducers do not have a refractory lockout period
+        if b_type != 1 and not is_sensory and refractory_timers[i] > 0:
             continue
         if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
             continue
@@ -952,19 +952,24 @@ def brain_step(
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
-            effective_thresh = p_act_thresh if (is_sensory or is_motor) else (p_act_thresh + neuron_fatigue[i])
+            effective_thresh = p_act_thresh if is_sensory else (p_act_thresh + neuron_fatigue[i])
             if signal_in > effective_thresh:
                 next_activations[i] = 1.0
-                # Inhibitory interneurons (node_signs[i] < 0) transition to fast-spiking precision in adulthood
-                if is_sensory or is_motor:
+                # Sensory transducers continuously sample without refractory lockout;
+                # Motor neurons have a 1-frame repolarization refractory lockout;
+                # Inhibitory interneurons transition to fast-spiking precision in adulthood.
+                if is_sensory:
                     refractory_timers[i] = 0.0
+                elif is_motor:
+                    refractory_timers[i] = 1.0
                 elif node_signs[i] < 0.0:
                     refractory_timers[i] = 1.0 + (1.0 * thprog_level)
                 else:
                     refractory_timers[i] = 2.0 
-                if not is_sensory and not is_motor:
+
+                if not is_sensory:
                     neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
-                if not is_asleep and not is_sensory and not is_motor:
+                if not is_asleep and not is_sensory:
                     adenosine_pool[d] += 0.05
             else:
                 next_activations[i] = 0.0

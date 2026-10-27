@@ -263,6 +263,18 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
         else:
             print(f"  ❌ FEEDBACK LEAK: {illegal_motor_to_sensory} illegal motor-to-sensory feedback loops!")
 
+        # Check 3: Motor-to-Motor Recurrent Isolation (Option 1A)
+        motor_to_motor_synapses = 0
+        for m1 in motor_set:
+            for m2 in motor_set:
+                if structural_weights[m1, m2] != 0:
+                    motor_to_motor_synapses += 1
+
+        if motor_to_motor_synapses == 0:
+            print("  ✅ Motor Actuator Isolation Intact: 0 recurrent motor-to-motor synapses.")
+        else:
+            print(f"  ❌ MOTOR LATCH LEAK: {motor_to_motor_synapses} direct motor-to-motor synapses (risks positive feedback latch)!")
+
         self_connections = np.sum(np.diag(structural_weights) != 0.0)
         if self_connections == 0:
             print("  ✅ Autapse Check: Node self-connections properly zeroed.")

@@ -172,6 +172,10 @@ def test_v10_blood_brain_barrier_and_syncytium():
     assert np.all(mask[np.ix_(premotor_nodes, bp.motor_nodes)] == 1.0), "Premotor must drive motor actuators!"
     assert np.all(mask[np.ix_(premotor_nodes, dg_nodes)] == 0.0), "Premotor must not project directly to Hippocampus!"
 
+    # Motor-to-motor recurrent isolation (Option 1A)
+    assert np.all(mask[np.ix_(bp.motor_nodes, bp.motor_nodes)] == 0.0), "Motor nodes must not project directly to other motor nodes!"
+    print("  ✅ Motor Actuator Isolation validated: 0 direct recurrent motor-to-motor synapses allowed.")
+
     # 3. Retinal Shield & SAC Optical Isolation
     sac_l = bp.named_domains["SAC_L"]
     sac_r = bp.named_domains["SAC_R"]
