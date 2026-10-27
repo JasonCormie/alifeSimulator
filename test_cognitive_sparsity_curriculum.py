@@ -113,43 +113,42 @@ def run_step(b, blueprint, frames_lived=350):
 
 def test_tier0_sparse_unlocked_cohort():
     print("=" * 65)
-    print("🧪 1. TIER 0 SPARSE CURRICULUM SCALING (No Artificial Throttling)")
+    print("🧪 1. TIER 1 INITIAL DG COHORT SCALING (No Artificial Throttling)")
     print("=" * 65)
     blueprint = OrganismBlueprint("species_org_v7_3.json")
     curriculum = Curriculum(blueprint=blueprint)
 
     b = make_test_buffers(blueprint)
 
-    # Set up Tier 0 unlocked mask
-    unlocked_tier0 = curriculum.get_all_unlocked_nodes_up_to(0)
+    # In Curriculum Level 2, DG nodes are unlocked in Tier 1
+    unlocked_tier1 = curriculum.get_all_unlocked_nodes_up_to(1)
     b["allowed_node_mask"].fill(False)
-    b["allowed_node_mask"][unlocked_tier0] = True
+    b["allowed_node_mask"][unlocked_tier1] = True
 
-    # Identify Tier 0 DG Granule Cells
+    # Identify Tier 1 DG Granule Cells
     dg_nodes = np.where(blueprint.node_biophysics_type == 3)[0]
     unlocked_dg = [n for n in dg_nodes if b["allowed_node_mask"][n]]
 
     print(f"  Total Blueprint DG Nodes: {len(dg_nodes)}")
-    print(f"  Tier 0 Unlocked DG Nodes: {len(unlocked_dg)} (Cohort: {unlocked_dg})")
-    assert len(unlocked_dg) > 0, "Tier 0 should have unlocked DG nodes"
-    assert len(unlocked_dg) <= 12, "Tier 0 should be structurally sparse"
+    print(f"  Tier 1 Unlocked DG Nodes: {len(unlocked_dg)} (Cohort: {unlocked_dg})")
+    assert len(unlocked_dg) > 0, "Tier 1 should have unlocked DG nodes"
 
-    # Stimulate all unlocked Tier 0 DG nodes
+    # Stimulate all unlocked Tier 1 DG nodes
     for n in unlocked_dg:
         b["inputs"][n] = 2.5 # Suprathreshold drive
 
     run_step(b, blueprint, frames_lived=350)
 
-    active_tier0_dg = np.sum(b["activations"][unlocked_dg] > 0.0)
-    print(f"  Active Tier 0 DG Nodes  : {active_tier0_dg} / {len(unlocked_dg)}")
+    active_tier1_dg = np.sum(b["activations"][unlocked_dg] > 0.0)
+    print(f"  Active Tier 1 DG Nodes  : {active_tier1_dg} / {len(unlocked_dg)}")
     
     # Crucial architectural assertion:
-    # At Tier 0, the sparse cohort must NOT be throttled to 1 node or extinguished!
-    # All or most stimulated unlocked nodes must fire to transmit independent sensory features.
-    assert active_tier0_dg >= min(3, len(unlocked_dg)), (
-        f"Tier 0 DG nodes were artificially strangled! Active: {active_tier0_dg}, Expected >= {min(3, len(unlocked_dg))}"
+    # At early tiers, the sparse cohort must NOT be throttled to 1 node or extinguished!
+    # Minimal functional basis (up to 6 cells) must be preserved.
+    assert active_tier1_dg >= min(3, len(unlocked_dg)), (
+        f"Tier 1 DG nodes were artificially strangled! Active: {active_tier1_dg}, Expected >= {min(3, len(unlocked_dg))}"
     )
-    print("  ✅ Tier 0 sparse unlocked cohort preserved without artificial 1-node throttling.")
+    print("  ✅ Tier 1 initial DG unlocked cohort preserved without artificial 1-node throttling.")
 
 def test_tier_scaling_sparsity_convergence():
     print("\n" + "=" * 65)

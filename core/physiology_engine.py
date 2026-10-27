@@ -1430,8 +1430,12 @@ def brain_step(
                 vlpo_state[0] = 2
                 is_nrem = False
                 is_rem = True
+                # Authentic Hobson-McCarley coupled limit cycle:
+                # REM cholinergic burst drives monoaminergic recovery (NE & 5-HT replenishment)
+                # As monoamines accumulate, they inhibit rem_ach, terminating the REM bout naturally
                 for d in range(num_domains):
-                    norepinephrine[d] *= 0.85
+                    norepinephrine[d] = min(0.60, norepinephrine[d] + 0.020 * rem_ach[0])
+                    serotonin[d] = min(0.60, serotonin[d] + 0.015 * rem_ach[0])
             else:
                 vlpo_state[0] = 1
                 is_nrem = True
@@ -1459,10 +1463,10 @@ def brain_step(
         # Sleep Termination Hysteresis (Schmitt Trigger):
         # Once asleep, VLPO actively suppresses waking centers. Sleep persists until adenosine debt
         # is cleared (<8.0), or emergency arousal triggers (terminal starvation, hypothermia, acute trauma).
-        is_starving_terminal = (stomach[0] <= 15.0) or (orexin_level > 0.90 and stomach[0] < 50.0)
+        is_starving_terminal = (stomach[0] <= 80.0) or (orexin_level > 0.70 and stomach[0] < 150.0)
         if mean_adenosine <= 8.0 or is_starving_terminal or avg_cold > 0.75 or pain_signal > 0.6:
             for d in range(num_domains): 
-                adenosine_pool[d] = max(0.0, adenosine_pool[d])
+                adenosine_pool[d] = min(6.0, adenosine_pool[d] * 0.1)  # Clear somnogenic debt
                 acetylcholine[d] = 0.2
                 ambient_gaba[d] = 0.0
             if rem_ach is not None:
@@ -1529,6 +1533,9 @@ def brain_step(
         if is_nrem:
             wash_multiplier = max(0.2, 0.95 - (norepinephrine[d] * 0.40))
             adenosine_pool[d] = max(0.0, adenosine_pool[d] - (1.0 + norepinephrine[d] * 2.0))
+        elif is_rem:
+            wash_multiplier = 0.90
+            adenosine_pool[d] = max(0.0, adenosine_pool[d] - 0.50)
         
         start = domain_offsets[d]
         end = domain_offsets[d+1] if d + 1 < len(domain_offsets) else len(flat_domains)

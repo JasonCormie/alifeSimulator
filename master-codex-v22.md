@@ -444,7 +444,11 @@ Derived from comparative synthesis against the 59 research documents in the **Al
 
 ### **14.6 Reciprocal Sleep Flip-Flop & Satiety Decomposition**
 * **Divergent Adenosine Receptors:** Disentangle `adenosine_pool` into $A_1$ (presynaptic inhibition of cortical and cholinergic wake centers) vs. $A_{2A}$ (excitatory drive to GABAergic/Galaninergic VLPO neurons).
-* **Aminergic-Cholinergic Reciprocal REM Flip-Flop:** Replace the hardcoded frame modulo with an emergent reciprocal push-pull interaction between monoaminergic REM-Off and cholinergic REM-On neurons.
+* **Aminergic-Cholinergic Reciprocal REM Flip-Flop (Hobson-McCarley Coupled Limit Cycle):** Replaces artificial frame modulo with an authentic reciprocal predator-prey interaction between monoaminergic REM-Off neurons (LC noradrenaline, Raphe serotonin) and cholinergic REM-On neurons (PPT/LDT $rem\_ach$):
+  - In NREM sleep, monoamines decline, disinhibiting cholinergic cells ($rem\_ach \ge 0.50$, triggering REM).
+  - In REM, sustained cholinergic drive excites monoamine replenishment ($\Delta \text{NE} \propto 0.02 \cdot rem\_ach$, $\Delta \text{5HT} \propto 0.015 \cdot rem\_ach$), accumulating monoaminergic tone over 15–25 frames until monoamines re-inhibit $rem\_ach$, naturally terminating the REM bout and cycling back to NREM slow waves.
+  - Basal glymphatic metabolic clearance ($0.50\,\mu\text{M}/\text{frame}$) continues across REM, preventing somnogen debt accumulation.
+* **Emergency Somnogen Debt Reset on Arousal:** Terminal hunger ($stomach \le 80$ or acute orexin drive) or acute nociception ($pain > 0.60$) triggers emergency awakening that actively flushes the somnogenic debt ($\text{adenosine\_pool} \le 6.0\,\mu\text{M}$), preventing the 1-frame sleep chatter relapse and allowing the organism to navigate and feed.
 * **Multi-Scale Satiety Peptide Kinetics:** Decompose the unified stomach scalar into fast-acting gastric distension (CCK), circulating caloric reserves (Leptin), and orexigenic hunger pressure (Ghrelin).
 
 ---
