@@ -50,12 +50,15 @@ Because the engine simulates massive neural matrices across tens of thousands of
 
 ### **1.2 Sensory Physics & Steering**
 The organism operates on continuous floating-point kinematics within a boundless 2D coordinate space.
-* **Non-Linear Signal Compression:** Sensory receptors do not scale linearly. The engine applies an Inverse Tangent compression curve ($\arctan(\text{signal}) / 1.57$). This makes faint, distant signals detectable while capping point-blank signals just beneath $1.0$.
+* **Non-Linear Signal Compression & Weber-Fechner Normalization:** Sensory receptors do not scale linearly. To prevent sensory blinding in dense resource clusters while preserving long-range perception, the engine models biological olfactory bulb divisive normalization:
+  - *Multi-Source Plume Integration:* Raw chemical concentrations sum physically across all active field emitters at each bilateral nostril.
+  - *Ambient Background Pooling & Hill Kinetics:* Local background intensity $I_{\text{ambient}} = \frac{1}{N}\sum \text{raw\_smell}$ binds receptors under Hill equation kinetics ($K_d = 0.30$), yielding an ambient baseline drive $V_{\text{ambient}} = \frac{I_{\text{ambient}}}{I_{\text{ambient}} + 0.30}$ bounded between $0.0$ and $1.0$.
+  - *Periglomerular Lateral Inhibition:* Relative stereoscopic contrast $(\text{raw}_s - I_{\text{ambient}}) / (I_{\text{ambient}} + 0.001)$ is enhanced via bulbar lateral inhibition ($\times 1.5$), providing sharp 5%–9% stereoscopic steering contrast across nostrils even within dense 25-food swarms.
 * **Directional Scent Shadowing:** To calculate stereoscopic (Left/Right) smell gradients, client physics calculates the exact relative angle using `math.atan2` against `worm_angle`. This simulates a biological "scent shadow," feeding differential values to the left and right olfactory bulbs.
 * **Proportional-Derivative (PD) Steering:** The organism does not use binary branching ("If Left, Turn Left"). It balances continuous thrust vectors of its left and right motor outputs against differential sensory inputs, creating smooth, sweeping curves toward targets.
 
 ### **1.3 Anatomical Mask & Blood-Brain Barrier**
-The brain's structure is governed by dynamic JSON schemas (e.g., `species_org_v7_3.json`).
+The brain's structure is governed by dynamic JSON schemas (e.g., `species_org_v7_3.json`, `species_org_v10.json`).
 * **Dynamic Loading:** All anatomical mappings (Sensory, Interoception, and Motor node indices) are dynamically parsed at runtime.
 * **The Blood-Brain Barrier (Masking):** During neurogenesis and mutation, a 1D `flat_anatomy_mask` is multiplied against the genome. This physically severs direct sensory-to-motor links (forcing computation through the hidden layer) and prevents backward motor-to-sensory feedback loops.
 * **Biophysics Profile Connectivity Isolation:** Strict anatomical masking in `_generate_blood_brain_barrier` enforces structural isolation between distinct neuronal biophysical classes, dynamically resolved via `node_biophysics_type` and `PROFILE_MAP`:
@@ -67,6 +70,7 @@ The brain's structure is governed by dynamic JSON schemas (e.g., `species_org_v7
   6. *Superior Colliculus Laminar Routing:* `SSC_SUPERFICIAL` (Type 6) receives sensory input exclusively from ipsilateral visual layers and projects to `ISC_INTERMEDIATE` (Type 7). `DSC_DEEP` (Type 8) projects downstream to premotor and motor actuators (`OUT_*`) for ballistic escape responses while blocking ascending recurrent loops into the retina.
   7. *Amygdala Protective Microenvironment:* Amygdala fear nodes (`idx_amygdala_bla`, `idx_amygdala_cea`) are protected from ambient GABA suppression via localized `fear_domains_mask` gating, ensuring life-or-death alarms stay responsive during high background GABA tone.
   8. *Bilateral Tactile Reflex Arcs:* Both `TOUCH_L` and `TOUCH_R` mechanoreceptors are registered in `REFLEX_SENSORS`, forming monosynaptic bypasses to motor actuators for instantaneous, sub-millisecond obstacle flinches.
+  9. *Motor Actuator Isolation (Final Common Pathway):* Direct recurrent synapses between motor nodes (`OUT_*`, `OUT_L`, `OUT_R`, `OUT_BITE`) are permanently zeroed in `_generate_blood_brain_barrier` (`mask[np.ix_(self.motor_nodes, self.motor_nodes)] = 0.0`). As final efferent outputs projecting to muscles, motor pools must be driven by premotor and cognitive interneurons; direct motor-to-motor cross-talk is physically prohibited to prevent epileptic bistable positive feedback loops (runaway rocketship steering lock).
 * **Dale's Principle:** The engine strictly enforces Dale's Principle. A neuron is born as either Excitatory or Inhibitory and cannot change its sign throughout its lifespan. This is governed by immutable `node_signs` assigned during neurogenesis.
 
 ### **1.4 Generalized Morphology (Data-Oriented Sensors)**
@@ -249,11 +253,14 @@ Sleep is a dynamic 3-phase cycle governed by the Suprachiasmatic Nucleus (SCN), 
 
 ## **Part 5: Electrophysiology & Neuroplasticity**
 
-### **5.1 Spike Frequency Adaptation (SFA)**
+### **5.1 Spike Frequency Adaptation (SFA) & Motor Refractory Kinetics**
 To prevent continuous inputs from locking neurons in permanent seizure states, slow-acting potassium channels are modeled via `neuron_fatigue`:
-* Each spike increases fatigue ($+0.05$). Fatigue is added directly to the firing threshold.
+* Each spike increases fatigue ($+0.05$). Fatigue is added directly to the firing threshold ($p_{\text{act\_thresh}} + \text{fatigue}$).
 * Fatigue recovers slowly ($-0.005$ per frame) and is bounded between $0.0$ and $0.4$.
 * This dynamic naturally breaks steady inputs into rhythmic, oscillatory bursts, forming Central Pattern Generators (CPGs).
+* **Neuromuscular Motor Actuator Fatigue:** Motor nodes (`OUT_*`, `OUT_L`, `OUT_R`, `OUT_BITE`) are fully subject to biological SFA. Under sustained drive, threshold elevates dynamically from $0.40 \to 0.80$, preventing permanent motor saturation and forcing biologically realistic burst-and-glide or rhythmic steering patterns.
+* **Motor Repolarization Refractory Timer:** Firing sets `refractory_timers[i] = 1.0` on motor neurons, enforcing absolute sodium channel repolarization and preventing intra-step double firing.
+* **Motor Adenosine Coupling:** High motor exertion drives local $A_1$ adenosine accumulation (`adenosine_pool[d] += 0.05`), modeling biological muscle/motor unit ATP consumption.
 
 ### **5.2 Biochemical Recycling Ecosystem**
 * **Astrocyte GABA Shuttle:** When ambient GABA decays, 95% is recycled into `astrocyte_gaba`; the stomach only pays ATP to synthesize the missing 5%.
@@ -478,3 +485,33 @@ To eliminate the severe Euclidean wire length penalties inherent in flattening m
   - Preserves exact node color coding, action potential white firing flashes, and cyan calcium working-memory halos.
   - Astrocyte domain slabs feature biological non-overlapping margins (`pad = 0.35`), glowing purple/violet as ambient GABA accumulates.
   - Astrocyte syncytium gap junction conduits and 4-bar chemical telemetry pods (DA, 5-HT, NE, ACh) are projected directly onto 3D domain centroids.
+
+---
+
+## **Part 16: Sensory Contrast Normalization, Motor Isolation & Lineage Seeding**
+
+### **16.1 Olfactory Divisive Normalization & Periglomerular Lateral Inhibition**
+* **The Saturation Trap:** In multi-emitter environments (e.g. dense 25-food Tier 0 clusters), fixed arctan multipliers ($\arctan(\text{smell} \times 10)$) push raw chemical totals into the flat plateau of the arctan curve ($d/dx \approx 0.0015$), crushing real 4%–10% physical nostril scent differences down to <0.09% and blinding the organism to directional food gradients.
+* **Biophysical Solution (Weber-Fechner Law & Hill Receptor Kinetics):**
+  - **Multi-Source Field Sampling:** Chemical concentration $C_s$ sums inverse-distance falloff across all active food sources arrived at nostril coordinates: $C_s = \sum_{f} \frac{1}{1.0 + (\text{dist}_{s, f} / \text{falloff})}$.
+  - **Local Background Pooling:** Scent signals are pooled across nostrils to compute local ambient chemical background: $I_{\text{ambient}} = \frac{1}{N_{\text{nostrils}}} \sum_s C_s$.
+  - **Hill Receptor Kinetics:** Ambient drive is compressed via saturable receptor-ligand binding kinetics: $V_{\text{ambient}} = \frac{I_{\text{ambient}}}{I_{\text{ambient}} + K_d}$ with dissociation constant $K_d = 0.30$.
+  - **Periglomerular Lateral Contrast Shunting:** Relative stereoscopic contrast $\Delta C_s = \frac{C_s - I_{\text{ambient}}}{I_{\text{ambient}} + 0.001}$ is amplified by 1.5x lateral inhibition:
+    $$\text{inputs}[\text{node}_s] = \text{clamp}\left(V_{\text{ambient}} \cdot (1.0 + 1.5 \cdot \Delta C_s), 0.0, 1.0\right)$$
+  - **Outcome:** Guarantees sharp, non-saturating 5%–9% stereoscopic steering signals regardless of cluster density, preserving long-range detection while eliminating point-blank sensory blindness without altering `smell_falloff`.
+
+### **16.2 Motor Actuator Circuit Isolation & Refractory Dynamics**
+* **The "Rocketship" Degenerate Optima:** When motor actuator neurons form mutual excitatory connections (`OUT_L` $\leftrightarrow$ `OUT_R`), a single sensory spike can ignite a bistable epileptic latch where both motors permanently fire at 100% (`motor_l=2.0, motor_r=2.0`). This locks rotation to 0.0, launching the organism into an unguided straight-line dash that sweeps dense clusters by luck, hits the wall, and grinds to death.
+* **Dual Biological Resolution:**
+  1. **Anatomical Circuit Prohibition (Option 1A):** Motor neurons represent the *Final Common Pathway* (Sherrington's Law) and only project to effector muscles. In `_generate_blood_brain_barrier()`, direct recurrent motor-to-motor connections are strictly zeroed:
+     $$\text{mask}[\text{motor\_nodes}, \text{motor\_nodes}] = 0.0$$
+  2. **Biophysical Refractory Period & Fatigue (Option 1B):** Motor neurons now respect biological refractory lockout (`refractory_timers[i] = 1.0`), accumulate spike-rate adaptation (`neuron_fatigue += 0.05`), and burn local ATP (`adenosine_pool[d] += 0.05`). Sustained firing raises firing thresholds from $0.40 \to 0.80$, terminating runaway motor storms.
+* **DNA Forensics Audit:** `inspect_dna.py` includes Check 3 to continuously monitor and report any motor-to-motor cross-talk in saved `.npz` champion files.
+
+### **16.3 Deterministic Lineage Seeding & Structural Viability Auditing**
+* **Phylogenetic Lineage Seeding (`--seed`):** Headless evolution, graphical visualizer, and DNA forensics now bind to a deterministic integer lineage seed (`--seed <INT>`), ensuring reproducible topological neurogenesis across curriculum tiers. The active lineage seed is embedded directly into `.npz` archives and `evolution_state.pkl`.
+* **Tier 0 Pre-Flight Seed Screening (`--screen-seeds`):**
+  - Run via `python -m runners.headless --tier 0 --screen-seeds <N>`.
+  - Instantiates $N$ candidate lineage seeds, generates their initial neuro-anatomy and distance buffers, runs a zero-allocation baseline triathlon, and evaluates structural connectivity metrics (synapse count, sparsity, CPG-to-motor 2-hop pathways, sensory-to-motor reachability).
+  - Reports an ranked leaderboard, allowing selection of biologically viable seeds before committing multi-hour evolutionary compute.
+

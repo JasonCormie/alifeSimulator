@@ -59,6 +59,9 @@ Evolution progresses through a structured **Phylogenetic Curriculum** (Tiers 0�
   - Interocular retinal insulation: Retinotopic visual layers (`RETINA`, `SAC`, `VISUAL_CORTEX`, `SSC`) are strictly insulated from contralateral visual layers to prevent aberrant interocular cross-talk before tectal integration.
   - Superior Colliculus laminar routing: Midbrain tectal nodes (`SSC_SUPERFICIAL`, `ISC_INTERMEDIATE`, `DSC_DEEP`) enforce strict laminar sensorimotor routing from visual inputs to ballistic motor outputs.
   - Bilateral mechanoreceptive reflexes: Both `TOUCH_L` and `TOUCH_R` whiskers form monosynaptic spinal reflex bypasses to motor actuators for sub-millisecond turning flinches.
+  - Motor actuator isolation (Final Common Pathway): Direct recurrent synapses between motor nodes (`OUT_*`, `OUT_L`, `OUT_R`, `OUT_BITE`) are permanently zeroed (`mask[np.ix_(self.motor_nodes, self.motor_nodes)] = 0.0`), preventing positive feedback bistable latching and runaway straight-line thrust.
+* **Olfactory Contrast Normalization & Hill Receptor Kinetics:** Physical multi-source chemical concentration sums at bilateral nostrils are pooled into an ambient background baseline $I_{\text{ambient}}$ governed by Hill receptor saturation ($K_d = 0.30$) and amplified by 1.5x periglomerular lateral inhibition. This prevents sensory saturation plateaus in dense resource clusters and provides reliable 5%–9% stereoscopic steering contrast across nostrils.
+* **Spike-Frequency Adaptation (SFA) & Motor Refractory Kinetics:** Neurons accumulate `neuron_fatigue` ($+0.05$ per spike up to $0.40$), raising effective threshold ($p_{\text{act\_thresh}} + \text{fatigue}$). Motor actuator neurons are fully subject to biological SFA, have a 1-frame repolarization refractory lockout (`refractory_timers = 1.0`), and consume motor domain ATP (`adenosine_pool += 0.05`), forcing burst-and-glide or rhythmic steering dynamics.
 * **Syncytial Partitioning & Glial Barriers:** Astrocytic gap junction networks (`_build_syncytium_matrix`) are partitioned by `node_biophysics_type`:
   - Retinal Müller glia (`ANALOG_PHOTORECEPTOR`, `SAC_DUAL_TRANSMITTER`) form an isolated retinal syncytium.
   - Hippocampal Glia Limitans isolates `DG_GRANULE_CELL` and `HILAR_MOSSY_CELL` (`CORE1/2/3`) into an exclusive hippocampal loop, blocking gap junctions to `SPINAL_REFLEX` and motor domains.
@@ -184,7 +187,7 @@ Lineages evolve through escalating phylogenetic milestones defined in `core/curr
 
 #### SYNOPSIS
 ```bash
-python runners/headless.py [--tier TIER] [--species SPECIES_PATH] [--telemetry]
+python runners/headless.py [--tier TIER] [--species SPECIES_PATH] [--seed SEED] [--screen-seeds N] [--telemetry]
 ```
 
 #### DESCRIPTION
@@ -198,7 +201,11 @@ An exclusive file lock (`headless.lock`) prevents multiple simultaneous training
 * `--tier <int>`  
   The curriculum tier to train (0 to 5). Defaults to `0`.
 * `--species <path>`  
-  Path to the species JSON blueprint schema. Defaults to `species_org_v7_3.json`.
+  Path to the species JSON blueprint schema. Defaults to `species_org_v7_3.json` (supports `species_org_v10.json`).
+* `--seed <int>`  
+  Deterministic lineage seed for Tier 0 initialization and phylogenetic inheritance across tiers. If omitted, inherits persisted lineage seed or rolls a random seed.
+* `--screen-seeds <int>`  
+  Pre-flight diagnostic mode: audits $N$ random candidate seeds for structural viability, CPG-to-motor pathways, sensory reachability, and baseline triathlon performance, outputting a ranked leaderboard without starting evolution.
 * `--telemetry`  
   Enables verbose diagnostic telemetry logging to `diagnostic_telemetry.csv`.
 
@@ -209,9 +216,13 @@ An exclusive file lock (`headless.lock`) prevents multiple simultaneous training
 * **Locks:** `headless.lock`.
 
 #### EXAMPLES
-Train Tier 0 with default settings:
+Train Tier 0 with deterministic lineage seed and v10 species:
 ```bash
-python runners/headless.py --tier 0
+python -m runners.headless --tier 0 --species species_org_v10.json --seed 148047
+```
+Screen 25 random candidate seeds for Tier 0 viability before committing compute:
+```bash
+python -m runners.headless --tier 0 --species species_org_v10.json --screen-seeds 25
 ```
 Train Tier 2 using explicit species blueprint and telemetry logging:
 ```bash
@@ -280,7 +291,7 @@ python runners/headed.py --tier 3 --three-panel
 
 #### SYNOPSIS
 ```bash
-python inspect_dna.py [--tier TIER] [--species SPECIES_PATH] [--file PATH.NPZ]
+python inspect_dna.py [--tier TIER] [--species SPECIES_PATH] [--file PATH.NPZ] [--seed SEED]
 ```
 
 #### DESCRIPTION
@@ -290,20 +301,23 @@ python inspect_dna.py [--tier TIER] [--species SPECIES_PATH] [--file PATH.NPZ]
 * Cajal's wiring economy: Grey Matter radial cutoff vs. White Matter Euclidean distance tax.
 * The 20-gene Unified Physiology Genome values (learning rate, metabolism, ontogenetic durations).
 * Biophysics profile connectivity isolation (Hilar Mossy Cell $\leftrightarrow$ DG Granule Cell purity).
+* Blood-Brain Barrier & Motor Actuator Isolation (zero non-reflex sensory-to-motor leaks and zero motor-to-motor recurrent latch synapses).
 * Microservice axonal partition distribution (Visual, Cognitive, Motor).
 
 #### OPTIONS
 * `--tier <int>`  
   The curriculum tier champion to inspect (`champions/tier_{tier}_best.npz`). Defaults to `0`.
 * `--species <path>`  
-  Path to species JSON blueprint schema. Defaults to `species_org_v7_3.json`.
+  Path to species JSON blueprint schema. Defaults to `species_org_v7_3.json` (auto-detects and switches if schema dimensions mismatch).
 * `--file <path>`  
   Explicit path to a `.npz` genome file (overrides `--tier`).
+* `--seed <int>`  
+  Lineage seed override for blueprint generation and phylogenetic binding.
 
 #### EXAMPLES
-Inspect Tier 0 champion:
+Inspect Tier 0 champion bound to lineage seed:
 ```bash
-python inspect_dna.py --tier 0
+python inspect_dna.py --tier 0 --species species_org_v10.json --seed 148047
 ```
 Inspect a specific genome file:
 ```bash
