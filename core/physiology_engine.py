@@ -418,7 +418,7 @@ def brain_step(
         raw_orexin = (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35) + (cramp_drive * 0.25) - cck_inhib
         orexin_level = max(0.0, min(1.0, raw_orexin))
     else:
-        orexin_level = max(0.0, min(1.0, (hunger_drive * 0.70) + (cramp_drive * 0.30) - (sated_drive * 0.50)))
+        orexin_level = max(0.0, min(1.0, 0.60 + (hunger_drive * 0.40) + (cramp_drive * 0.30) - (sated_drive * 0.50)))
 
     is_asleep = (vlpo_state[0] > 0)
     is_nrem = (vlpo_state[0] == 1)
@@ -707,6 +707,21 @@ def brain_step(
         inputs[idx_pain_l] = 0.0
         inputs[idx_pain_r] = 0.0
 
+    # ====================================================================
+    # 2.8 RETINOHYPOTHALAMIC TRACT & SCN CIRCADIAN TRANSDUCTION
+    # ====================================================================
+    # Update circadian phase from photic input and drive SCN_CLOCK (idx_scn)
+    # prior to Section 3 so the circadian transducer spikes during the forward pass.
+    current_light = (inputs[idx_eye_l] + inputs[idx_eye_r]) / 2.0
+    tonic_serotonin = current_light * 0.3
+    if current_light > 0.5:
+        target_phase = math.pi / 2.0
+        phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
+        circadian_phase[0] += phase_error * 0.01
+    scn_signal = max(0.0, math.sin(circadian_phase[0]))
+    if 0 <= idx_scn < num_neurons:
+        inputs[idx_scn] = scn_signal
+
 # ====================================================================
     # 2.9 COROLLARY DISCHARGE & SACCADIC SUPPRESSION
     # ====================================================================
@@ -727,13 +742,13 @@ def brain_step(
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
         d = node_to_domain[i]
-        is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp)
+        is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_scn)
         is_sensory = (protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
 
-        # Analog Photoreceptors (b_type == 1) and exteroceptive Sensory Transducers do not have a refractory lockout period;
-        # Interoceptive vagal/hypothalamic receptors use drive-modulated refractory periods for frequency rate-coding.
-        if b_type != 1 and (not is_sensory or is_intero) and refractory_timers[i] > 0:
+        # Analog Photoreceptors (b_type == 1) do not have a refractory lockout period;
+        # Spiking sensory & interoceptive transducers (is_sensory) use drive-modulated refractory intervals for frequency rate-coding.
+        if b_type != 1 and refractory_timers[i] > 0:
             continue
         if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
             continue
@@ -756,12 +771,10 @@ def brain_step(
         elif b_type == 6:
             # Superficial looming detector: inhibitory corollary discharge dampens self-motion optical slip
             signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression)) * a1_attenuation
-        elif is_intero:
-            # Interoceptive Vagal/Hypothalamic Transducers: Graded receptor potential for frequency rate-coding
-            signal_in = inputs[i]
         elif is_sensory:
-            # Primary Sensory Transducers: Direct environmental transduction exempt from cortical global inhibition and presynaptic A1 attenuation
-            signal_in = inputs[i] + (noise_val * 0.5)
+            # Primary Sensory & Interoceptive Transducers: Direct receptor potential transduction
+            # exempt from cortical global inhibition, presynaptic A1 attenuation, and phantom baseline noise
+            signal_in = inputs[i]
         elif is_motor:
             # Neuromuscular Motor Actuators: Peripheral effectors exempt from cortical global inhibition and presynaptic A1 attenuation
             signal_in = inputs[i] + (noise_val * 0.5)
@@ -1008,24 +1021,19 @@ def brain_step(
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
-            if is_intero:
+            if is_sensory:
                 effective_thresh = 0.05
-            elif is_sensory:
-                effective_thresh = p_act_thresh
             else:
                 effective_thresh = p_act_thresh + neuron_fatigue[i]
 
             if signal_in > effective_thresh:
                 next_activations[i] = 1.0
-                # Interoceptive receptors rate-code via drive-modulated refractory intervals;
-                # Exteroceptive sensory transducers continuously sample without refractory lockout;
+                # Sensory & interoceptive transducers rate-code via drive-modulated refractory intervals;
                 # Motor neurons have a 1-frame repolarization refractory lockout;
                 # Inhibitory interneurons transition to fast-spiking precision in adulthood.
-                if is_intero:
+                if is_sensory:
                     skip_frames = int(6.0 * (1.0 - min(1.0, signal_in)))
                     refractory_timers[i] = float(skip_frames + 1) if skip_frames > 0 else 0.0
-                elif is_sensory:
-                    refractory_timers[i] = 0.0
                 elif is_motor:
                     refractory_timers[i] = 1.0
                 elif node_signs[i] < 0.0:
@@ -1399,9 +1407,6 @@ def brain_step(
     # ====================================================================
     # 7. METABOLISM & CIRCADIAN RHYTHM (SCN & VLPO Sleep Latch)
     # ====================================================================
-    current_light = (inputs[idx_eye_l] + inputs[idx_eye_r]) / 2.0 
-    tonic_serotonin = current_light * 0.3
-    
     sum_hot, valid_hot = 0.0, 0
     for idx in hot_sensor_indices:
         if 0 <= idx < len(inputs):
@@ -1415,14 +1420,6 @@ def brain_step(
             sum_cold += inputs[idx]
             valid_cold += 1
     avg_cold = sum_cold / max(1, valid_cold)
-
-    if current_light > 0.5:
-        target_phase = math.pi / 2.0
-        phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
-        circadian_phase[0] += phase_error * 0.01
-        
-    scn_signal = max(0.0, math.sin(circadian_phase[0]))
-    inputs[idx_scn] = scn_signal
 
     active_domain_ado = 0.0
     active_domains_count = 0

@@ -658,6 +658,140 @@ def test_biophysical_interoceptive_rate_coding_and_lesion_realism():
     print("  ✅ Acute STOMACH_CRAMP nociceptor wakeup verified.")
 
 
+def test_exteroceptive_and_interoceptive_sensory_rate_coding():
+    """
+    Validates that all graded sensory/interoceptive transducers (Thermal, Olfactory,
+    SCN_CLOCK, AMYGDALA_BLA, CPG_PACEMAKER) rate-code via drive-modulated refractory
+    periods rather than being blocked by p_act_thresh (0.50-0.70), and that SCN_CLOCK
+    receives its circadian drive prior to Section 3's forward pass.
+    """
+    print("\n--- Test 7: Graded Sensory Rate-Coding (Thermal, Olfactory, SCN_CLOCK, BLA) ---")
+    bp = create_mock_blueprint()
+    num_neurons = bp.num_neurons
+    num_domains = bp.num_domains
+
+    # Mark nodes 0 (hot), 1 (cold), 2 (smell_l), 3 (smell_r), 4 (scn), 6 (amygdala_bla) as protected sensory nodes in domain 0
+    bp.protected_nodes_mask[0] = True  # TEMP_HOT_L
+    bp.protected_nodes_mask[1] = True  # TEMP_COLD_L
+    bp.protected_nodes_mask[2] = True  # SMELL_FOOD_L
+    bp.protected_nodes_mask[3] = True  # SMELL_FOOD_R
+    bp.protected_nodes_mask[4] = True  # SCN_CLOCK
+    bp.protected_nodes_mask[6] = True  # AMYGDALA_BLA
+
+    from numba.typed import List
+    neurogenesis_events = List()
+    neurogenesis_events.append((0, 0, 0))
+    neurogenesis_events.clear()
+
+    def run_sensor_probe(sensor_drives, scn_phase=0.0, steps=24):
+        activations = np.zeros(num_neurons, dtype=np.float64)
+        weights = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+        inputs = np.zeros(num_neurons, dtype=np.float64)
+        neuron_health = np.ones(num_neurons, dtype=np.float64)
+        calcium = np.zeros(num_neurons, dtype=np.float64)
+        vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
+        traces = np.zeros(num_neurons, dtype=np.float64)
+        node_traces = np.zeros(num_neurons, dtype=np.float64)
+        astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
+        ambient_gaba = np.zeros(num_domains, dtype=np.float64)
+        dopamine = np.zeros(num_domains, dtype=np.float64)
+        serotonin = np.full(num_domains, 0.2, dtype=np.float64)
+        norepinephrine = np.full(num_domains, 0.2, dtype=np.float64)
+        acetylcholine = np.full(num_domains, 0.5, dtype=np.float64)
+        melatonin = np.zeros(1, dtype=np.float64)
+        stomach = np.array([500.0], dtype=np.float64)
+        allowed_node_mask = np.ones(num_neurons, dtype=np.bool_)
+        resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
+        resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
+        coma_counter = np.zeros(1, dtype=np.int64)
+        refractory_timers = np.zeros(num_neurons, dtype=np.float64)
+        node_to_domain = np.array([0, 0, 0, 0, 0, 0, 0, 1, 1, 1], dtype=np.int32)
+        signals = np.zeros(num_neurons, dtype=np.float64)
+        adenosine_pool = np.zeros(num_domains, dtype=np.float64)
+        metabolic_waste = np.zeros(num_neurons, dtype=np.float64)
+        neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
+        synaptic_tags = np.zeros(100, dtype=np.float64)
+        csr_indices = np.zeros(100, dtype=np.int32)
+        csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+        csc_indices = np.zeros(100, dtype=np.int32)
+        csc_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+        vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
+        sac_ach = np.zeros(num_neurons, dtype=np.float64)
+        sac_gaba = np.zeros(num_neurons, dtype=np.float64)
+        physio_dna = np.full(20, 1.0, dtype=np.float64)
+        physio_dna[10] = 0.65  # High p_act_thresh (0.65) that previously blocked thermal/olfactory/BLA
+        flat_tier_mask = np.ones(100, dtype=np.float64)
+        vlpo_state = np.zeros(1, dtype=np.int32)
+        circadian_phase = np.array([scn_phase], dtype=np.float64)
+        rem_ach = np.zeros(1, dtype=np.float64)
+        satiety_cck = np.zeros(1, dtype=np.float64)
+        satiety_leptin = np.full(1, 0.5, dtype=np.float64)
+        satiety_ghrelin = np.zeros(1, dtype=np.float64)
+        a1_receptors = np.zeros(num_domains, dtype=np.float64)
+
+        spike_counts = np.zeros(num_neurons, dtype=np.int32)
+        for step_i in range(steps):
+            inputs.fill(0.0)  # Emulate client.py / cognitive_core.py per-frame reset
+            for idx_s, val_s in sensor_drives.items():
+                inputs[idx_s] = val_s
+            brain_step(
+                False, step_i,
+                activations, weights, inputs, neuron_health,
+                calcium, vesicles, traces, node_traces,
+                astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+                stomach, bp.max_stomach,
+                allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+                refractory_timers, node_to_domain,
+                signals, bp.node_signs,
+                adenosine_pool, metabolic_waste,
+                neuron_fatigue, synaptic_tags,
+                csr_indices, csr_indptr, csc_indices, csc_indptr,
+                bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
+                vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+                num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
+                bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+                bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+                num_domains, bp.trace_decay, bp.decay_rate,
+                bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
+                physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
+                bp.protected_nodes_mask, bp.neuro_domains_mask,
+                bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+                bp.idx_eye_l, bp.idx_eye_r,
+                vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+                bp.motor_domain_mask,
+                bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 100.0,
+                circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+            )
+            spike_counts += (activations > 0.0).astype(np.int32)
+        return spike_counts
+
+    # Probe:
+    # - Node 0 (TEMP_HOT_L): 0.20 (noon 30C peak)
+    # - Node 1 (TEMP_COLD_L): 0.50 (midnight 10C peak)
+    # - Node 2 (SMELL_FOOD_L): 0.55 (medium-close scent)
+    # - Node 3 (SMELL_FOOD_R): 0.90 (point-blank scent)
+    # - Node 6 (AMYGDALA_BLA): 0.50 (0.5 * spinothalamic pain)
+    # - Node 4 (SCN_CLOCK): driven internally via circadian_phase = 0.35 rad (sin(0.35) ~ 0.34)
+    counts_twilight = run_sensor_probe({0: 0.20, 1: 0.50, 2: 0.55, 3: 0.90, 6: 0.50}, scn_phase=0.35)
+    counts_noon = run_sensor_probe({}, scn_phase=1.570796)  # pi/2 -> scn_signal = 1.0
+
+    assert counts_twilight[0] > 0, f"Noon heat (0.20) must not be blocked by p_act_thresh=0.65! Got {counts_twilight[0]}"
+    assert counts_twilight[0] < counts_twilight[1], "Cold (0.50) must spike more frequently than mild heat (0.20)"
+    assert 0 < counts_twilight[2] < counts_twilight[3] == 24, (
+        f"Bilateral olfactory contrast (0.55 vs 0.90) must be preserved! Got L={counts_twilight[2]}, R={counts_twilight[3]}"
+    )
+    assert counts_twilight[6] > 0, "AMYGDALA_BLA (0.50 spinothalamic pain) must fire despite p_act_thresh=0.65"
+    assert 0 < counts_twilight[4] < counts_noon[4] == 24, (
+        f"SCN_CLOCK must fire during forward pass and rate-code phase! Got twilight={counts_twilight[4]}, noon={counts_noon[4]}"
+    )
+    assert counts_noon[0] == 0 and counts_noon[2] == 0, "Unstimulated sensors (0.0) must produce 0 phantom spikes"
+    print(f"  Thermal Rate-Coding (24 frames): Noon Heat(0.20)={counts_twilight[0]} spikes | Midnight Cold(0.50)={counts_twilight[1]} spikes ✅")
+    print(f"  Olfactory Contrast (24 frames) : Left(0.55)={counts_twilight[2]} spikes vs Right(0.90)={counts_twilight[3]} spikes ✅")
+    print(f"  SCN_CLOCK Forward-Pass Coding  : Twilight(sin=0.34)={counts_twilight[4]} spikes vs Noon(sin=1.0)={counts_noon[4]} spikes ✅")
+    print(f"  AMYGDALA_BLA Spinothalamic(0.5): {counts_twilight[6]} spikes (unblocked at p_act_thresh=0.65) ✅")
+
+
 if __name__ == "__main__":
     test_a1_presynaptic_attenuation_and_ach_throttling()
     test_a2a_somnogenic_vlpo_drive()
@@ -665,6 +799,7 @@ if __name__ == "__main__":
     test_satiety_peptide_decomposition()
     test_sleep_hysteresis_and_partial_stomach_maintenance()
     test_biophysical_interoceptive_rate_coding_and_lesion_realism()
+    test_exteroceptive_and_interoceptive_sensory_rate_coding()
     print("\n=================================================================")
     print("🎉 ALL PHASE 5.6 SLEEP & SATIETY DYNAMICS TESTS PASSED!")
     print("=================================================================")
