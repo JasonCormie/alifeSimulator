@@ -183,10 +183,28 @@ def fast_physics_step(
     else:
         inputs[idx_cpg_pacemaker] = 0.0
 
-    stomach_ratio = (stomach[0] / max_stomach) * 100.0
-    inputs[idx_hunger_hypothalamus] = 1.0 if stomach_ratio < 20.0 else 0.0
-    inputs[idx_sated] = 1.0 if stomach_ratio > 80.0 else 0.0
-    inputs[idx_stomach_cramp] = 1.0 if stomach_ratio < 5.0 else 0.0
+    stomach_ratio = max(0.0, min(1.0, stomach[0] / max_stomach))
+
+    # 1. Gastric Ghrelin / Vagal Empty-Signal (ramps up below 45% stomach, saturates at <= 15%)
+    if idx_hunger_hypothalamus >= 0:
+        if stomach_ratio < 0.45:
+            inputs[idx_hunger_hypothalamus] = min(1.0, (0.45 - stomach_ratio) / 0.30)
+        else:
+            inputs[idx_hunger_hypothalamus] = 0.0
+
+    # 2. Vagal Stretch / Gastric Distension Receptor (ramps up above 50% stomach, saturates at >= 85%)
+    if idx_sated >= 0:
+        if stomach_ratio > 0.50:
+            inputs[idx_sated] = min(1.0, (stomach_ratio - 0.50) / 0.35)
+        else:
+            inputs[idx_sated] = 0.0
+
+    # 3. Acute Ischemic / Agonal Gastric Cramp Nociceptor (ramps up below 10%, saturates at <= 2%)
+    if idx_stomach_cramp >= 0:
+        if stomach_ratio < 0.10:
+            inputs[idx_stomach_cramp] = min(1.0, (0.10 - stomach_ratio) / 0.08)
+        else:
+            inputs[idx_stomach_cramp] = 0.0
         
     has_tactile_array = (len(tactile_sensor_nodes) > 0 and tactile_sensor_nodes[0] >= 0)
     if not has_tactile_array:
@@ -220,7 +238,12 @@ def fast_physics_step(
     if meal_triggered:
         if satiety_cck is not None:
             satiety_cck[0] = min(1.0, satiety_cck[0] + 0.35)
-        orexin_level = max(0.0, 1.0 - (stomach[0] / max_stomach))
+        if satiety_ghrelin is not None and satiety_leptin is not None:
+            orexin_level = max(0.0, min(1.0, (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35)))
+        elif idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus] and neuron_health[idx_hunger_hypothalamus] > 0.0:
+            orexin_level = max(0.0, min(1.0, calcium[idx_hunger_hypothalamus] / 0.90))
+        else:
+            orexin_level = 0.0
         desperation_multiplier = 1.0 + (orexin_level * 2.0)
         dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
 
@@ -257,7 +280,8 @@ def fast_physics_step(
         circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
         fear_domains_mask,
-        nitric_oxide
+        nitric_oxide,
+        idx_stomach_cramp
     )
 
     if vlpo_state[0] == 1:
@@ -654,7 +678,7 @@ class WormEnvironment:
         # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
         self.rem_ach = np.zeros(1, dtype=np.float64)
         self.satiety_cck = np.zeros(1, dtype=np.float64)
-        self.satiety_leptin = np.full(1, max(0.0, min(1.0, self.starting_yolk / self.max_stomach)), dtype=np.float64)
+        self.satiety_leptin = np.full(1, 0.5, dtype=np.float64)
         self.satiety_ghrelin = np.zeros(1, dtype=np.float64)
         self.a1_receptors = np.zeros(nd, dtype=np.float64)
 
@@ -921,7 +945,7 @@ class WormEnvironment:
         self.circadian_phase.fill(0.0)
         self.rem_ach.fill(0.0)
         self.satiety_cck.fill(0.0)
-        self.satiety_leptin.fill(max(0.0, min(1.0, self.starting_yolk / self.max_stomach)))
+        self.satiety_leptin.fill(0.5)
         self.satiety_ghrelin.fill(0.0)
 
         # Kinematics and spawn position
@@ -1275,7 +1299,12 @@ class WormEnvironment:
         REPRODUCTIVE_TAX = 0.35 * self.max_stomach
 
         MIN_MATURATION_AGE = int(p_emb + p_juv)  # Stage 3 Adult Lifecycle
-        if self.frames_lived >= MIN_MATURATION_AGE and self.stomach[0] >= SURPLUS_THRESHOLD and self.satiety_leptin[0] >= 0.70 and self.egg_cooldown <= 0:
+        intero_unlocked = (
+            (self.blueprint.idx_sated >= 0 and self.allowed_node_mask[self.blueprint.idx_sated]) or
+            (self.blueprint.idx_hunger_hypothalamus >= 0 and self.allowed_node_mask[self.blueprint.idx_hunger_hypothalamus])
+        )
+        leptin_ok = (self.satiety_leptin[0] >= 0.70) if intero_unlocked else True
+        if self.frames_lived >= MIN_MATURATION_AGE and self.stomach[0] >= SURPLUS_THRESHOLD and leptin_ok and self.egg_cooldown <= 0:
             self.stomach[0] -= REPRODUCTIVE_TAX
             self.egg_cooldown = 250  # Enforce resting period between clutches
 

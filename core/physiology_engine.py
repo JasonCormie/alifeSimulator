@@ -324,7 +324,8 @@ def brain_step(
     p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
     rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
     fear_domains_mask=None,
-    nitric_oxide=None
+    nitric_oxide=None,
+    idx_stomach_cramp=-1
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -355,28 +356,69 @@ def brain_step(
     
     max_stomach_val = max_stomach
 
-    # Multi-Scale Satiety Peptide Kinetics
+    # ====================================================================
+    # BIOPHYSICAL NEUROENDOCRINE TRANSDUCTION (No Raw Stomach Telepathy)
+    # ====================================================================
+    # Read strictly from living, curriculum-unlocked interoceptive neurons
+    # via intracellular calcium (frequency rate-coding) and spike activity.
+    hunger_drive = 0.0
+    if idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus] and neuron_health[idx_hunger_hypothalamus] > 0.0:
+        hunger_drive = min(1.0, max(
+            calcium[idx_hunger_hypothalamus] / 0.90,
+            activations[idx_hunger_hypothalamus] * 0.30,
+            node_traces[idx_hunger_hypothalamus] * 0.25
+        ))
+
+    sated_drive = 0.0
+    if idx_sated >= 0 and allowed_node_mask[idx_sated] and neuron_health[idx_sated] > 0.0:
+        sated_drive = min(1.0, max(
+            calcium[idx_sated] / 0.90,
+            activations[idx_sated] * 0.30,
+            node_traces[idx_sated] * 0.25
+        ))
+
+    cramp_drive = 0.0
+    if idx_stomach_cramp >= 0 and allowed_node_mask[idx_stomach_cramp] and neuron_health[idx_stomach_cramp] > 0.0:
+        cramp_drive = min(1.0, max(
+            calcium[idx_stomach_cramp] / 0.90,
+            activations[idx_stomach_cramp] * 0.30,
+            node_traces[idx_stomach_cramp] * 0.25
+        ))
+
+    # 1. Cholecystokinin (CCK): Fast-acting duodenal/vagal satiety peptide
     if satiety_cck is not None:
         satiety_cck[0] *= 0.95
+        # Vagal distension (idx_sated firing) stimulates acute CCK release
+        if sated_drive > 0.1:
+            satiety_cck[0] = min(1.0, satiety_cck[0] + (0.015 * sated_drive))
 
+    # 2. Leptin: Slow-acting tonic satiety hormone driven by sustained sated_drive vs hunger_drive
     if satiety_leptin is not None:
-        target_leptin = max(0.0, min(1.0, stomach[0] / max_stomach_val))
-        satiety_leptin[0] += 0.0005 * (target_leptin - satiety_leptin[0])
+        # If interoception is locked (Tier 0-2), target_leptin defaults to neutral homeostatic baseline (0.5)
+        if (idx_sated >= 0 and allowed_node_mask[idx_sated]) or (idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus]):
+            target_leptin = max(0.0, min(1.0, 0.5 + (0.5 * sated_drive) - (0.5 * hunger_drive)))
+        else:
+            target_leptin = 0.5
+        satiety_leptin[0] += 0.002 * (target_leptin - satiety_leptin[0])
         satiety_leptin[0] = max(0.0, min(1.0, satiety_leptin[0]))
 
+    # 3. Ghrelin: Orexigenic hunger hormone driven by hypothalamic hunger receptor activity
     if satiety_ghrelin is not None:
-        stomach_ratio = stomach[0] / max_stomach_val
-        if stomach_ratio < 0.35:
-            deficit = 0.35 - stomach_ratio
-            satiety_ghrelin[0] = min(1.0, satiety_ghrelin[0] + (0.002 * deficit))
+        if hunger_drive > 0.05:
+            satiety_ghrelin[0] = min(1.0, satiety_ghrelin[0] + (0.008 * hunger_drive) + (0.02 * cramp_drive))
         else:
-            satiety_ghrelin[0] = max(0.0, satiety_ghrelin[0] - 0.005)
+            # Satiety (sated_drive or CCK) actively suppresses ghrelin; otherwise slow basal clearance
+            clearance = 0.002 + (0.010 * sated_drive)
+            satiety_ghrelin[0] = max(0.0, satiety_ghrelin[0] - clearance)
 
+    # 4. Lateral Hypothalamic Orexin (Hypocretin) Synthesis
     if satiety_ghrelin is not None and satiety_leptin is not None:
-        # Normalized orexin drive: 65% acute episodic ghrelin hunger + 35% tonic lipid depletion (1 - leptin)
-        orexin_level = max(0.0, min(1.0, (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35)))
+        # Excited by ghrelin & acute stomach cramps, inhibited by leptin & CCK
+        cck_inhib = (satiety_cck[0] * 0.30) if satiety_cck is not None else 0.0
+        raw_orexin = (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35) + (cramp_drive * 0.25) - cck_inhib
+        orexin_level = max(0.0, min(1.0, raw_orexin))
     else:
-        orexin_level = max(0.0, min(1.0, 1.0 - (stomach[0] / max_stomach_val)))
+        orexin_level = max(0.0, min(1.0, (hunger_drive * 0.70) + (cramp_drive * 0.30) - (sated_drive * 0.50)))
 
     is_asleep = (vlpo_state[0] > 0)
     is_nrem = (vlpo_state[0] == 1)
@@ -537,8 +579,8 @@ def brain_step(
             elif b_type == 8:
                 # SC_FIXATION_OPN: Low continuous pacemaker calcium turnover
                 calcium[i] += calcium_spike * 0.25
-            elif protected_nodes_mask[i]:
-                # Primary Sensory Transducers & Neuromuscular Motor Actuators: Low continuous calcium turnover preventing excitotoxic apoptotic cascade
+            elif protected_nodes_mask[i] or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp:
+                # Primary Sensory Transducers, Interoceptors & Neuromuscular Motor Actuators: Low continuous calcium turnover preventing excitotoxic apoptotic cascade
                 calcium[i] += calcium_spike * 0.20
             else:
                 calcium[i] += calcium_spike
@@ -649,8 +691,10 @@ def brain_step(
                 if is_fear_target:
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.5)
 
-        inputs[idx_hunger_hypothalamus] = max(0.0, inputs[idx_hunger_hypothalamus] - 1.0)
-        inputs[idx_sated] = max(0.0, inputs[idx_sated] - 1.0)
+        if idx_hunger_hypothalamus >= 0:
+            inputs[idx_hunger_hypothalamus] = max(0.0, inputs[idx_hunger_hypothalamus] - 1.0)
+        if idx_sated >= 0:
+            inputs[idx_sated] = max(0.0, inputs[idx_sated] - 1.0)
 
     noise_multiplier = 1.0 - orexin_level
 
@@ -683,11 +727,13 @@ def brain_step(
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
         d = node_to_domain[i]
-        is_sensory = protected_nodes_mask[i] and not motor_domain_mask[d]
+        is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp)
+        is_sensory = (protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
 
-        # Analog Photoreceptors (b_type == 1) and Sensory Transducers do not have a refractory lockout period
-        if b_type != 1 and not is_sensory and refractory_timers[i] > 0:
+        # Analog Photoreceptors (b_type == 1) and exteroceptive Sensory Transducers do not have a refractory lockout period;
+        # Interoceptive vagal/hypothalamic receptors use drive-modulated refractory periods for frequency rate-coding.
+        if b_type != 1 and (not is_sensory or is_intero) and refractory_timers[i] > 0:
             continue
         if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
             continue
@@ -710,6 +756,9 @@ def brain_step(
         elif b_type == 6:
             # Superficial looming detector: inhibitory corollary discharge dampens self-motion optical slip
             signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression)) * a1_attenuation
+        elif is_intero:
+            # Interoceptive Vagal/Hypothalamic Transducers: Graded receptor potential for frequency rate-coding
+            signal_in = inputs[i]
         elif is_sensory:
             # Primary Sensory Transducers: Direct environmental transduction exempt from cortical global inhibition and presynaptic A1 attenuation
             signal_in = inputs[i] + (noise_val * 0.5)
@@ -959,13 +1008,23 @@ def brain_step(
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
-            effective_thresh = p_act_thresh if is_sensory else (p_act_thresh + neuron_fatigue[i])
+            if is_intero:
+                effective_thresh = 0.05
+            elif is_sensory:
+                effective_thresh = p_act_thresh
+            else:
+                effective_thresh = p_act_thresh + neuron_fatigue[i]
+
             if signal_in > effective_thresh:
                 next_activations[i] = 1.0
-                # Sensory transducers continuously sample without refractory lockout;
+                # Interoceptive receptors rate-code via drive-modulated refractory intervals;
+                # Exteroceptive sensory transducers continuously sample without refractory lockout;
                 # Motor neurons have a 1-frame repolarization refractory lockout;
                 # Inhibitory interneurons transition to fast-spiking precision in adulthood.
-                if is_sensory:
+                if is_intero:
+                    skip_frames = int(6.0 * (1.0 - min(1.0, signal_in)))
+                    refractory_timers[i] = float(skip_frames + 1) if skip_frames > 0 else 0.0
+                elif is_sensory:
                     refractory_timers[i] = 0.0
                 elif is_motor:
                     refractory_timers[i] = 1.0
@@ -1470,7 +1529,11 @@ def brain_step(
         # Sleep Termination Hysteresis (Schmitt Trigger):
         # Once asleep, VLPO actively suppresses waking centers. Sleep persists until adenosine debt
         # is cleared (<8.0), or emergency arousal triggers (terminal starvation, hypothermia, acute trauma).
-        is_starving_terminal = (stomach[0] <= 80.0) or (orexin_level > 0.70 and stomach[0] < 150.0)
+        if idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus] and neuron_health[idx_hunger_hypothalamus] > 0.0:
+            hunger_drive = max(hunger_drive, min(1.0, max(calcium[idx_hunger_hypothalamus] / 0.90, next_activations[idx_hunger_hypothalamus] * 0.30)))
+        if idx_stomach_cramp >= 0 and allowed_node_mask[idx_stomach_cramp] and neuron_health[idx_stomach_cramp] > 0.0:
+            cramp_drive = max(cramp_drive, min(1.0, max(calcium[idx_stomach_cramp] / 0.90, next_activations[idx_stomach_cramp] * 0.30)))
+        is_starving_terminal = (cramp_drive > 0.20) or (orexin_level > 0.75 and hunger_drive > 0.60)
         if mean_adenosine <= 8.0 or is_starving_terminal or avg_cold > 0.75 or pain_signal > 0.6:
             for d in range(num_domains): 
                 adenosine_pool[d] = min(6.0, adenosine_pool[d] * 0.1)  # Clear somnogenic debt

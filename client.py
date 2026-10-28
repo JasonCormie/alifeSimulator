@@ -108,7 +108,7 @@ def main():
     # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
     rem_ach = np.zeros(1, dtype=np.float64)
     satiety_cck = np.zeros(1, dtype=np.float64)
-    satiety_leptin = np.full(1, max(0.0, min(1.0, stomach[0] / blueprint.max_stomach)), dtype=np.float64)
+    satiety_leptin = np.full(1, 0.5, dtype=np.float64)
     satiety_ghrelin = np.zeros(1, dtype=np.float64)
     a1_receptors = np.zeros(num_domains, dtype=np.float64)
 
@@ -171,7 +171,8 @@ def main():
         blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
         circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
-        nitric_oxide
+        nitric_oxide,
+        getattr(blueprint, 'idx_stomach_cramp', -1)
     )
     print("✅ Local Numba matrix compiled. Ready to stream!")
 
@@ -346,16 +347,34 @@ def main():
                         inputs[blueprint.idx_pain_r] = 1.0 if pain_r_b else 0.0
                         inputs[blueprint.idx_pain_int] = 1.0 if bird_attacking_b else 0.0
 
-                        stomach_ratio = (stomach[0] / blueprint.max_stomach) * 100.0
-                        inputs[blueprint.idx_hunger_hypothalamus] = 1.0 if stomach_ratio < 20.0 else 0.0
-                        inputs[blueprint.idx_sated] = 1.0 if stomach_ratio > 80.0 else 0.0
-                        if hasattr(blueprint, 'idx_stomach_cramp'):
-                            inputs[blueprint.idx_stomach_cramp] = 1.0 if stomach_ratio < 5.0 else 0.0
+                        stomach_ratio = max(0.0, min(1.0, stomach[0] / blueprint.max_stomach))
+
+                        # 1. Gastric Ghrelin / Vagal Empty-Signal (ramps up below 45% stomach, saturates at <= 15%)
+                        if blueprint.idx_hunger_hypothalamus >= 0:
+                            if stomach_ratio < 0.45:
+                                inputs[blueprint.idx_hunger_hypothalamus] = min(1.0, (0.45 - stomach_ratio) / 0.30)
+                            else:
+                                inputs[blueprint.idx_hunger_hypothalamus] = 0.0
+
+                        # 2. Vagal Stretch / Gastric Distension Receptor (ramps up above 50% stomach, saturates at >= 85%)
+                        if blueprint.idx_sated >= 0:
+                            if stomach_ratio > 0.50:
+                                inputs[blueprint.idx_sated] = min(1.0, (stomach_ratio - 0.50) / 0.35)
+                            else:
+                                inputs[blueprint.idx_sated] = 0.0
+
+                        # 3. Acute Ischemic / Agonal Gastric Cramp Nociceptor (ramps up below 10%, saturates at <= 2%)
+                        if hasattr(blueprint, 'idx_stomach_cramp') and blueprint.idx_stomach_cramp >= 0:
+                            if stomach_ratio < 0.10:
+                                inputs[blueprint.idx_stomach_cramp] = min(1.0, (0.10 - stomach_ratio) / 0.08)
+                            else:
+                                inputs[blueprint.idx_stomach_cramp] = 0.0
 
                         if meal_triggered_b:
                             if satiety_cck is not None:
                                 satiety_cck[0] = min(1.0, satiety_cck[0] + 0.35)
-                            orexin_level = max(0.0, 1.0 - (stomach[0] / blueprint.max_stomach))
+                            # VTA Dopamine sensitization gated by neuroendocrine hormones, not raw stomach[0]
+                            orexin_level = max(0.0, min(1.0, (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35)))
                             desperation_multiplier = 1.0 + (orexin_level * 2.0)
                             dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
 
@@ -399,7 +418,8 @@ def main():
                                 blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
                                 circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
                                 rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
-                                nitric_oxide
+                                nitric_oxide,
+                                getattr(blueprint, 'idx_stomach_cramp', -1)
                             )
 
                             # Accumulate exact activations for each motor node (thrusters and OUT_BITE)

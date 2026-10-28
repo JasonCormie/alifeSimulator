@@ -116,7 +116,7 @@ def run_cognitive_core():
     # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
     rem_ach = np.zeros(1, dtype=np.float64)
     satiety_cck = np.zeros(1, dtype=np.float64)
-    satiety_leptin = np.full(1, max(0.0, min(1.0, stomach[0] / blueprint.max_stomach)), dtype=np.float64)
+    satiety_leptin = np.full(1, 0.5, dtype=np.float64)
     satiety_ghrelin = np.zeros(1, dtype=np.float64)
     a1_receptors = np.zeros(num_domains, dtype=np.float64)
 
@@ -308,19 +308,28 @@ def run_cognitive_core():
                             inputs[blueprint.idx_amygdala_bla] = min(1.0, inputs[blueprint.idx_amygdala_bla] + 0.5 * spinothalamic_pain)
 
                     # Interoception
-                    stomach_ratio = (stomach[0] / blueprint.max_stomach) * 100.0
+                    stomach_ratio = max(0.0, min(1.0, stomach[0] / blueprint.max_stomach))
                     if blueprint.idx_hunger_hypothalamus >= 0:
-                        inputs[blueprint.idx_hunger_hypothalamus] = 1.0 if stomach_ratio < 20.0 else 0.0
+                        if stomach_ratio < 0.45:
+                            inputs[blueprint.idx_hunger_hypothalamus] = min(1.0, (0.45 - stomach_ratio) / 0.30)
+                        else:
+                            inputs[blueprint.idx_hunger_hypothalamus] = 0.0
                     if blueprint.idx_sated >= 0:
-                        inputs[blueprint.idx_sated] = 1.0 if stomach_ratio > 80.0 else 0.0
+                        if stomach_ratio > 0.50:
+                            inputs[blueprint.idx_sated] = min(1.0, (stomach_ratio - 0.50) / 0.35)
+                        else:
+                            inputs[blueprint.idx_sated] = 0.0
                     if hasattr(blueprint, 'idx_stomach_cramp') and blueprint.idx_stomach_cramp >= 0:
-                        inputs[blueprint.idx_stomach_cramp] = 1.0 if stomach_ratio < 5.0 else 0.0
+                        if stomach_ratio < 0.10:
+                            inputs[blueprint.idx_stomach_cramp] = min(1.0, (0.10 - stomach_ratio) / 0.08)
+                        else:
+                            inputs[blueprint.idx_stomach_cramp] = 0.0
 
                     # Dopamine surge upon feeding
                     if meal_triggered_b or (stomach[0] > previous_stomach):
                         if satiety_cck is not None:
                             satiety_cck[0] = min(1.0, satiety_cck[0] + 0.35)
-                        orexin_level = max(0.0, 1.0 - (stomach[0] / blueprint.max_stomach))
+                        orexin_level = max(0.0, min(1.0, (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35)))
                         desperation_mult = 1.0 + (orexin_level * 2.0)
                         dopamine[:] += ((3.0 / num_domains) * desperation_mult)
                     previous_stomach = stomach[0]
@@ -365,7 +374,8 @@ def run_cognitive_core():
                             blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
                             circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
                             rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
-                            nitric_oxide
+                            nitric_oxide,
+                            getattr(blueprint, 'idx_stomach_cramp', -1)
                         )
 
                         # Accumulate actuator activations across sub-steps with serotonin motor damping

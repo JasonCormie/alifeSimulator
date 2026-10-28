@@ -481,6 +481,8 @@ def test_sleep_hysteresis_and_partial_stomach_maintenance():
     a1_receptors = np.zeros(num_domains, dtype=np.float64)
 
     states = []
+    # Transduce 22.5% stomach food into graded vagal hunger receptor current: (0.45 - 0.225) / 0.30 = 0.75
+    inputs[bp.idx_hunger_hypothalamus] = min(1.0, (0.45 - 0.225) / 0.30)
     for frame in range(15):
         brain_step(
             False, frame,
@@ -509,7 +511,8 @@ def test_sleep_hysteresis_and_partial_stomach_maintenance():
             bp.motor_domain_mask,
             bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 50.0,
             circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
-            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
+            None, None, bp.idx_stomach_cramp
         )
         states.append(int(vlpo_state[0]))
 
@@ -520,12 +523,148 @@ def test_sleep_hysteresis_and_partial_stomach_maintenance():
     print("  ✅ Zero-chatter Schmitt trigger hysteresis confirmed at 22.5% food.")
 
 
+def test_biophysical_interoceptive_rate_coding_and_lesion_realism():
+    """
+    Validates:
+    1. Refractory rate-coding: Graded vagal inputs produce frequency-scaled spike trains and calcium traces.
+    2. Curriculum & Lesion Gating: Locked (Tier 0-2) or dead (health=0) interoceptors do not synthesize ghrelin/leptin from raw stomach[0].
+    3. Cramp Emergency Wakeup: Active idx_stomach_cramp wakes sleeping worm via biophysical nociception.
+    """
+    print("\n--- Test 6: Interoceptive Refractory Rate-Coding, Curriculum Gating & Lesion Realism ---")
+    bp = create_mock_blueprint()
+    bp.idx_stomach_cramp = 5
+    num_neurons = bp.num_neurons
+    num_domains = bp.num_domains
+
+    from numba.typed import List
+    neurogenesis_events = List()
+    neurogenesis_events.append((0, 0, 0))
+    neurogenesis_events.clear()
+
+    def run_sim(hunger_input, cramp_input=0.0, unlocked=True, health=1.0, init_sleep=0, steps=24):
+        activations = np.zeros(num_neurons, dtype=np.float64)
+        weights = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+        inputs = np.zeros(num_neurons, dtype=np.float64)
+        neuron_health = np.ones(num_neurons, dtype=np.float64)
+        neuron_health[bp.idx_hunger_hypothalamus] = health
+        calcium = np.zeros(num_neurons, dtype=np.float64)
+        vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
+        traces = np.zeros(num_neurons, dtype=np.float64)
+        node_traces = np.zeros(num_neurons, dtype=np.float64)
+        astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
+        ambient_gaba = np.zeros(num_domains, dtype=np.float64)
+        dopamine = np.zeros(num_domains, dtype=np.float64)
+        serotonin = np.full(num_domains, 0.2, dtype=np.float64)
+        norepinephrine = np.full(num_domains, 0.2, dtype=np.float64)
+        acetylcholine = np.full(num_domains, 0.5, dtype=np.float64)
+        melatonin = np.zeros(1, dtype=np.float64)
+        stomach = np.array([500.0], dtype=np.float64)  # 50% stomach (above old 35% threshold, proving zero raw stomach telepathy)
+        allowed_node_mask = np.ones(num_neurons, dtype=np.bool_)
+        allowed_node_mask[bp.idx_hunger_hypothalamus] = unlocked
+        allowed_node_mask[bp.idx_sated] = unlocked
+        allowed_node_mask[bp.idx_stomach_cramp] = unlocked
+        resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
+        resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
+        coma_counter = np.zeros(1, dtype=np.int64)
+        refractory_timers = np.zeros(num_neurons, dtype=np.float64)
+        node_to_domain = np.array([0, 0, 0, 0, 0, 1, 1, 1, 1, 1], dtype=np.int32)
+        signals = np.zeros(num_neurons, dtype=np.float64)
+        adenosine_pool = np.full(num_domains, 80.0, dtype=np.float64)
+        metabolic_waste = np.zeros(num_neurons, dtype=np.float64)
+        neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
+        synaptic_tags = np.zeros(100, dtype=np.float64)
+        csr_indices = np.zeros(100, dtype=np.int32)
+        csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+        csc_indices = np.zeros(100, dtype=np.int32)
+        csc_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+        vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
+        sac_ach = np.zeros(num_neurons, dtype=np.float64)
+        sac_gaba = np.zeros(num_neurons, dtype=np.float64)
+        physio_dna = np.full(20, 1.0, dtype=np.float64)
+        physio_dna[10] = 0.50  # p_act_thresh = 0.50
+        flat_tier_mask = np.ones(100, dtype=np.float64)
+        vlpo_state = np.array([init_sleep], dtype=np.int32)
+        circadian_phase = np.zeros(1, dtype=np.float64)
+        rem_ach = np.zeros(1, dtype=np.float64)
+        satiety_cck = np.zeros(1, dtype=np.float64)
+        satiety_leptin = np.full(1, 0.5, dtype=np.float64)
+        satiety_ghrelin = np.zeros(1, dtype=np.float64)
+        a1_receptors = np.zeros(num_domains, dtype=np.float64)
+
+        spike_count = 0
+        for step_i in range(steps):
+            inputs[bp.idx_hunger_hypothalamus] = hunger_input
+            inputs[bp.idx_stomach_cramp] = cramp_input
+            brain_step(
+                False, step_i,
+                activations, weights, inputs, neuron_health,
+                calcium, vesicles, traces, node_traces,
+                astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+                stomach, bp.max_stomach,
+                allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+                refractory_timers, node_to_domain,
+                signals, bp.node_signs,
+                adenosine_pool, metabolic_waste,
+                neuron_fatigue, synaptic_tags,
+                csr_indices, csr_indptr, csc_indices, csc_indptr,
+                bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
+                vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+                num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
+                bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+                bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+                num_domains, bp.trace_decay, bp.decay_rate,
+                bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
+                physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
+                bp.protected_nodes_mask, bp.neuro_domains_mask,
+                bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+                bp.idx_eye_l, bp.idx_eye_r,
+                vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+                bp.motor_domain_mask,
+                bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 40.0,
+                circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
+                None, None, bp.idx_stomach_cramp
+            )
+            if activations[bp.idx_hunger_hypothalamus] > 0.0:
+                spike_count += 1
+        return spike_count, calcium[bp.idx_hunger_hypothalamus], satiety_ghrelin[0], satiety_leptin[0], vlpo_state[0]
+
+    # 1. Refractory Rate-Coding: Mild (0.20) vs Moderate (0.50) vs Saturated (1.00)
+    spikes_mild, ca_mild, ghr_mild, _, _ = run_sim(hunger_input=0.20)
+    spikes_mod, ca_mod, ghr_mod, _, _ = run_sim(hunger_input=0.50)
+    spikes_sat, ca_sat, ghr_sat, _, _ = run_sim(hunger_input=1.00)
+
+    assert 0 < spikes_mild < spikes_mod < spikes_sat, (
+        f"Expected monotonically increasing spike frequency: got {spikes_mild}, {spikes_mod}, {spikes_sat}"
+    )
+    assert ca_mild < ca_mod < ca_sat, (
+        f"Expected monotonically increasing intracellular Ca2+: got {ca_mild:.3f}, {ca_mod:.3f}, {ca_sat:.3f}"
+    )
+    assert ghr_mild < ghr_mod < ghr_sat, (
+        f"Expected graded ghrelin synthesis: got {ghr_mild:.4f}, {ghr_mod:.4f}, {ghr_sat:.4f}"
+    )
+    print(f"  Rate-Coding (24 frames): Mild(0.20)={spikes_mild} spikes (Ca={ca_mild:.2f}) | Mod(0.50)={spikes_mod} spikes (Ca={ca_mod:.2f}) | Sat(1.0)={spikes_sat} spikes (Ca={ca_sat:.2f})")
+
+    # 2. Curriculum Gating (Tier 0-2) & Lesion Realism (Hypothalamic Agnosia)
+    _, _, ghr_locked, lep_locked, _ = run_sim(hunger_input=1.00, unlocked=False)
+    _, _, ghr_lesioned, lep_lesioned, _ = run_sim(hunger_input=1.00, unlocked=True, health=0.0)
+    assert ghr_locked == 0.0 and lep_locked == 0.5, "Locked Tier 0-2 interoceptors must not leak raw stomach into ghrelin/leptin"
+    assert ghr_lesioned == 0.0, "Lesioned HUNGER_HYPOTHALAMUS (health=0) must exhibit hypothalamic agnosia (ghrelin=0)"
+    print(f"  Curriculum & Lesion Isolation: Locked Ghrelin={ghr_locked:.4f} (Leptin={lep_locked:.2f}) | Lesioned Ghrelin={ghr_lesioned:.4f} ✅")
+
+    # 3. Emergency Starvation Wakeup via STOMACH_CRAMP
+    _, _, _, _, vlpo_cramp = run_sim(hunger_input=1.00, cramp_input=0.50, init_sleep=1, steps=2)
+    assert vlpo_cramp == 0, "Acute STOMACH_CRAMP spiking must immediately terminate sleep (vlpo_state -> 0)"
+    print("  ✅ Acute STOMACH_CRAMP nociceptor wakeup verified.")
+
+
 if __name__ == "__main__":
     test_a1_presynaptic_attenuation_and_ach_throttling()
     test_a2a_somnogenic_vlpo_drive()
     test_emergent_rem_limit_cycle()
     test_satiety_peptide_decomposition()
     test_sleep_hysteresis_and_partial_stomach_maintenance()
+    test_biophysical_interoceptive_rate_coding_and_lesion_realism()
     print("\n=================================================================")
     print("🎉 ALL PHASE 5.6 SLEEP & SATIETY DYNAMICS TESTS PASSED!")
     print("=================================================================")
