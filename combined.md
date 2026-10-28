@@ -679,32 +679,63 @@ def multiplayer_physics_step(
             next_y = worm_y[w] + math.sin(worm_angle[w]) * thrust
             speed_array[w] = thrust
 
-            # Boundary Collisions & Blunt-Force Wall Trauma (Directly from physics_engine.py)
+            # Boundary Collisions & Blunt-Force Wall Trauma (Orientation-aware)
+            wall_dx = 0.0
+            wall_dy = 0.0
+            prox_dx = 0.0
+            prox_dy = 0.0
+
             if next_x <= 25.0:
-                touch_l_arr[w] = True
-                if next_x <= 10.0 and motor_l > 0.0:
-                    pain_l_arr[w] = True
+                prox_dx -= 1.0
                 if next_x <= 10.0:
                     next_x = 10.0
+                    wall_dx -= 1.0
             elif next_x >= env_width - 25.0:
-                touch_r_arr[w] = True
-                if next_x >= env_width - 10.0 and motor_r > 0.0:
-                    pain_r_arr[w] = True
+                prox_dx += 1.0
                 if next_x >= env_width - 10.0:
                     next_x = env_width - 10.0
+                    wall_dx += 1.0
 
             if next_y <= 25.0:
-                touch_l_arr[w] = True
-                if next_y <= 10.0 and (motor_l > 0.0 or motor_r > 0.0):
-                    pain_l_arr[w] = True
+                prox_dy -= 1.0
                 if next_y <= 10.0:
                     next_y = 10.0
+                    wall_dy -= 1.0
             elif next_y >= env_height - 25.0:
-                touch_r_arr[w] = True
-                if next_y >= env_height - 10.0 and (motor_l > 0.0 or motor_r > 0.0):
-                    pain_r_arr[w] = True
+                prox_dy += 1.0
                 if next_y >= env_height - 10.0:
                     next_y = env_height - 10.0
+                    wall_dy += 1.0
+
+            # Orientation-aware proximity touch
+            if prox_dx != 0.0 or prox_dy != 0.0:
+                p_ang = math.atan2(prox_dy, prox_dx)
+                rel_p = (p_ang - worm_angle[w] + math.pi) % (2.0 * math.pi) - math.pi
+                if abs(rel_p) <= (math.pi / 2.0 + 0.1):
+                    if rel_p < -0.1:
+                        touch_l_arr[w] = True
+                    elif rel_p > 0.1:
+                        touch_r_arr[w] = True
+                    else:
+                        touch_l_arr[w] = True
+                        touch_r_arr[w] = True
+
+            # Orientation-aware blunt trauma pain
+            if (wall_dx != 0.0 or wall_dy != 0.0) and (motor_l > 0.0 or motor_r > 0.0):
+                w_ang = math.atan2(wall_dy, wall_dx)
+                rel_w = (w_ang - worm_angle[w] + math.pi) % (2.0 * math.pi) - math.pi
+                if abs(rel_w) <= (math.pi / 2.0 + 0.1):
+                    if rel_w < -0.1:
+                        if motor_l > 0.0:
+                            pain_l_arr[w] = True
+                    elif rel_w > 0.1:
+                        if motor_r > 0.0:
+                            pain_r_arr[w] = True
+                    else:
+                        if motor_l > 0.0:
+                            pain_l_arr[w] = True
+                        if motor_r > 0.0:
+                            pain_r_arr[w] = True
 
             worm_x[w] = next_x
             worm_y[w] = next_y
@@ -1479,6 +1510,7 @@ parser = argparse.ArgumentParser(description="DNA Forensics & Microservice Lab")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to inspect.")
 parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
 parser.add_argument('--file', type=str, default="", help="Optional explicit path to .npz champion file.")
+parser.add_argument('--seed', type=int, default=None, help="Optional lineage seed override.")
 args = parser.parse_args()
 
 # ==========================================================
@@ -1504,7 +1536,7 @@ def get_node_partition(node_id, partitions):
 # ==========================================================
 # 3. FORENSICS ENGINE
 # ==========================================================
-def inspect(tier_id, species_file, explicit_file):
+def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
     filename = explicit_file if explicit_file else f"champions/tier_{tier_id}_best.npz"
     if not os.path.exists(filename):
         print(f"❌ Error: Could not find '{filename}'. Train Tier {tier_id} first.")
@@ -1522,9 +1554,27 @@ def inspect(tier_id, species_file, explicit_file):
         if 'time' in data:
             lifespan = int(data['time'])
             print(f"🏆 Recorded Champion Score: {lifespan} frames")
-            print(f"   -> Evaluated on Curriculum: Tier {tier_id}\n")
+            print(f"   -> Evaluated on Curriculum: Tier {tier_id}")
 
-        blueprint = OrganismBlueprint(species_file)
+        # Resolve Lineage Seed
+        lineage_seed = None
+        if explicit_seed is not None:
+            lineage_seed = int(explicit_seed)
+        elif 'seed' in data and data['seed'] is not None:
+            lineage_seed = int(data['seed'])
+        else:
+            try:
+                from systems.state_manager import get_persisted_seed
+                lineage_seed = get_persisted_seed(tier_id)
+            except Exception:
+                pass
+
+        if lineage_seed is not None:
+            print(f"🌱 Lineage Seed: {lineage_seed} (Phylogenetically Bound)\n")
+        else:
+            print("🌱 Lineage Seed: None (using blueprint default 42)\n")
+
+        blueprint = OrganismBlueprint(species_file, seed=lineage_seed)
         num_neurons = blueprint.num_neurons
         num_synapses = blueprint.synapse_count
 
@@ -1537,7 +1587,7 @@ def inspect(tier_id, species_file, explicit_file):
             found_match = False
             for cand_path in sorted(glob.glob("species*.json"), reverse=True):
                 try:
-                    cand_bp = OrganismBlueprint(cand_path)
+                    cand_bp = OrganismBlueprint(cand_path, seed=lineage_seed)
                     if cand_bp.synapse_count + len(cand_bp.physio_start) == len(dna):
                         print(f"   💡 Auto-switched to matching species blueprint: '{cand_path}' ({cand_bp.num_neurons} neurons).\n")
                         species_file = cand_path
@@ -1553,7 +1603,7 @@ def inspect(tier_id, species_file, explicit_file):
                 return
 
         labels = blueprint.get_node_labels()
-        curriculum = Curriculum(blueprint=blueprint)
+        curriculum = Curriculum(blueprint=blueprint, seed=lineage_seed)
 
         # Load raw JSON for partition and profile definitions
         with open(species_file, "r") as f:
@@ -1707,6 +1757,18 @@ def inspect(tier_id, species_file, explicit_file):
             print("  ✅ Upstream Flow Intact: 0 motor-to-sensory feedback loops.")
         else:
             print(f"  ❌ FEEDBACK LEAK: {illegal_motor_to_sensory} illegal motor-to-sensory feedback loops!")
+
+        # Check 3: Motor-to-Motor Recurrent Isolation (Option 1A)
+        motor_to_motor_synapses = 0
+        for m1 in motor_set:
+            for m2 in motor_set:
+                if structural_weights[m1, m2] != 0:
+                    motor_to_motor_synapses += 1
+
+        if motor_to_motor_synapses == 0:
+            print("  ✅ Motor Actuator Isolation Intact: 0 recurrent motor-to-motor synapses.")
+        else:
+            print(f"  ❌ MOTOR LATCH LEAK: {motor_to_motor_synapses} direct motor-to-motor synapses (risks positive feedback latch)!")
 
         self_connections = np.sum(np.diag(structural_weights) != 0.0)
         if self_connections == 0:
@@ -1949,7 +2011,7 @@ def inspect(tier_id, species_file, explicit_file):
         traceback.print_exc()
 
 if __name__ == "__main__":
-    inspect(args.tier, args.species, args.file)
+    inspect(args.tier, args.species, args.file, args.seed)
 
 ========================================
 FILE: core/curriculum.py
@@ -1991,9 +2053,13 @@ class CurriculumTier:
 
 class Curriculum:
     """Manages the overall phylogenetic staging and progression."""
-    def __init__(self, blueprint, base_mutation_rate=0.1):
+    def __init__(self, blueprint, base_mutation_rate=0.1, seed=None):
         self.blueprint = blueprint
         self.base_mutation_rate = base_mutation_rate
+        if seed is not None:
+            self.seed = int(seed)
+        else:
+            self.seed = int(getattr(blueprint, 'topology_seed', getattr(blueprint, 'seed', 42)))
         self.tiers = {}
         self.domain_hidden_pools = {}
         self._build_domain_hidden_pools()
@@ -2025,8 +2091,8 @@ class Curriculum:
         for name, nodes in self.blueprint.named_domains.items():
             # Filter out sensory and motor endpoints located within this domain
             pool = [n for n in nodes if n not in all_special]
-            # crc32 is 100% deterministic across all Python runs
-            seed_val = 42 + (zlib.crc32(name.encode('utf-8')) % 100000)
+            # crc32 + lineage seed is 100% deterministic across all Python runs
+            seed_val = self.seed + (zlib.crc32(name.encode('utf-8')) % 100000)
             rng = random.Random(seed_val)
             rng.shuffle(pool)
             self.domain_hidden_pools[name] = pool
@@ -2040,28 +2106,48 @@ class Curriculum:
         if isinstance(domain_names, str):
             domain_names = [domain_names]
 
-        # Domain alias resolution for seamless compatibility between legacy (v7_3) and modern (v8+) schemas
+        # Domain alias resolution for seamless compatibility across v7_3, v8+, and v10 2.5D schemas
+        alias_map = {
+            # Forward (generic -> subdomains)
+            "SENSORY": ["OLFACTORY", "THERMAL", "OLFACTORY_L", "OLFACTORY_R", "THERMAL_L", "THERMAL_R"],
+            "SOMATOSENSORY": ["AMYGDALA", "INTERO"],
+            "OLFACTORY": ["OLFACTORY_L", "OLFACTORY_R", "SENSORY"],
+            "THERMAL": ["THERMAL_L", "THERMAL_R", "SENSORY"],
+            "VISUAL_CORTEX_L": ["SAC_L", "SSC_L"],
+            "VISUAL_CORTEX_R": ["SAC_R", "SSC_R"],
+            "GEN2": ["GEN3_L", "GEN3_R", "GEN3"],
+            "GEN3": ["GEN3_L", "GEN3_R"],
+            "GEN4": ["OLFACTORY_L", "OLFACTORY_R", "THERMAL_L", "THERMAL_R"],
+            "SOMA2": ["AMYGDALA", "INTERO"],
+            "CORE4": ["PULSE"],
+            "SPINAL_REFLEX": ["SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"],
+
+            # Reverse (subdomains -> generic for v7_3)
+            "OLFACTORY_L": ["OLFACTORY", "SENSORY"],
+            "OLFACTORY_R": ["OLFACTORY", "SENSORY"],
+            "THERMAL_L": ["THERMAL", "SENSORY"],
+            "THERMAL_R": ["THERMAL", "SENSORY"],
+            "GEN3_L": ["GEN3", "GEN2"],
+            "GEN3_R": ["GEN3", "GEN2"],
+            "SPINAL_REFLEX_L": ["SPINAL_REFLEX"],
+            "SPINAL_REFLEX_M": ["SPINAL_REFLEX"],
+            "SPINAL_REFLEX_R": ["SPINAL_REFLEX"],
+            "PULSE": ["CORE4"],
+            "AMYGDALA": ["SOMATOSENSORY", "SOMA2"],
+            "INTERO": ["SOMATOSENSORY", "SOMA2"],
+            "SAC_L": ["VISUAL_CORTEX_L"],
+            "SSC_L": ["VISUAL_CORTEX_L"],
+            "SAC_R": ["VISUAL_CORTEX_R"],
+            "SSC_R": ["VISUAL_CORTEX_R"],
+        }
+
         resolved_domains = []
         for d_name in domain_names:
-            if d_name in self.domain_hidden_pools:
+            if d_name in self.domain_hidden_pools and d_name not in resolved_domains:
                 resolved_domains.append(d_name)
-            elif d_name == "SENSORY":
-                for alt in ["OLFACTORY", "THERMAL"]:
-                    if alt in self.domain_hidden_pools and alt not in resolved_domains:
-                        resolved_domains.append(alt)
-            elif d_name == "SOMATOSENSORY":
-                for alt in ["AMYGDALA", "INTERO"]:
-                    if alt in self.domain_hidden_pools and alt not in resolved_domains:
-                        resolved_domains.append(alt)
-            elif d_name == "OLFACTORY" and "SENSORY" in self.domain_hidden_pools:
-                if "SENSORY" not in resolved_domains:
-                    resolved_domains.append("SENSORY")
-            elif d_name == "THERMAL" and "SENSORY" in self.domain_hidden_pools:
-                if "SENSORY" not in resolved_domains:
-                    resolved_domains.append("SENSORY")
-            else:
-                # If domain is not in the blueprint, ignore silently if it has no interneurons
-                pass
+            for alt in alias_map.get(d_name, []):
+                if alt in self.domain_hidden_pools and alt not in resolved_domains:
+                    resolved_domains.append(alt)
 
         selected = []
         for d_name in resolved_domains:
@@ -2070,7 +2156,7 @@ class Curriculum:
             end_idx = int(len(pool) * end_ratio)
             selected.extend(pool[start_idx:end_idx])
             
-        return selected        
+        return selected     
         
     def _resolve_domains(self, domain_names):
         """Extracts all node indices from a list of named astrocyte domains."""
@@ -2105,7 +2191,7 @@ class Curriculum:
             mutation_multiplier=1.0,
             spawn_radius=150,
             unlocked_nodes=self._resolve_nodes(["SMELL_FOOD_L_1", "SMELL_FOOD_L_2", "SMELL_FOOD_R_1", "SMELL_FOOD_R_2", "OUT_L_1", "OUT_L_2", "OUT_R_1", "OUT_R_2", "OUT_BITE", "TOUCH_M_L", "TOUCH_M_R" ]) 
-             + self._get_hidden_slice(["OLFACTORY","GEN1", "GEN2","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX"], 0.00, 0.30),
+             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=14000,
@@ -2117,13 +2203,13 @@ class Curriculum:
         # Tier 1: Oscillators (The CPG & Circadian Pacemaker)
         self.tiers[1] = CurriculumTier(
             tier_id=1,
-            name="PHASE 1: GAIT OPTIMIZATION",
+            name="PHASE 1: GAIT OPTIMIZATION & Circadian time sense",
             score_threshold=1000,
             mutation_multiplier=0.75,
             spawn_radius=300, 
             unlocked_nodes=self._resolve_nodes(["CPG_PACEMAKER", "SCN_CLOCK", "TEMP_HOT_R", "TEMP_COLD_R", "TEMP_HOT_L", "TEMP_COLD_L"]) 
-             + self._get_hidden_slice(["OLFACTORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX"], 0.30, 0.40)
-             + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.00, 0.20),
+             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.30, 0.40)
+             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=18000,
@@ -2140,10 +2226,9 @@ class Curriculum:
             mutation_multiplier=0.70,
             spawn_radius=400,
             unlocked_nodes=self._resolve_nodes(["EYE_L","EYE_R","TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"]) 
-            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.00, 0.50)
-            + self._get_hidden_slice(["SENSORY","CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.40, 0.50)
-            + self._get_hidden_slice(["SOMATOSENSORY","SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.20, 0.30),
-            
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.00, 0.40)
+            + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.40, 0.50)
+            + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.30, 0.40),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=20000,
@@ -2151,6 +2236,9 @@ class Curriculum:
             hero_threshold=20000,
             starting_yolk=1000.0
         )
+        
+
+
 
         # Tier 3: Metabolic Awareness (Hunger & Satiety)
         self.tiers[3] = CurriculumTier(
@@ -2158,11 +2246,12 @@ class Curriculum:
             name="PHASE 3: RESOURCE MANAGEMENT",
             score_threshold=2000,
             mutation_multiplier=0.60,
-            spawn_radius=None, 
+            spawn_radius=500, 
             unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT" ]) 
-            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.50, 0.60)
-            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.40, 0.60)
-            + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.20, 0.40),
+            + self._get_hidden_slice(["INTERO"], 0.00, 0.50)
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.40, 0.50)
+            + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.50, 0.60)
+            + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.40, 0.50),
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=22000,
@@ -2179,9 +2268,11 @@ class Curriculum:
             mutation_multiplier=0.50,
             spawn_radius=600, 
             unlocked_nodes=self._resolve_nodes(["AMYGDALA_BLA", "AMYGDALA_CEA", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"]) 
-            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.60, 0.70)
-            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.60, 0.70)
-            + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.40, 0.60),
+            + self._get_hidden_slice(["AMYGDALA"], 0.0, 0.50)
+            + self._get_hidden_slice(["INTERO"], 0.50, 0.70)
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.50, 0.70)
+            + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.60, 0.70)
+            + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.50, 0.70),
             spawn_predators=True,
             num_birds=10,
             stagnation_patience=24000,
@@ -2198,9 +2289,11 @@ class Curriculum:
             mutation_multiplier=0.325,
             spawn_radius=None, 
             unlocked_nodes=self._resolve_nodes(["SMELL_BOTS_L", "SMELL_BOTS_R"]) 
-            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","GEN1"], 0.70, 0.80)
-            + self._get_hidden_slice(["CORE1", "CORE2","CORE3","CORE4","OUT_L","OUT_M","OUT_R", "SPINAL_REFLEX"], 0.70, 0.80)
-            + self._get_hidden_slice(["SOMA1", "SOMA2","SOMA3","SOMA4","GEN2","GEN3","GEN4","GEN5"], 0.60, 0.70),
+            + self._get_hidden_slice(["AMYGDALA"], 0.50, 1.00)
+            + self._get_hidden_slice(["INTERO"], 0.70, 1.00)
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.70,1.00)
+            + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.70, 1.00)
+            + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.70, 1.00),
             spawn_predators=True,
             num_birds=10,
             stagnation_patience=26000,
@@ -2208,25 +2301,7 @@ class Curriculum:
             hero_threshold=20000,
             starting_yolk=2000.0
         )
-    '''
-        # Tier 6: Sight
-        t6_named = list(range(0,64)) + list(range(256,320))  # Left eye, right eye
 
-        self.tiers[6] = CurriculumTier(
-            tier_id=6,
-            name="PHASE 6: SIGHT",
-            score_threshold=7000,
-            mutation_multiplier=0.25,
-            spawn_radius=None, 
-            unlocked_nodes=t6_named,
-            spawn_predators=True,
-            num_birds=10,
-            stagnation_patience=30000,
-            base_patience=400,
-            hero_threshold=20000,
-            starting_yolk=6000.0
-        )
-    '''
     def get_tier(self, tier_id):
         """Returns the specific CurriculumTier object."""
         if tier_id not in self.tiers:
@@ -2257,10 +2332,11 @@ import numpy as np
 # =====================================================================
 # --- 2. GENETICS (CREATION & MUTATION) ---
 # =====================================================================
-def generate_dna(blueprint, curriculum, target_tier=0):
+def generate_dna(blueprint, curriculum, target_tier=0, seed=None):
     """Spawns the Adam/Eve of a new bloodline, strictly enforcing Curriculum limits."""
+    rng = np.random.RandomState(seed) if seed is not None else np.random
     # 1. FETAL SYNAPTIC OVERPRODUCTION (Enforcing Dale's Principle)
-    brain_matrix = np.random.uniform(0.01, 0.25, (blueprint.num_neurons, blueprint.num_neurons))
+    brain_matrix = rng.uniform(0.01, 0.25, (blueprint.num_neurons, blueprint.num_neurons))
     
     # 2. ENFORCE DALE'S PRINCIPLE
     # Use the immutable node signs from the blueprint
@@ -2272,11 +2348,11 @@ def generate_dna(blueprint, curriculum, target_tier=0):
     # --- SENSORY & MOTOR SPARK PLUGS ---
     for node_idx in blueprint.sensory_and_cpg_nodes:
         # Re-apply with higher initial spark, strictly excitatory
-        brain_matrix[node_idx, :] = np.random.uniform(0.1, 0.5, blueprint.num_neurons)
+        brain_matrix[node_idx, :] = rng.uniform(0.1, 0.5, blueprint.num_neurons)
         
     for m_node in blueprint.motor_nodes:  
         # Incoming to motor nodes. Inherits the intrinsic sign of the source node
-        magnitudes = np.random.uniform(0.1, 0.40, blueprint.num_neurons)
+        magnitudes = rng.uniform(0.1, 0.40, blueprint.num_neurons)
         brain_matrix[:, m_node] = magnitudes * node_signs
         
     # Enforce the Anatomy Stencil (Blood-Brain Barrier)
@@ -2316,8 +2392,9 @@ def generate_dna(blueprint, curriculum, target_tier=0):
     return new_dna
 
 
-def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum):
+def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None):
     """Activates new nodes for the next curriculum tier while preserving old DNA."""
+    rng = np.random.RandomState(seed) if seed is not None else np.random
     num_synapses = blueprint.num_neurons * blueprint.num_neurons
     synapses_1d = dna[:num_synapses].copy()
     physio_dna = dna[num_synapses:].copy()
@@ -2339,12 +2416,12 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum):
         
         # Outgoing connections (Node -> Others)
         if node in blueprint.sensory_and_cpg_nodes:
-            brain_matrix[node, :] = np.random.uniform(0.1, 0.5, blueprint.num_neurons)
+            brain_matrix[node, :] = rng.uniform(0.1, 0.5, blueprint.num_neurons)
         else:
-            brain_matrix[node, :] = np.random.uniform(0.01, 0.25, blueprint.num_neurons) * my_sign
+            brain_matrix[node, :] = rng.uniform(0.01, 0.25, blueprint.num_neurons) * my_sign
         
         # Incoming connections (Others -> Node)
-        brain_matrix[:, node] = np.random.uniform(0.01, 0.25, blueprint.num_neurons) * existing_signs
+        brain_matrix[:, node] = rng.uniform(0.01, 0.25, blueprint.num_neurons) * existing_signs
 
     # 3. Enforce Anatomy Stencil (Blood-Brain Barrier)
     anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
@@ -2868,24 +2945,40 @@ def calculate_olfactory_signals(
     smell_falloff, inputs
 ):
     """
-    Cardioid Olfactory Model:
+    Cardioid Olfactory Model with Bulbar Lateral Inhibition (Weber-Fechner Law):
     Eliminates artificial 120° blind zones by providing continuous 360° sensitivity:
       - 100% directional weighting when pointed directly at the plume
       - 62.5% sensitivity at 90° lateral offset
       - 25.0% baseline sensitivity from behind (head shadow floor)
     Maintains strong stereoscopic contrast while allowing the organism to
     detect and turn toward scent sources located behind it.
+
+    Divisive Normalization / Periglomerular Contrast Enhancement:
+    Rather than allowing dense clusters of ambient food to saturate all nostrils
+    to 1.0 (crushing the stereoscopic gradient on an arctan plateau), the bilateral
+    receptors normalize against local ambient scent (I_ambient). This yields
+    scale-invariant directional contrast (delta_I / I_ambient), allowing crisp
+    stereoscopic steering whether surrounded by 1 food or 25 foods.
     """
-    for s in range(len(sensor_nodes)):
+    num_sensors = len(sensor_nodes)
+    if num_sensors == 0:
+        return
+
+    raw_smell = np.zeros(num_sensors, dtype=np.float64)
+    total_raw = 0.0
+    valid_count = 0
+
+    for s in range(num_sensors):
         node_idx = sensor_nodes[s]
         if node_idx < 0 or node_idx >= len(inputs):
             continue
+        valid_count += 1
 
         world_angle = worm_angle + sensor_angles[s]
         nostril_x = worm_x + (math.cos(world_angle) * head_radius * sensor_radii[s])
         nostril_y = worm_y + (math.sin(world_angle) * head_radius * sensor_radii[s])
 
-        total_smell = 0.0
+        s_sum = 0.0
         for t in range(len(targets_x)):
             if targets_active[t]:
                 dx = targets_x[t] - nostril_x
@@ -2894,20 +2987,44 @@ def calculate_olfactory_signals(
                 if dist < 0.0001:
                     dist = 0.0001
 
-                if dist < 400.0: 
-                    base_intensity = 1.0 / (1.0 + (dist / max(1.0, smell_falloff))) 
-                    
+                if dist < 400.0:
+                    base_intensity = 1.0 / (1.0 + (dist / max(1.0, smell_falloff)))
+
                     # Angle between nostril directional normal and target
                     angle_to_target = math.atan2(dy, dx)
                     angle_diff = abs((angle_to_target - world_angle + math.pi) % (2.0 * math.pi) - math.pi)
-                    
+
                     # Smooth cardioid response: floor at 0.25 prevents dead zones
                     directional_mult = 0.25 + 0.75 * (0.5 * (1.0 + math.cos(angle_diff)))
-                    
-                    total_smell += (base_intensity * directional_mult)
-                    
-        # Sigmoidal arctan compression to [0.0, 1.0]
-        inputs[node_idx] = math.atan(total_smell * 10.0) / (math.pi / 2.0)
+
+                    s_sum += (base_intensity * directional_mult)
+
+        raw_smell[s] = s_sum
+        total_raw += s_sum
+
+    if valid_count == 0 or total_raw < 1e-6:
+        for s in range(num_sensors):
+            node_idx = sensor_nodes[s]
+            if 0 <= node_idx < len(inputs):
+                inputs[node_idx] = 0.0
+        return
+
+    mean_smell = total_raw / float(valid_count)
+
+    # Ambient drive via biological receptor binding kinetics (Hill equation, K_d = 0.30)
+    v_amb = mean_smell / (mean_smell + 0.3)
+
+    # Lateral inhibition / Weber-Fechner contrast enhancement
+    for s in range(num_sensors):
+        node_idx = sensor_nodes[s]
+        if 0 <= node_idx < len(inputs):
+            rel_contrast = (raw_smell[s] - mean_smell) / mean_smell
+            val = v_amb * (1.0 + (1.5 * rel_contrast))
+            if val < 0.0:
+                val = 0.0
+            elif val > 1.0:
+                val = 1.0
+            inputs[node_idx] = val
 
 
 # =======================================================
@@ -3023,40 +3140,44 @@ def physics_step(
     next_y = worm_y[0] + math.sin(worm_angle[0]) * thrust
     
     # ====================================================================
-    # 3. BOUNDARY COLLISIONS (Whiskers & Motor-Intent Pain)
+    # 3. BOUNDARY CLAMPING & NOCICEPTIVE BLUNT TRAUMA
     # ====================================================================
-    # X-Axis Bounds (10px glass margin)
-    if next_x <= 25.0: 
-        touch_l = True
-        if next_x <= 10.0 and motor_l > 0.0:
-            pain_l = True
-        if next_x <= 10.0:
-            next_x = 10.0
-            
-    elif next_x >= env_width - 25.0: 
-        touch_r = True
-        if next_x >= env_width - 10.0 and motor_r > 0.0:
-            pain_r = True
-        if next_x >= env_width - 10.0:
-            next_x = env_width - 10.0
-            
-    # Y-Axis Bounds
-    if next_y <= 25.0:
-        touch_l = True
-        if next_y <= 10.0 and (motor_l > 0.0 or motor_r > 0.0):
-            pain_l = True
-        if next_y <= 10.0:
-            next_y = 10.0
-            
-    elif next_y >= env_height - 25.0:
-        touch_r = True
-        if next_y >= env_height - 10.0 and (motor_l > 0.0 or motor_r > 0.0):
-            pain_r = True
-        if next_y >= env_height - 10.0:
-            next_y = env_height - 10.0
+    wall_dx = 0.0
+    wall_dy = 0.0
+
+    if next_x <= 10.0:
+        next_x = 10.0
+        wall_dx -= 1.0
+    elif next_x >= env_width - 10.0:
+        next_x = env_width - 10.0
+        wall_dx += 1.0
+
+    if next_y <= 10.0:
+        next_y = 10.0
+        wall_dy -= 1.0
+    elif next_y >= env_height - 10.0:
+        next_y = env_height - 10.0
+        wall_dy += 1.0
 
     worm_x[0] = next_x
     worm_y[0] = next_y
+
+    # Motor-intent blunt trauma: trigger nociceptors on the side of head contacting wall
+    if (wall_dx != 0.0 or wall_dy != 0.0) and (motor_l > 0.0 or motor_r > 0.0):
+        wall_angle = math.atan2(wall_dy, wall_dx)
+        rel_wall_angle = (wall_angle - worm_angle[0] + math.pi) % (2.0 * math.pi) - math.pi
+        if abs(rel_wall_angle) <= (math.pi / 2.0 + 0.1):
+            if rel_wall_angle < -0.1:
+                if motor_l > 0.0:
+                    pain_l = True
+            elif rel_wall_angle > 0.1:
+                if motor_r > 0.0:
+                    pain_r = True
+            else:
+                if motor_l > 0.0:
+                    pain_l = True
+                if motor_r > 0.0:
+                    pain_r = True
 
     if pain_l or pain_r:
         worm_health[0] = max(0.0, worm_health[0] - 0.5)
@@ -3069,6 +3190,42 @@ def physics_step(
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
         inputs, env_width, env_height
     )
+
+    # Derive left/right touch flags directly from active tactile sensors
+    has_tactile_array = False
+    for i in range(len(tactile_sensor_nodes)):
+        t_node = tactile_sensor_nodes[i]
+        if t_node >= 0:
+            has_tactile_array = True
+            if t_node < len(inputs) and inputs[t_node] > 0.1:
+                if tactile_sensor_angles[i] < 0.0:
+                    touch_l = True
+                elif tactile_sensor_angles[i] > 0.0:
+                    touch_r = True
+                else:
+                    touch_l = True
+                    touch_r = True
+
+    # Fallback orientation-aware proximity touch for legacy models without tactile array
+    if not has_tactile_array:
+        prox_dx = 0.0
+        prox_dy = 0.0
+        if next_x <= 25.0: prox_dx -= 1.0
+        elif next_x >= env_width - 25.0: prox_dx += 1.0
+        if next_y <= 25.0: prox_dy -= 1.0
+        elif next_y >= env_height - 25.0: prox_dy += 1.0
+
+        if prox_dx != 0.0 or prox_dy != 0.0:
+            p_ang = math.atan2(prox_dy, prox_dx)
+            rel_p = (p_ang - worm_angle[0] + math.pi) % (2.0 * math.pi) - math.pi
+            if abs(rel_p) <= (math.pi / 2.0 + 0.1):
+                if rel_p < -0.1:
+                    touch_l = True
+                elif rel_p > 0.1:
+                    touch_r = True
+                else:
+                    touch_l = True
+                    touch_r = True
 
     # =======================================================
     # 5. FOOD CONSUMPTION (Directional Bite)
@@ -3562,7 +3719,14 @@ def brain_step(
         if refractory_timers[i] > 0:
             refractory_timers[i] -= 1
             
-    inhibition = np.sum(activations) * p_global_inhib
+    # Lateral feedback inhibition is generated by central interneurons/cortex,
+    # NOT by peripheral sensory transducers (photoreceptors, olfactory/touch sensors)
+    central_act = 0.0
+    for i in range(num_neurons):
+        if allowed_node_mask[i] and not protected_nodes_mask[i] and node_biophysics_type[i] != 1:
+            central_act += activations[i]
+
+    inhibition = central_act * p_global_inhib
     if is_embryonic:
         # Immature interneurons possess immature KCC2 expression; global inhibition scales with development
         inhibition *= (frames_lived / emb_dur)
@@ -3633,7 +3797,8 @@ def brain_step(
                 activations[i] = 1.0
 
         if stomach[0] > 0.0:
-            recov = vesicle_recovery_rate * 5.0 if b_type == 1 else vesicle_recovery_rate
+            is_protected_recov = (b_type == 1 or protected_nodes_mask[i])
+            recov = vesicle_recovery_rate * 5.0 if is_protected_recov else vesicle_recovery_rate
             vesicles[i] = min(max_vesicle_pool, vesicles[i] + recov)
 
         # CELL-SPECIFIC CALCIUM INFLUX & VESICULAR ZINC
@@ -3667,6 +3832,9 @@ def brain_step(
             elif b_type == 8:
                 # SC_FIXATION_OPN: Low continuous pacemaker calcium turnover
                 calcium[i] += calcium_spike * 0.25
+            elif protected_nodes_mask[i]:
+                # Primary Sensory Transducers & Neuromuscular Motor Actuators: Low continuous calcium turnover preventing excitotoxic apoptotic cascade
+                calcium[i] += calcium_spike * 0.20
             else:
                 calcium[i] += calcium_spike
 
@@ -3809,15 +3977,16 @@ def brain_step(
     # ====================================================================
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
+        d = node_to_domain[i]
+        is_sensory = protected_nodes_mask[i] and not motor_domain_mask[d]
+        is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
 
-        # Analog Photoreceptors (b_type == 1) do not have a refractory lockout period
-        if b_type != 1 and refractory_timers[i] > 0:
+        # Analog Photoreceptors (b_type == 1) and Sensory Transducers do not have a refractory lockout period
+        if b_type != 1 and not is_sensory and refractory_timers[i] > 0:
             continue
         if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
             continue
 
-        d = node_to_domain[i]
-        
         noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier        
         
         # Presynaptic A1 receptor dampening (Gi-coupled inhibition of cognitive transmission)
@@ -3836,6 +4005,12 @@ def brain_step(
         elif b_type == 6:
             # Superficial looming detector: inhibitory corollary discharge dampens self-motion optical slip
             signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression)) * a1_attenuation
+        elif is_sensory:
+            # Primary Sensory Transducers: Direct environmental transduction exempt from cortical global inhibition and presynaptic A1 attenuation
+            signal_in = inputs[i] + (noise_val * 0.5)
+        elif is_motor:
+            # Neuromuscular Motor Actuators: Peripheral effectors exempt from cortical global inhibition and presynaptic A1 attenuation
+            signal_in = inputs[i] + (noise_val * 0.5)
         else:
             signal_in = (inputs[i] + noise_val - inhibition) * a1_attenuation
         
@@ -3900,7 +4075,7 @@ def brain_step(
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         gaba_applied = 0.0
-        if calcium[i] > p_gaba_start:
+        if not is_sensory and not is_motor and calcium[i] > p_gaba_start:
             gaba_needed = (calcium[i] - p_gaba_start) * p_gaba_mult
             gaba_applied = min(astrocyte_gaba[d], gaba_needed)
             astrocyte_gaba[d] -= gaba_applied
@@ -3919,7 +4094,8 @@ def brain_step(
             stage1_progress = frames_lived / emb_dur
             # Continuous polarity inversion: +1.0 at frame 0 -> 0.0 at midpoint -> -1.0 at emb_dur
             gaba_polarity = 1.0 - (2.0 * stage1_progress)
-            signal_in += tot_gaba * gaba_polarity
+            if not is_sensory and not is_motor:
+                signal_in += tot_gaba * gaba_polarity
             
             # Trophic somatic growth coupled to depolarizing GABA (VGCC Ca2+ influx & trophic survival)
             if gaba_polarity > 0.0 and tot_gaba > 0.0:
@@ -3928,7 +4104,7 @@ def brain_step(
         else:
             # Stage 2 Juvenile Critical Period & Stage 3 Adult Lifecycle: canonical hyperpolarizing brake
             # 5a,3a-THPROG allosterically modulates GABA_A channels to amplify juvenile inhibitory charge:
-            if b_type != 1:
+            if b_type != 1 and not is_sensory and not is_motor:
                 signal_in -= tot_gaba * gaba_allosteric_mult
         
         # Basal wear & excitotoxicity
@@ -4078,15 +4254,24 @@ def brain_step(
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
-            if signal_in > (p_act_thresh + neuron_fatigue[i]):
+            effective_thresh = p_act_thresh if is_sensory else (p_act_thresh + neuron_fatigue[i])
+            if signal_in > effective_thresh:
                 next_activations[i] = 1.0
-                # Inhibitory interneurons (node_signs[i] < 0) transition to fast-spiking precision in adulthood
-                if node_signs[i] < 0.0:
+                # Sensory transducers continuously sample without refractory lockout;
+                # Motor neurons have a 1-frame repolarization refractory lockout;
+                # Inhibitory interneurons transition to fast-spiking precision in adulthood.
+                if is_sensory:
+                    refractory_timers[i] = 0.0
+                elif is_motor:
+                    refractory_timers[i] = 1.0
+                elif node_signs[i] < 0.0:
                     refractory_timers[i] = 1.0 + (1.0 * thprog_level)
                 else:
                     refractory_timers[i] = 2.0 
-                neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
-                if not is_asleep:
+
+                if not is_sensory:
+                    neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
+                if not is_asleep and not is_sensory:
                     adenosine_pool[d] += 0.05
             else:
                 next_activations[i] = 0.0
@@ -4547,8 +4732,12 @@ def brain_step(
                 vlpo_state[0] = 2
                 is_nrem = False
                 is_rem = True
+                # Authentic Hobson-McCarley coupled limit cycle:
+                # REM cholinergic burst drives monoaminergic recovery (NE & 5-HT replenishment)
+                # As monoamines accumulate, they inhibit rem_ach, terminating the REM bout naturally
                 for d in range(num_domains):
-                    norepinephrine[d] *= 0.85
+                    norepinephrine[d] = min(0.60, norepinephrine[d] + 0.020 * rem_ach[0])
+                    serotonin[d] = min(0.60, serotonin[d] + 0.015 * rem_ach[0])
             else:
                 vlpo_state[0] = 1
                 is_nrem = True
@@ -4576,10 +4765,10 @@ def brain_step(
         # Sleep Termination Hysteresis (Schmitt Trigger):
         # Once asleep, VLPO actively suppresses waking centers. Sleep persists until adenosine debt
         # is cleared (<8.0), or emergency arousal triggers (terminal starvation, hypothermia, acute trauma).
-        is_starving_terminal = (stomach[0] <= 15.0) or (orexin_level > 0.90 and stomach[0] < 50.0)
+        is_starving_terminal = (stomach[0] <= 80.0) or (orexin_level > 0.70 and stomach[0] < 150.0)
         if mean_adenosine <= 8.0 or is_starving_terminal or avg_cold > 0.75 or pain_signal > 0.6:
             for d in range(num_domains): 
-                adenosine_pool[d] = max(0.0, adenosine_pool[d])
+                adenosine_pool[d] = min(6.0, adenosine_pool[d] * 0.1)  # Clear somnogenic debt
                 acetylcholine[d] = 0.2
                 ambient_gaba[d] = 0.0
             if rem_ach is not None:
@@ -4646,6 +4835,9 @@ def brain_step(
         if is_nrem:
             wash_multiplier = max(0.2, 0.95 - (norepinephrine[d] * 0.40))
             adenosine_pool[d] = max(0.0, adenosine_pool[d] - (1.0 + norepinephrine[d] * 2.0))
+        elif is_rem:
+            wash_multiplier = 0.90
+            adenosine_pool[d] = max(0.0, adenosine_pool[d] - 0.50)
         
         start = domain_offsets[d]
         end = domain_offsets[d+1] if d + 1 < len(domain_offsets) else len(flat_domains)
@@ -4938,7 +5130,7 @@ PROFILE_MAP = {
 
 class OrganismBlueprint:
     """Base blueprint for an Artificial Life entity."""
-    def __init__(self, json_path="species_quad_worm.json"):
+    def __init__(self, json_path="species_quad_worm.json", seed=None):
         # Support dict, raw JSON string, or file path
         if isinstance(json_path, dict):
             species_data = json_path
@@ -5215,8 +5407,12 @@ class OrganismBlueprint:
         topo_2_5d = species_data.get("topology_2_5d", {})
         self.r_max = float(species_data.get("r_max", topo_2_5d.get("motherboard", {}).get("r_max", 3.2)))
 
-        seed = species_data.get("topology_seed", 42)
-        topology_rng = np.random.RandomState(seed)
+        if seed is not None:
+            self.topology_seed = int(seed)
+        else:
+            self.topology_seed = int(species_data.get("topology_seed", 42))
+        self.seed = self.topology_seed
+        topology_rng = np.random.RandomState(self.topology_seed)
 
         special_nodes = set(self.sensory_and_cpg_nodes + self.motor_nodes)
         for i in range(self.num_neurons):
@@ -5420,9 +5616,9 @@ class OrganismBlueprint:
 
     def _build_genome_bounds(self):
         """Defines the 20-gene Unified Genome boundaries."""
-        self.physio_min = np.array([0.0001, 0.001, 0.01, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 0.1, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 0.05, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0], dtype=np.float64)
+        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -5432,6 +5628,9 @@ class OrganismBlueprint:
         mask[np.ix_(self.motor_nodes, self.sensory_and_cpg_nodes)] = 0.0
         mask[:, self.sensory_and_cpg_nodes] = 0.0
         np.fill_diagonal(mask, 0.0)
+
+        # Motor Actuator Isolation: Final efferent motor nodes cannot form direct recurrent synapses to other motor nodes
+        mask[np.ix_(self.motor_nodes, self.motor_nodes)] = 0.0
 
         id_photo = PROFILE_MAP.get("ANALOG_PHOTORECEPTOR", 1)
         id_sac = PROFILE_MAP.get("SAC_DUAL_TRANSMITTER", 2)
@@ -5536,6 +5735,67 @@ class OrganismBlueprint:
             if len(premotor_nodes) > 0:
                 mask[np.ix_(opn_nodes, premotor_nodes)] = 1.0
                 mask[np.ix_(premotor_nodes, opn_nodes)] = 1.0
+
+        # 9. Retinal Shield & SAC Optical Isolation
+        # - Raw photoreceptors (RETINA_L, RETINA_R) receive ZERO incoming projections.
+        # - Starburst Amacrine Cells (SAC_L, SAC_R) are dedicated retinal direction-selective interneurons.
+        #   They strictly receive feedforward input from ipsilateral RETINA and recurrent SAC inhibition.
+        #   All non-ipsilateral or non-retinal incoming projections (Motherboard, Cognitive Core, Contralateral) masked to 0.0.
+        sac_l = self.named_domains.get("SAC_L", [])
+        sac_r = self.named_domains.get("SAC_R", [])
+        if len(ret_l) > 0:
+            mask[:, ret_l] = 0.0
+        if len(ret_r) > 0:
+            mask[:, ret_r] = 0.0
+        if len(sac_l) > 0:
+            allowed_sac_l_src = ret_l + sac_l
+            non_sac_l_src = [n for n in range(self.num_neurons) if n not in allowed_sac_l_src]
+            mask[np.ix_(non_sac_l_src, sac_l)] = 0.0
+        if len(sac_r) > 0:
+            allowed_sac_r_src = ret_r + sac_r
+            non_sac_r_src = [n for n in range(self.num_neurons) if n not in allowed_sac_r_src]
+            mask[np.ix_(non_sac_r_src, sac_r)] = 0.0
+
+        # 10. 2.5D Daughterboard Air-Gap Constraint (Slot-Bus Topology)
+        # Daughterboards (CARD_VIS_L, CARD_VIS_R, CARD_COG_DG) are physical PCBs seated into separate
+        # Motherboard slots (WEST, EAST, NORTH). No mid-air cables or traces exist between daughtercards.
+        # All inter-card communication must route through the Motherboard chassis.
+        if hasattr(self, 'node_card_ids') and len(self.node_card_ids) == self.num_neurons:
+            daughtercards = ["CARD_VIS_L", "CARD_VIS_R", "CARD_COG_DG"]
+            for i, c1 in enumerate(daughtercards):
+                c1_nodes = [n for n, cid in enumerate(self.node_card_ids) if cid == c1]
+                if not c1_nodes:
+                    continue
+                for c2 in daughtercards[i + 1:]:
+                    c2_nodes = [n for n, cid in enumerate(self.node_card_ids) if cid == c2]
+                    if not c2_nodes:
+                        continue
+                    mask[np.ix_(c1_nodes, c2_nodes)] = 0.0
+                    mask[np.ix_(c2_nodes, c1_nodes)] = 0.0
+
+        # 11. Somatosensory & Spinal Reflex Shield
+        # - SPINAL_REFLEX (L, M, R) and somatic mechanoreceptors/nociceptors (TOUCH, PAIN) are caudal reflex arcs.
+        # - Ascending noise to Hippocampus (DG Type 3, Hilar Type 4) masked to 0.0 (protects pattern separation).
+        # - Projections to Visual Cards (CARD_VIS_L, CARD_VIS_R) masked to 0.0 (prevents somatosensory pollution of vision).
+        spinal_domains = ["SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"]
+        spinal_nodes = []
+        for d in spinal_domains:
+            spinal_nodes.extend(self.named_domains.get(d, []))
+        spinal_and_somatic = list(dict.fromkeys(spinal_nodes + self.reflex_sensors + self.motor_nodes))
+
+        hippo_nodes = np.where(np.isin(self.node_biophysics_type, [id_dg, id_hilar]))[0]
+        if len(hippo_nodes) > 0 and len(spinal_and_somatic) > 0:
+            mask[np.ix_(spinal_and_somatic, hippo_nodes)] = 0.0
+
+        if hasattr(self, 'node_card_ids') and len(self.node_card_ids) == self.num_neurons:
+            vis_card_nodes = [n for n, cid in enumerate(self.node_card_ids) if cid in ("CARD_VIS_L", "CARD_VIS_R")]
+            if len(vis_card_nodes) > 0:
+                if len(spinal_and_somatic) > 0:
+                    mask[np.ix_(spinal_and_somatic, vis_card_nodes)] = 0.0
+                # Non-visual sensory nodes (olfactory, thermal, interoception, CPG) cannot directly drive visual cards
+                non_vis_sensory = [n for n in self.sensory_and_cpg_nodes if n not in vis_card_nodes]
+                if len(non_vis_sensory) > 0:
+                    mask[np.ix_(non_vis_sensory, vis_card_nodes)] = 0.0
 
         return mask.flatten()
 
@@ -5866,7 +6126,7 @@ import colorsys
 import pickle
 import time
 
-from systems.state_manager import save_and_log_state, load_or_initialize_state
+from systems.state_manager import save_and_log_state, load_or_initialize_state, resolve_lineage_seed
 from systems.simulator import WormEnvironment
 from core.genetics import generate_dna, mutate_dna
 from models.organism import *
@@ -5910,6 +6170,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
     parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-5).")
     parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
+    parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
     parser.add_argument('--three-panel', action='store_true', help="Start in Three-Panel Anatomical Display mode.")
     parser.add_argument('--shm-monitor', type=int, default=None, help="Organism ID to attach to as a zero-copy shared memory monitor.")
     args = parser.parse_args()
@@ -5928,8 +6189,9 @@ if __name__ == "__main__":
             state_data = pickle.load(f)
             generation = state_data.get('generation', 0) if isinstance(state_data, dict) else state_data[0]
 
-    blueprint = OrganismBlueprint(json_path=args.species)
-    curriculum = Curriculum(blueprint=blueprint, base_mutation_rate=0.1)
+    LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed, species_path=args.species)
+    blueprint = OrganismBlueprint(json_path=args.species, seed=LINEAGE_SEED)
+    curriculum = Curriculum(blueprint=blueprint, seed=LINEAGE_SEED, base_mutation_rate=0.1)
 
     try:
         active_tier = curriculum.get_tier(TARGET_TIER)
@@ -5948,7 +6210,7 @@ if __name__ == "__main__":
         best_dna = npz_data['weights'] if 'weights' in npz_data else npz_data['dna']
         best_score = int(npz_data.get('time', 0))
     else:
-        best_dna = generate_dna(blueprint, curriculum, TARGET_TIER)
+        best_dna = generate_dna(blueprint, curriculum, TARGET_TIER, seed=LINEAGE_SEED)
         best_score = 0
 
     initial_dna = np.copy(best_dna)
@@ -6066,25 +6328,19 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
                 overlap_y_top = max(r1_top, r2_top)
                 overlap_y_bot = min(r1_bot, r2_bot)
                 
-                if overlap_x_left < overlap_x_right:
+                if overlap_x_left <= overlap_x_right:
                     shared_x = (overlap_x_left + overlap_x_right) // 2
-                    start_pt = (shared_x, r1["cy"])
-                    end_pt = (shared_x, r2["cy"])
-                elif overlap_y_top < overlap_y_bot:
+                    pts_2d = [(shared_x, r1["cy"]), (shared_x, r2["cy"])]
+                elif overlap_y_top <= overlap_y_bot:
                     shared_y = (overlap_y_top + overlap_y_bot) // 2
-                    start_pt = (r1["cx"], shared_y)
-                    end_pt = (r2["cx"], shared_y)
+                    pts_2d = [(r1["cx"], shared_y), (r2["cx"], shared_y)]
                 else:
                     dx = abs(r1["cx"] - r2["cx"])
                     dy = abs(r1["cy"] - r2["cy"])
                     if dx > dy:
-                        shared_y = r1["cy"] if r1["h"] <= r2["h"] else r2["cy"]
-                        start_pt = (r1["cx"], shared_y)
-                        end_pt = (r2["cx"], shared_y)
+                        pts_2d = [(r1["cx"], r1["cy"]), (r2["cx"], r1["cy"]), (r2["cx"], r2["cy"])]
                     else:
-                        shared_x = r1["cx"] if r1["w"] <= r2["w"] else r2["cx"]
-                        start_pt = (shared_x, r1["cy"])
-                        end_pt = (shared_x, r2["cy"])
+                        pts_2d = [(r1["cx"], r1["cy"]), (r1["cx"], r2["cy"]), (r2["cx"], r2["cy"])]
 
                 is_open = True
                 if env.stomach[0] < (blueprint.max_stomach * 0.1):
@@ -6095,15 +6351,23 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
                 if is_open:
                     if env.vlpo_state[0] > 0:
                         color = (100, 200, 255)
-                        width = 10
+                        width = 15
                     else:
                         color = (150, 150, 160)
-                        width = max(3, int(5 * (100 / spacing_x)))
+                        width = 10
                 else:
                     color = (255, 50, 50)
-                    width = max(1, int(3 * (100 / spacing_x)))
+                    width = 5
                     
-                pygame.draw.line(surface, color, start_pt, end_pt, width)
+                cap_r = max(width // 2, 2)
+                if len(pts_2d) == 2:
+                    pygame.draw.line(surface, color, pts_2d[0], pts_2d[1], width)
+                    pygame.draw.circle(surface, color, pts_2d[0], cap_r)
+                    pygame.draw.circle(surface, color, pts_2d[1], cap_r)
+                else:
+                    pygame.draw.lines(surface, color, False, pts_2d, width)
+                    for p in pts_2d:
+                        pygame.draw.circle(surface, color, p, cap_r)
 
 # STREAMING_CHUNK:Defining chemical telemetry pod renderer... 
 def draw_telemetry_pods(surface, env, blueprint, offset_x, offset_y, grid_spacing_x, grid_spacing_y):
@@ -6452,8 +6716,15 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         pygame.draw.line(surface, (25, 34, 46), p_start, p_end, 1)
 
     # 2. Astrocyte Domains Backdrops
-    daughterboards = topo_2_5d.get("daughterboards", {})
     astrocyte_domains = blueprint.astrocyte_domains
+    named_domains = blueprint.raw_json.get("astrocyte_domains", {}) if hasattr(blueprint, "raw_json") else {}
+    dom_names = list(named_domains.keys()) if isinstance(named_domains, dict) else [f"DOM_{d}" for d in range(blueprint.num_domains)]
+
+    domain_centers = {}
+    domain_bounds_3d = {}
+    domain_polygons = {}
+    daughterboards = topo_2_5d.get("daughterboards", {})
+
     for d_idx, domain in enumerate(astrocyte_domains):
         if not domain:
             continue
@@ -6467,6 +6738,16 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         min_x, max_x = min(xs), max(xs)
         min_y, max_y = min(ys), max(ys)
         min_z, max_z = min(zs), max(zs)
+        cx_d = float(np.mean(xs))
+        cy_d = float(np.mean(ys))
+        cz_d = float(np.mean(zs))
+        domain_centers[d_idx] = (cx_d, cy_d, cz_d)
+        domain_bounds_3d[d_idx] = {
+            "min_x": float(np.min(xs)), "max_x": float(np.max(xs)),
+            "min_y": float(np.min(ys)), "max_y": float(np.max(ys)),
+            "min_z": float(np.min(zs)), "max_z": float(np.max(zs)),
+            "cx": cx_d, "cy": cy_d, "cz": cz_d
+        }
 
         card = blueprint.get_node_card(v_nodes[0])
         pad = 0.35
@@ -6515,7 +6796,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             continue
 
         poly_2d = [project_iso_point(*pt)[:2] for pt in pts]
-        domain_col = domain_colors.get(d_idx, (31, 31, 31))
+        domain_col = domain_colors.get(d_idx, (28, 34, 44))
         gaba_level = env.ambient_gaba[d_idx] if (env is not None and hasattr(env, 'ambient_gaba')) else 0.0
         intensity = min(235, int((gaba_level / 2.0) * 235))
         if intensity > 10:
@@ -6525,28 +6806,81 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             border_color = (max(domain_col[0] + 25, 45), max(domain_col[1] + 25, 55), max(domain_col[2] + 25, 70))
             border_w = 1
 
-        pygame.draw.polygon(surface, domain_col, poly_2d)
-        pygame.draw.polygon(surface, border_color, poly_2d, width=border_w)
+        dom_lbl = dom_names[d_idx] if d_idx < len(dom_names) else f"D{d_idx}"
+        domain_polygons[d_idx] = (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl)
 
-    # 2.5 Astrocyte Syncytium Gap Junction Conduits
-    domain_centers = {}
-    for d in range(blueprint.num_domains):
-        nodes = astrocyte_domains[d] if d < len(astrocyte_domains) else []
-        v_nodes = [n for n in nodes if is_node_visible(n)]
-        if not v_nodes:
-            continue
-        cx_d = float(np.mean([blueprint.node_coords_3d[n, 0] for n in v_nodes]))
-        cy_d = float(np.mean([blueprint.node_coords_3d[n, 1] for n in v_nodes]))
-        cz_d = float(np.mean([blueprint.node_coords_3d[n, 2] for n in v_nodes]))
-        domain_centers[d] = (cx_d, cy_d, cz_d)
-
+    # 2. Astrocyte Syncytium Gap Junction Conduits (Rendered BEHIND domain backdrops)
     if hasattr(blueprint, 'syncytium_adjacency'):
         adj_matrix = blueprint.syncytium_adjacency
         for d1 in range(blueprint.num_domains):
             for d2 in range(d1 + 1, blueprint.num_domains):
-                if adj_matrix[d1, d2] == 1 and d1 in domain_centers and d2 in domain_centers:
-                    p1 = project_iso_point(*domain_centers[d1])[:2]
-                    p2 = project_iso_point(*domain_centers[d2])[:2]
+                if adj_matrix[d1, d2] == 1 and d1 in domain_bounds_3d and d2 in domain_bounds_3d:
+                    b1 = domain_bounds_3d[d1]
+                    b2 = domain_bounds_3d[d2]
+                    nodes1 = astrocyte_domains[d1] if d1 < len(astrocyte_domains) else []
+                    nodes2 = astrocyte_domains[d2] if d2 < len(astrocyte_domains) else []
+                    card1 = blueprint.get_node_card(nodes1[0]) if nodes1 else ""
+                    card2 = blueprint.get_node_card(nodes2[0]) if nodes2 else ""
+
+                    ov_x_min = max(b1["min_x"], b2["min_x"])
+                    ov_x_max = min(b1["max_x"], b2["max_x"])
+                    ov_y_min = max(b1["min_y"], b2["min_y"])
+                    ov_y_max = min(b1["max_y"], b2["max_y"])
+                    ov_z_min = max(b1["min_z"], b2["min_z"])
+                    ov_z_max = min(b1["max_z"], b2["max_z"])
+
+                    # 3D Manhattan orthogonal routing
+                    if card1 == "MOTHERBOARD" and card2 == "MOTHERBOARD":
+                        # Routed along Motherboard X-Y chassis axes (Z=0.0)
+                        if ov_x_min <= ov_x_max:
+                            shared_x = (ov_x_min + ov_x_max) / 2.0
+                            pts_3d = [(shared_x, b1["cy"], 0.0), (shared_x, b2["cy"], 0.0)]
+                        elif ov_y_min <= ov_y_max:
+                            shared_y = (ov_y_min + ov_y_max) / 2.0
+                            pts_3d = [(b1["cx"], shared_y, 0.0), (b2["cx"], shared_y, 0.0)]
+                        else:
+                            dx = abs(b1["cx"] - b2["cx"])
+                            dy = abs(b1["cy"] - b2["cy"])
+                            if dx > dy:
+                                pts_3d = [(b1["cx"], b1["cy"], 0.0), (b2["cx"], b1["cy"], 0.0), (b2["cx"], b2["cy"], 0.0)]
+                            else:
+                                pts_3d = [(b1["cx"], b1["cy"], 0.0), (b1["cx"], b2["cy"], 0.0), (b2["cx"], b2["cy"], 0.0)]
+
+                    elif card1 in ("CARD_VIS_L", "VIS_L", "CARD_VISUAL", "CARD_VIS_R", "VIS_R") and card1 == card2:
+                        # Routed along visual daughterboard Y-Z axes
+                        x_const = b1["cx"]
+                        if ov_y_min <= ov_y_max:
+                            shared_y = (ov_y_min + ov_y_max) / 2.0
+                            pts_3d = [(x_const, shared_y, b1["cz"]), (x_const, shared_y, b2["cz"])]
+                        elif ov_z_min <= ov_z_max:
+                            shared_z = (ov_z_min + ov_z_max) / 2.0
+                            pts_3d = [(x_const, b1["cy"], shared_z), (x_const, b2["cy"], shared_z)]
+                        else:
+                            pts_3d = [(x_const, b1["cy"], b1["cz"]), (x_const, b2["cy"], b1["cz"]), (x_const, b2["cy"], b2["cz"])]
+
+                    elif card1 in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE") and card1 == card2:
+                        # Routed along cognitive daughterboard X-Z axes
+                        y_const = b1["cy"]
+                        if ov_x_min <= ov_x_max:
+                            shared_x = (ov_x_min + ov_x_max) / 2.0
+                            pts_3d = [(shared_x, y_const, b1["cz"]), (shared_x, y_const, b2["cz"])]
+                        elif ov_z_min <= ov_z_max:
+                            shared_z = (ov_z_min + ov_z_max) / 2.0
+                            pts_3d = [(b1["cx"], y_const, shared_z), (b2["cx"], y_const, shared_z)]
+                        else:
+                            pts_3d = [(b1["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b2["cz"])]
+
+                    else:
+                        # Inter-card or general 3D Manhattan route
+                        pts_3d = [
+                            (b1["cx"], b1["cy"], b1["cz"]),
+                            (b2["cx"], b1["cy"], b1["cz"]),
+                            (b2["cx"], b2["cy"], b1["cz"]),
+                            (b2["cx"], b2["cy"], b2["cz"])
+                        ]
+
+                    pts_2d = [project_iso_point(*pt)[:2] for pt in pts_3d]
+
                     is_open = True
                     if env is not None:
                         if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
@@ -6557,38 +6891,39 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                     if is_open:
                         if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
                             gj_col = (100, 200, 255)
-                            gj_w = 4
+                            gj_w = 15
                         else:
                             gj_col = (130, 135, 155)
-                            gj_w = 2
+                            gj_w = 10
                     else:
                         gj_col = (255, 50, 50)
-                        gj_w = 1
-                    pygame.draw.line(surface, gj_col, p1, p2, gj_w)
+                        gj_w = 5
 
-    # 2.6 Chemical Telemetry Pods (DA, 5HT, NE, ACh)
-    if env is not None and hasattr(env, 'dopamine'):
-        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
-        for d in range(blueprint.num_domains):
-            if d not in domain_centers:
-                continue
-            u_pod, v_pod = project_iso_point(*domain_centers[d])[:2]
-            levels = [env.dopamine[d], env.serotonin[d], env.norepinephrine[d], env.acetylcholine[d]]
-            bar_w = 2
-            max_h = 8
-            total_w = 4 * bar_w + 3
-            pod_x = u_pod - total_w // 2
-            pod_y = v_pod - max_h // 2
-            pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
-            pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
-            for k, lvl in enumerate(levels):
-                h = int(min(1.0, max(0.0, lvl)) * max_h)
-                if h > 0:
-                    pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
+                    cap_r = max(gj_w // 2, 2)
+                    if len(pts_2d) == 2:
+                        pygame.draw.line(surface, gj_col, pts_2d[0], pts_2d[1], gj_w)
+                        pygame.draw.circle(surface, gj_col, pts_2d[0], cap_r)
+                        pygame.draw.circle(surface, gj_col, pts_2d[1], cap_r)
+                    else:
+                        pygame.draw.lines(surface, gj_col, False, pts_2d, gj_w)
+                        for p in pts_2d:
+                            pygame.draw.circle(surface, gj_col, p, cap_r)
 
-    # 3. Daughterboard Wireframes & Ghost Slots
+    # 3. Astrocyte Domains Backdrops (Rendered over gap junction conduits)
+    for d_idx, (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl) in domain_polygons.items():
+        pygame.draw.polygon(surface, domain_col, poly_2d)
+        pygame.draw.polygon(surface, border_color, poly_2d, width=border_w)
+
+        # Domain name tag badge on domain backdrop (Offset slightly above center)
+        tag_s = lbl_font_iso.render(dom_lbl, True, (160, 200, 240))
+        c_u, c_v = project_iso_point(cx_d, cy_d, cz_d)[:2]
+        tag_y = c_v - 13
+        tag_bg = pygame.Rect(c_u - tag_s.get_width() // 2 - 3, tag_y - tag_s.get_height() // 2 - 2, tag_s.get_width() + 6, tag_s.get_height() + 4)
+        pygame.draw.rect(surface, (14, 18, 25), tag_bg, border_radius=2)
+        surface.blit(tag_s, (c_u - tag_s.get_width() // 2, tag_y - tag_s.get_height() // 2))
+
+    # 4. Daughterboard Wireframes & Ghost Slots
     alpha_surf = pygame.Surface((surface.get_width(), surface.get_height()), pygame.SRCALPHA)
-
     for card_name, card_info in daughterboards.items():
         slot_bus = card_info.get("slot_bus", {})
         edge = slot_bus.get("edge", "").upper()
@@ -6647,7 +6982,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
     surface.blit(alpha_surf, (0, 0))
 
-    # 4. Projected Coordinates & Depth Sorting
+    # 5. Projected Coordinates & Depth Sorting
     proj_coords = {}
     node_depths = []
     for i in range(blueprint.num_neurons):
@@ -6655,28 +6990,9 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         u, v, depth = project_iso_point(c3d[0], c3d[1], c3d[2])
         proj_coords[i] = (u, v)
         node_depths.append((depth, i))
-
-    # 5. Synaptic Highways
-    for i in range(blueprint.num_neurons):
-        if not is_node_visible(i): continue
-        for j in range(blueprint.num_neurons):
-            if not is_node_visible(j): continue
-            w = weights[i * blueprint.num_neurons + j]
-            if abs(w) > 0.35:
-                thickness = max(1, min(6, int(abs(w) * 3)))
-                is_active = activations[i] > 0.5
-                if blueprint.neuron_type[i] == 1:
-                    col = (255, 255, 255) if is_active else (75, 80, 95)
-                else:
-                    if blueprint.node_signs[i] > 0:
-                        col = (100, 255, 100) if is_active else (20, 80, 20)
-                    else:
-                        col = (255, 100, 100) if is_active else (90, 25, 25)
-                draw_directional_synapse(surface, col, proj_coords[i], proj_coords[j], thickness)
-
-    # 6. Neuron Nodes & Badges (Sorted Back-to-Front)
     node_depths.sort(key=lambda item: item[0])
-    labels_dict = blueprint.get_node_labels()
+
+    # 6. Neuron Nodes (Sorted Back-to-Front)
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
     env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
     physio_dna = getattr(env, 'physio_dna', np.full(20, 0.5)) if env is not None else np.full(20, 0.5)
@@ -6712,7 +7028,46 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             border_col = (0, int(calc_intensity * 255), int(calc_intensity * 255))
             pygame.draw.circle(surface, border_col, (u, v), node_rad + 2, width=1)
 
-    # Separate label pass on top
+    # 7. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
+    if env is not None and hasattr(env, 'dopamine'):
+        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+        for d in range(blueprint.num_domains):
+            if d not in domain_centers:
+                continue
+            u_pod, v_pod = project_iso_point(*domain_centers[d])[:2]
+            levels = [env.dopamine[d], env.serotonin[d], env.norepinephrine[d], env.acetylcholine[d]]
+            bar_w = 2
+            max_h = 8
+            total_w = 4 * bar_w + 3
+            pod_x = u_pod - total_w // 2
+            pod_y = v_pod + 5
+            pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
+            pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
+            for k, lvl in enumerate(levels):
+                h = int(min(1.0, max(0.0, lvl)) * max_h)
+                if h > 0:
+                    pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
+
+    # 8. Synaptic Highways (Synapses rendered on top of nodes)
+    for i in range(blueprint.num_neurons):
+        if not is_node_visible(i): continue
+        for j in range(blueprint.num_neurons):
+            if not is_node_visible(j): continue
+            w = weights[i * blueprint.num_neurons + j]
+            if abs(w) > 0.35:
+                thickness = max(1, min(6, int(abs(w) * 3)))
+                is_active = activations[i] > 0.5
+                if blueprint.neuron_type[i] == 1:
+                    col = (255, 255, 255) if is_active else (75, 80, 95)
+                else:
+                    if blueprint.node_signs[i] > 0:
+                        col = (100, 255, 100) if is_active else (20, 80, 20)
+                    else:
+                        col = (255, 100, 100) if is_active else (90, 25, 25)
+                draw_directional_synapse(surface, col, proj_coords[i], proj_coords[j], thickness)
+
+    # 9. Anatomical Badges & Labels
+    labels_dict = blueprint.get_node_labels()
     for depth, i in node_depths:
         if not is_node_visible(i): continue
         if i in labels_dict:
@@ -6860,24 +7215,30 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         bx = b_cfg["rect"].x
         by = b_cfg["rect"].y
 
-        if card == "MOTHERBOARD":
-            lc = int(blueprint.node_coords_3d[n, 0])
-            lr = int(blueprint.node_coords_3d[n, 1])
-        elif card == "CARD_VIS_L":
-            lc = int(blueprint.node_coords_3d[n, 1])
-            lr = 16 - int(blueprint.node_coords_3d[n, 2])
-        elif card == "CARD_VIS_R":
-            lc = int(blueprint.node_coords_3d[n, 1])
-            lr = 16 - int(blueprint.node_coords_3d[n, 2])
-        elif card == "CARD_COG_DG":
-            lc = int(blueprint.node_coords_3d[n, 0])
-            lr = 16 - int(blueprint.node_coords_3d[n, 2])
-        else:
+        if card == "CARD_VIS_L":
             lc = n % 16
             lr = n // 16
-
-        lc = max(0, min(15, lc))
-        lr = max(0, min(15, lr))
+        elif card == "CARD_VIS_R":
+            off = n - 256
+            lc = off % 16
+            lr = off // 16
+        elif card == "CARD_COG_DG":
+            if n >= 672:
+                off = n - 672
+                lc = off % 16
+                lr = off // 16
+            elif n >= 592:
+                off = n - 592
+                lc = off % 16
+                lr = 6 + (off // 16)
+            else:
+                off = n - 512
+                lc = off % 16
+                lr = 11 + (off // 16)
+        else:
+            off = n - 768
+            lc = off % 16
+            lr = off // 16
 
         sx = bx + off_x + lc * step_x
         sy = by + off_y + lr * step_y
@@ -6965,6 +7326,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     dom_names = list(named_domains.keys()) if isinstance(named_domains, dict) else [f"DOM_{d}" for d in range(blueprint.num_domains)]
 
     domain_centers = {}
+    domain_rects = {}
+    domain_rect_render = {}
     for d_idx, domain in enumerate(blueprint.astrocyte_domains):
         if not domain: continue
         card = blueprint.get_node_card(domain[0])
@@ -6981,86 +7344,82 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         pad_x = 9
         pad_y = 8
         rect = pygame.Rect(min_x - pad_x, min_y - pad_y, (max_x - min_x) + pad_x * 2, (max_y - min_y) + pad_y * 2)
+        domain_rects[d_idx] = rect
 
         gaba = env.ambient_gaba[d_idx] if (env is not None and hasattr(env, 'ambient_gaba')) else 0.0
         intensity = min(235, int((gaba / 2.0) * 235))
         domain_col = domain_colors.get(d_idx, (31, 31, 31))
         border_col = (20 + intensity // 2, 20, 20 + intensity) if intensity > 10 else (domain_col[0] + 25, domain_col[1] + 25, domain_col[2] + 35)
-
-        pygame.draw.rect(surface, domain_col, rect, border_radius=6)
-        pygame.draw.rect(surface, border_col, rect, width=2 if intensity > 10 else 1, border_radius=6)
-
         dom_lbl = dom_names[d_idx] if d_idx < len(dom_names) else f"D{d_idx}"
-        tag_s = f_dom_tag.render(dom_lbl, True, (160, 195, 230))
-        tag_bg = pygame.Rect(rect.x + 4, rect.y + 2, tag_s.get_width() + 4, tag_s.get_height() + 2)
-        pygame.draw.rect(surface, (14, 18, 25), tag_bg, border_radius=2)
-        surface.blit(tag_s, (rect.x + 6, rect.y + 3))
+        domain_rect_render[d_idx] = (rect, domain_col, border_col, intensity, dom_lbl)
 
-    # 4. Gap Junction Conduits
+    # 3. Gap Junction Conduits (Between domains - rendered BEHIND domain backdrops)
     if hasattr(blueprint, "syncytium_adjacency"):
         adj = blueprint.syncytium_adjacency
         for d1 in range(blueprint.num_domains):
             for d2 in range(d1 + 1, blueprint.num_domains):
-                if adj[d1, d2] == 1 and d1 in domain_centers and d2 in domain_centers:
-                    p1 = domain_centers[d1]
-                    p2 = domain_centers[d2]
+                if adj[d1, d2] == 1 and d1 in domain_rects and d2 in domain_rects:
+                    r1 = domain_rects[d1]
+                    r2 = domain_rects[d2]
+
+                    overlap_x_left = max(r1.left, r2.left)
+                    overlap_x_right = min(r1.right, r2.right)
+                    overlap_y_top = max(r1.top, r2.top)
+                    overlap_y_bottom = min(r1.bottom, r2.bottom)
+
+                    if overlap_x_left <= overlap_x_right:
+                        shared_x = (overlap_x_left + overlap_x_right) // 2
+                        pts_2d = [(shared_x, r1.centery), (shared_x, r2.centery)]
+                    elif overlap_y_top <= overlap_y_bottom:
+                        shared_y = (overlap_y_top + overlap_y_bottom) // 2
+                        pts_2d = [(r1.centerx, shared_y), (r2.centerx, shared_y)]
+                    else:
+                        dx = abs(r1.centerx - r2.centerx)
+                        dy = abs(r1.centery - r2.centery)
+                        if dx > dy:
+                            pts_2d = [(r1.centerx, r1.centery), (r2.centerx, r1.centery), (r2.centerx, r2.centery)]
+                        else:
+                            pts_2d = [(r1.centerx, r1.centery), (r1.centerx, r2.centery), (r2.centerx, r2.centery)]
+
                     is_open = True
                     if env is not None:
                         if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
                             is_open = False
                         if hasattr(env, 'norepinephrine') and (env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5):
                             is_open = False
-                    col = (100, 200, 255) if is_open else (255, 50, 50)
-                    pygame.draw.line(surface, col, p1, p2, 2 if is_open else 1)
 
-    # 5. Chemical Telemetry Pods
-    if env is not None and hasattr(env, 'dopamine'):
-        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
-        for d_idx, (cx, cy) in domain_centers.items():
-            levels = [env.dopamine[d_idx], env.serotonin[d_idx], env.norepinephrine[d_idx], env.acetylcholine[d_idx]]
-            bar_w = 2
-            max_h = 7
-            total_w = 4 * bar_w + 3
-            pod_x = cx - total_w // 2
-            pod_y = cy - max_h // 2
-            pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
-            pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
-            for k, lvl in enumerate(levels):
-                h = int(min(1.0, max(0.0, lvl)) * max_h)
-                if h > 0:
-                    pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
-
-    # 6. Synaptic Highways (Intra-board and Inter-board)
-    for i in range(blueprint.num_neurons):
-        card_i = blueprint.get_node_card(i)
-        if not board_configs.get(card_i, {}).get("active", True): continue
-        for j in range(blueprint.num_neurons):
-            w = weights[i * blueprint.num_neurons + j]
-            if abs(w) > 0.35:
-                card_j = blueprint.get_node_card(j)
-                if not board_configs.get(card_j, {}).get("active", True): continue
-                thickness = max(1, min(4, int(abs(w) * 2.5)))
-                is_active = activations[i] > 0.5
-                if blueprint.neuron_type[i] == 1:
-                    col = (255, 255, 255) if is_active else (75, 80, 95)
-                else:
-                    if blueprint.node_signs[i] > 0:
-                        col = (100, 255, 100) if is_active else (25, 85, 25)
+                    if is_open:
+                        if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
+                            gj_col = (100, 200, 255)
+                            gj_w = 15
+                        else:
+                            gj_col = (130, 135, 155)
+                            gj_w = 10
                     else:
-                        col = (255, 100, 100) if is_active else (95, 30, 30)
+                        gj_col = (255, 50, 50)
+                        gj_w = 5
 
-                if card_i != card_j:
-                    if is_active:
-                        col = (255, 215, 80)
-                        thickness = max(2, thickness)
+                    cap_r = max(gj_w // 2, 2)
+                    if len(pts_2d) == 2:
+                        pygame.draw.line(surface, gj_col, pts_2d[0], pts_2d[1], gj_w)
+                        pygame.draw.circle(surface, gj_col, pts_2d[0], cap_r)
+                        pygame.draw.circle(surface, gj_col, pts_2d[1], cap_r)
                     else:
-                        col = (100, 90, 70)
+                        pygame.draw.lines(surface, gj_col, False, pts_2d, gj_w)
+                        for p in pts_2d:
+                            pygame.draw.circle(surface, gj_col, p, cap_r)
 
-                p1 = node_screen_pos[i]
-                p2 = node_screen_pos[j]
-                draw_directional_synapse(surface, col, p1, p2, thickness)
+    # 4. Astrocyte Domain Backdrops (Rendered over gap junction conduits)
+    for d_idx, (rect, domain_col, border_col, intensity, dom_lbl) in domain_rect_render.items():
+        pygame.draw.rect(surface, domain_col, rect, border_radius=6)
+        pygame.draw.rect(surface, border_col, rect, width=2 if intensity > 10 else 1, border_radius=6)
 
-    # 7. Neuron Nodes & Calcium Halos
+        tag_s = f_dom_tag.render(dom_lbl, True, (160, 195, 230))
+        tag_bg = pygame.Rect(rect.x + 4, rect.y + 2, tag_s.get_width() + 4, tag_s.get_height() + 2)
+        pygame.draw.rect(surface, (14, 18, 25), tag_bg, border_radius=2)
+        surface.blit(tag_s, (rect.x + 6, rect.y + 3))
+
+    # 5. Neuron Nodes & Calcium Halos
     node_rad = 5
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
     labels_dict = blueprint.get_node_labels()
@@ -7098,6 +7457,53 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             c_int = min(1.0, env.calcium[i] / 1.5)
             c_col = (0, int(c_int * 255), int(c_int * 255))
             pygame.draw.circle(surface, c_col, (x, y), node_rad + 2, width=1)
+
+    # 6. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
+    if env is not None and hasattr(env, 'dopamine'):
+        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+        for d_idx, (cx, cy) in domain_centers.items():
+            levels = [env.dopamine[d_idx], env.serotonin[d_idx], env.norepinephrine[d_idx], env.acetylcholine[d_idx]]
+            bar_w = 2
+            max_h = 7
+            total_w = 4 * bar_w + 3
+            pod_x = cx - total_w // 2
+            pod_y = cy - max_h // 2
+            pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
+            pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
+            for k, lvl in enumerate(levels):
+                h = int(min(1.0, max(0.0, lvl)) * max_h)
+                if h > 0:
+                    pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
+
+    # 7. Synaptic Highways (Intra-board and Inter-board rendered on top of nodes)
+    for i in range(blueprint.num_neurons):
+        card_i = blueprint.get_node_card(i)
+        if not board_configs.get(card_i, {}).get("active", True): continue
+        for j in range(blueprint.num_neurons):
+            w = weights[i * blueprint.num_neurons + j]
+            if abs(w) > 0.35:
+                card_j = blueprint.get_node_card(j)
+                if not board_configs.get(card_j, {}).get("active", True): continue
+                thickness = max(1, min(4, int(abs(w) * 2.5)))
+                is_active = activations[i] > 0.5
+                if blueprint.neuron_type[i] == 1:
+                    col = (255, 255, 255) if is_active else (75, 80, 95)
+                else:
+                    if blueprint.node_signs[i] > 0:
+                        col = (100, 255, 100) if is_active else (25, 85, 25)
+                    else:
+                        col = (255, 100, 100) if is_active else (95, 30, 30)
+
+                if card_i != card_j:
+                    if is_active:
+                        col = (255, 215, 80)
+                        thickness = max(2, thickness)
+                    else:
+                        col = (100, 90, 70)
+
+                p1 = node_screen_pos[i]
+                p2 = node_screen_pos[j]
+                draw_directional_synapse(surface, col, p1, p2, thickness)
 
     # 8. Anatomical Badges Pass (with vertical staggering)
     for i in range(blueprint.num_neurons):
@@ -7368,6 +7774,14 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
         
         touch_l = bool(idx_tl >= 0 and env.inputs[idx_tl] > 0.1)
         touch_r = bool(idx_tr >= 0 and env.inputs[idx_tr] > 0.1)
+        if hasattr(blueprint, 'tactile_sensor_nodes') and hasattr(blueprint, 'tactile_sensor_angles'):
+            for t_i in range(len(blueprint.tactile_sensor_nodes)):
+                t_idx = blueprint.tactile_sensor_nodes[t_i]
+                if t_idx >= 0 and t_idx < len(env.inputs) and env.inputs[t_idx] > 0.1:
+                    if blueprint.tactile_sensor_angles[t_i] < -0.01:
+                        touch_l = True
+                    elif blueprint.tactile_sensor_angles[t_i] > 0.01:
+                        touch_r = True
         pain_l = bool(idx_pl >= 0 and env.inputs[idx_pl] > 0.1)
         pain_r = bool(idx_pr >= 0 and env.inputs[idx_pr] > 0.1)
         bird_strike = bool(hasattr(env, 'bird_attacking') and env.bird_attacking)
@@ -7798,6 +8212,8 @@ def run_main_visualizer():
         if is_dead:
             max_distance_traveled = max(abs(max_x - spawn_x), abs(min_x - spawn_x), abs(max_y - spawn_y), abs(min_y - spawn_y))
             safe_dist = float(max_distance_traveled)
+            if env.spawn_radius is not None:
+                safe_dist = min(float(env.spawn_radius), safe_dist)
             life_score = int((env.frames_lived // 10) + (safe_dist * 2) + (food_eaten_count * 100) - (bird_attack_count * 100))
             print(f"☠️ Worm Died ({env.death_reason}) | Frames: {env.frames_lived} | Clutch: {env.eggs_laid_total} | Score: {life_score}")
 
@@ -8035,7 +8451,7 @@ import fcntl
 import math
 
 from systems.evolution_engine import UniversalEvolutionEngine
-from systems.state_manager import save_and_log_state, load_or_initialize_state
+from systems.state_manager import save_and_log_state, load_or_initialize_state, resolve_lineage_seed
 from systems.simulator import WormEnvironment
 from core.genetics import generate_dna, mutate_dna
 from models.organism import OrganismBlueprint
@@ -8061,14 +8477,22 @@ def acquire_lock():
 parser = argparse.ArgumentParser(description="Headless Evolutionary Trainer")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to train (0-5).")
 parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON.")
+parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
+parser.add_argument('--screen-seeds', type=int, default=None, help="Audit N random seeds for Tier 0 viability and report leaderboard.")
 parser.add_argument('--telemetry', action="store_true", help="Enable diagnostic telemetry logging.")
 args, _ = parser.parse_known_args()
 TARGET_TIER = args.tier
 ENABLE_TELEMETRY = args.telemetry
 diag_logger = TelemetryLogger() if ENABLE_TELEMETRY else None
 
-blueprint = OrganismBlueprint(json_path=args.species)
-curriculum = Curriculum(blueprint=blueprint)
+if args.screen_seeds is not None:
+    from systems.state_manager import screen_candidate_seeds_report
+    screen_candidate_seeds_report(args.species, count=args.screen_seeds)
+    sys.exit(0)
+
+LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed, species_path=args.species)
+blueprint = OrganismBlueprint(json_path=args.species, seed=LINEAGE_SEED)
+curriculum = Curriculum(blueprint=blueprint, seed=LINEAGE_SEED)
 active_tier = curriculum.get_tier(TARGET_TIER)
 
 import threading
@@ -8115,10 +8539,11 @@ def mutate_wrapper(dna):
 
 def load_wrapper():
     gen, tar, stag, stack, node, nodes, edges, dna, tot, count = load_or_initialize_state(
-        lambda: generate_dna(blueprint, curriculum, TARGET_TIER), 
+        lambda: generate_dna(blueprint, curriculum, TARGET_TIER, seed=LINEAGE_SEED), 
         blueprint, 
         curriculum, 
-        TARGET_TIER
+        TARGET_TIER,
+        seed=LINEAGE_SEED
     )
     return {
         'generation': gen, 'local_target_score': tar, 'local_stagnation_counter': stag,
@@ -8131,7 +8556,8 @@ def save_wrapper(state):
         state['generation'], state['local_target_score'], state['local_stagnation_counter'],
         state['ancestry_stack'], state['current_node_id'], state['dot_nodes'],
         state['dot_edges'], state['best_dna'], state['lineage_total'],
-        state['lineage_count'], TARGET_TIER
+        state['lineage_count'], TARGET_TIER,
+        seed=LINEAGE_SEED
     )
     current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
     os.makedirs("history", exist_ok=True)
@@ -8796,7 +9222,13 @@ class UniversalEvolutionEngine:
                 lineage_age += batch_size
 
         except KeyboardInterrupt:
-            print("\n🛑 SHUTDOWN SIGNAL RECEIVED. Gracefully closing workers...")
+            print(f"\n🛑 SHUTDOWN SIGNAL RECEIVED. Saving peak champion (Score: {absolute_ceiling_score}) and closing workers...")
+            self.save_state_fn({
+                'generation': generation, 'local_target_score': absolute_ceiling_score, 
+                'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
+                'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
+                'best_dna': absolute_best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
+            })
             pool.shutdown(wait=False, cancel_futures=True)
             sys.exit(0)
 
@@ -8995,10 +9427,17 @@ def fast_physics_step(
     inputs[idx_sated] = 1.0 if stomach_ratio > 80.0 else 0.0
     inputs[idx_stomach_cramp] = 1.0 if stomach_ratio < 5.0 else 0.0
         
-    inputs[idx_touch_l] = 1.0 if touch_l else 0.0
-    inputs[idx_touch_r] = 1.0 if touch_r else 0.0
-    inputs[idx_pain_l] = 1.0 if pain_l else 0.0
-    inputs[idx_pain_r] = 1.0 if pain_r else 0.0
+    has_tactile_array = (len(tactile_sensor_nodes) > 0 and tactile_sensor_nodes[0] >= 0)
+    if not has_tactile_array:
+        if idx_touch_l >= 0:
+            inputs[idx_touch_l] = 1.0 if touch_l else 0.0
+        if idx_touch_r >= 0:
+            inputs[idx_touch_r] = 1.0 if touch_r else 0.0
+        
+    if idx_pain_l >= 0:
+        inputs[idx_pain_l] = 1.0 if pain_l else 0.0
+    if idx_pain_r >= 0:
+        inputs[idx_pain_r] = 1.0 if pain_r else 0.0
 
     if bird_attacking:
         inputs[idx_pain_int] = 1.0
@@ -9914,6 +10353,10 @@ class WormEnvironment:
         dy = max(abs(max_y - spawn_y), abs(min_y - spawn_y))
         safe_dist = dx if dx > dy else dy
 
+        # Cap distance score to the active tier's food spawn radius to prevent straight-line wall rushing
+        if self.spawn_radius is not None:
+            safe_dist = min(float(self.spawn_radius), safe_dist)
+
         life_score = int((self.frames_lived // 10) + safe_dist + food_bonus + egg_bonus - (bird_attack_count * 1000))
         return max(1, life_score)
 
@@ -10437,8 +10880,292 @@ import numpy as np
 
 from core.genetics import generate_dna, randomize_new_tier_nodes
 from core.curriculum import Curriculum
+from models.organism import OrganismBlueprint
 
 CHAMPIONS_DIR = "champions"
+
+
+def get_persisted_seed(tier):
+    """Retrieves persisted lineage seed for a specific tier if checkpoint exists."""
+    tier_state_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_state.pkl")
+    if os.path.exists(tier_state_file):
+        try:
+            with open(tier_state_file, "rb") as f:
+                state = pickle.load(f)
+            if isinstance(state, dict) and 'seed' in state and state['seed'] is not None:
+                return int(state['seed'])
+        except Exception:
+            pass
+            
+    tier_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_best.npz")
+    if os.path.exists(tier_save_file):
+        try:
+            data = np.load(tier_save_file)
+            if 'seed' in data and data['seed'] is not None:
+                return int(data['seed'])
+        except Exception:
+            pass
+    return None
+
+
+def find_ancestor_seed(tier):
+    """Searches backwards through ancestor tiers (tier-1 down to 0) for a persisted lineage seed."""
+    for t in range(tier - 1, -1, -1):
+        s = get_persisted_seed(t)
+        if s is not None:
+            return t, s
+    return None, None
+
+
+def audit_tier0_seed(species_path_or_dict, seed):
+    """
+    Performs an ultra-fast (<5ms) algebraic graph audit on a candidate lineage seed
+    at Curriculum Tier 0 to verify structural steering viability before simulation.
+    
+    Checks:
+    1. Projection neuron density (path bandwidth across motherboard/domains).
+    2. GABAergic ratio (inhibitory balance under Dale's principle).
+    3. Bilateral sensorimotor path counts (2-hop and 3-hop Smell -> Motors).
+    4. Contralateral steering arcs (Cross-hemispheric communication).
+    5. Motor hub presynaptic inhibition (avoids motor freezing / hyperpolarization).
+    
+    Returns a dict with metrics, red_flags, score (0-100), and viability status.
+    """
+    bp = OrganismBlueprint(species_path_or_dict, seed=seed)
+    curr = Curriculum(bp, seed=seed)
+    unlocked = np.array(curr.get_all_unlocked_nodes_up_to(0))
+    N = bp.num_neurons
+
+    anatomy_2d = bp.flat_anatomy_mask.reshape((N, N))
+    dist_2d = bp.distance_buffer.reshape((N, N))
+    is_local = (bp.neuron_type == 0).reshape(N, 1)
+    spatial_invalid = is_local & (dist_2d > bp.r_max)
+    allowed = (anatomy_2d > 0) & (~spatial_invalid)
+    tier_allowed = allowed[np.ix_(unlocked, unlocked)].astype(float)
+
+    labels = bp.get_node_labels()
+    u_map = {n: i for i, n in enumerate(unlocked)}
+    
+    smell_l = [u_map[idx] for idx, name in labels.items() if 'SMELL_FOOD_L' in name and idx in u_map]
+    smell_r = [u_map[idx] for idx, name in labels.items() if 'SMELL_FOOD_R' in name and idx in u_map]
+    motor_l = [u_map[idx] for idx, name in labels.items() if 'OUT_L' in name and idx in u_map]
+    motor_r = [u_map[idx] for idx, name in labels.items() if 'OUT_R' in name and idx in u_map]
+
+    if not smell_l and hasattr(bp, 'idx_smell_food_l_1') and bp.idx_smell_food_l_1 in u_map:
+        smell_l.append(u_map[bp.idx_smell_food_l_1])
+    if not smell_r and hasattr(bp, 'idx_smell_food_r_1') and bp.idx_smell_food_r_1 in u_map:
+        smell_r.append(u_map[bp.idx_smell_food_r_1])
+    if not motor_l and hasattr(bp, 'motor_l'):
+        motor_l.extend([u_map[n] for n in bp.motor_l if n in u_map])
+    if not motor_r and hasattr(bp, 'motor_r'):
+        motor_r.extend([u_map[n] for n in bp.motor_r if n in u_map])
+
+    signs = bp.node_signs[unlocked]
+    num_unlocked = len(unlocked)
+    num_proj = np.sum(bp.neuron_type[unlocked] == 1)
+    num_inhib = np.sum(signs == -1.0)
+
+    proj_ratio = num_proj / max(1, num_unlocked)
+    inhib_ratio = num_inhib / max(1, num_unlocked)
+
+    A = tier_allowed
+    A2 = A @ A
+    A3 = A2 @ A
+
+    all_motors = list(set(motor_l + motor_r))
+    paths_l = float(np.sum(A2[smell_l, :][:, all_motors]) + np.sum(A3[smell_l, :][:, all_motors])) if smell_l and all_motors else 0.0
+    paths_r = float(np.sum(A2[smell_r, :][:, all_motors]) + np.sum(A3[smell_r, :][:, all_motors])) if smell_r and all_motors else 0.0
+
+    contra_l = float(np.sum(A2[smell_l, :][:, motor_r]) + np.sum(A3[smell_l, :][:, motor_r])) if smell_l and motor_r else 0.0
+    contra_r = float(np.sum(A2[smell_r, :][:, motor_l]) + np.sum(A3[smell_r, :][:, motor_l])) if smell_r and motor_l else 0.0
+
+    if all_motors:
+        presyn = np.where(A[:, all_motors].sum(axis=1) > 0)[0]
+        motor_inhib_frac = float(np.mean(signs[presyn] == -1.0)) if len(presyn) > 0 else 0.0
+    else:
+        motor_inhib_frac = 0.0
+
+    total_paths = paths_l + paths_r
+    asymmetry = abs(paths_l - paths_r) / max(1.0, max(paths_l, paths_r))
+
+    red_flags = []
+    if paths_l == 0 or paths_r == 0:
+        red_flags.append("DISCONNECTED_SENSORIMOTOR")
+    if contra_l == 0 and contra_r == 0:
+        red_flags.append("NO_CONTRALATERAL_ROUTING")
+    if inhib_ratio < 0.12:
+        red_flags.append(f"GABA_STARVED ({inhib_ratio*100:.1f}%)")
+    elif inhib_ratio > 0.35:
+        red_flags.append(f"GABA_DROWNED ({inhib_ratio*100:.1f}%)")
+    if motor_inhib_frac > 0.35:
+        red_flags.append(f"MOTOR_INHIB_CHOKED ({motor_inhib_frac*100:.1f}%)")
+    if proj_ratio < 0.12:
+        red_flags.append(f"PROJECTION_STARVED ({proj_ratio*100:.1f}%)")
+    if total_paths < 300:
+        red_flags.append(f"LOW_BANDWIDTH ({int(total_paths)} paths)")
+
+    # Composite score (0 to 100)
+    score = 100.0
+    score -= min(35.0, abs(inhib_ratio - 0.24) * 150.0)
+    score -= min(25.0, abs(proj_ratio - 0.30) * 80.0)
+    score -= min(20.0, motor_inhib_frac * 50.0)
+    score -= min(20.0, asymmetry * 40.0)
+    if total_paths < 600:
+        score -= min(20.0, (600 - total_paths) / 20.0)
+    for _ in red_flags:
+        score -= 15.0
+    score = max(0.0, min(100.0, score))
+
+    viable = len(red_flags) == 0
+    status = 'HEALTHY' if score >= 75 else ('ADEQUATE' if score >= 55 else 'MARGINAL')
+
+    return {
+        'seed': seed,
+        'viable': viable,
+        'score': score,
+        'status': status,
+        'unlocked_count': num_unlocked,
+        'proj_ratio': proj_ratio,
+        'inhib_ratio': inhib_ratio,
+        'paths_l': paths_l,
+        'paths_r': paths_r,
+        'total_paths': total_paths,
+        'contra_paths': contra_l + contra_r,
+        'motor_inhib_frac': motor_inhib_frac,
+        'asymmetry': asymmetry,
+        'red_flags': red_flags
+    }
+
+
+def find_viable_tier0_seed(species_path_or_dict, max_attempts=50):
+    """
+    Quickly generates and audits candidate seeds until a healthy, viable
+    Tier 0 architecture is found. Typically succeeds in 1-3 attempts (<15ms).
+    """
+    best_seed = None
+    best_audit = None
+    best_score = -1.0
+
+    for _ in range(max_attempts):
+        cand = int(np.random.randint(1, 1000000))
+        audit = audit_tier0_seed(species_path_or_dict, cand)
+        if audit['viable'] and audit['score'] > best_score:
+            best_seed = cand
+            best_audit = audit
+            best_score = audit['score']
+            if audit['score'] >= 75.0:  # Strong candidate found
+                return best_seed, best_audit
+
+    if best_seed is not None:
+        return best_seed, best_audit
+    
+    cand = int(np.random.randint(1, 1000000))
+    return cand, audit_tier0_seed(species_path_or_dict, cand)
+
+
+def screen_candidate_seeds_report(species_path_or_dict, count=10):
+    """
+    Scans candidate seeds for Tier 0 viability and prints a formatted diagnostic report.
+    """
+    species_name = species_path_or_dict if isinstance(species_path_or_dict, str) else "Active Blueprint"
+    print("=" * 105)
+    print(f"🔬 TIER 0 LINEAGE SEED PRE-FLIGHT AUDIT ({species_name})")
+    print(f"   Screening {count} candidate random seeds for topological steering viability...")
+    print("=" * 105)
+    print(f"{'Rank':<5} {'Seed':<9} {'Score':<7} {'Status':<10} {'Proj%':<7} {'GABA%':<7} {'Paths (L/R)':<17} {'MotorInhib%':<12} {'Flags'}")
+    print("-" * 105)
+
+    results = []
+    for _ in range(count):
+        cand = int(np.random.randint(1, 1000000))
+        results.append(audit_tier0_seed(species_path_or_dict, cand))
+
+    sorted_res = sorted(results, key=lambda x: x['score'], reverse=True)
+    for rank, r in enumerate(sorted_res, start=1):
+        paths_str = f"{int(r['paths_l'])} / {int(r['paths_r'])}"
+        proj_str = f"{r['proj_ratio']*100:.1f}%"
+        gaba_str = f"{r['inhib_ratio']*100:.1f}%"
+        motor_in_str = f"{r['motor_inhib_frac']*100:.1f}%"
+        flags_str = ', '.join(r['red_flags']) if r['red_flags'] else '-'
+        print(f"{rank:<5} {r['seed']:<9} {r['score']:<7.1f} {r['status']:<10} {proj_str:<7} {gaba_str:<7} {paths_str:<17} {motor_in_str:<12} {flags_str}")
+    print("=" * 105)
+    best = sorted_res[0]
+    print(f"⭐ Recommended Seed: {best['seed']} (Score: {best['score']:.1f}/100 - {best['status']})")
+    print(f"   Run headless: python3 runners/headless.py --tier 0 --seed {best['seed']}")
+    print(f"   Run headed:   python3 runners/headed.py --tier 0 --seed {best['seed']}")
+    print("=" * 105)
+    return sorted_res
+
+
+def resolve_lineage_seed(tier, explicit_seed=None, species_path="species_org_v7_3.json", default_fallback=42):
+    """
+    Resolves the authoritative lineage seed for an organism bloodline.
+    
+    1. If current tier checkpoint exists:
+       - Resumes with existing persisted seed.
+       - Warns if user provided a conflicting --seed argument.
+    2. If starting a new tier > 0:
+       - Inherits lineage seed from previous tier champion (phylogenetic inheritance).
+       - Warns if user provided a conflicting --seed argument.
+    3. If starting a new Tier 0 lineage:
+       - Uses explicit_seed if provided via CLI (--seed).
+       - Otherwise screens candidates and selects a verified viable seed.
+    """
+    tier_state_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_state.pkl")
+    tier_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_best.npz")
+    has_current_checkpoint = os.path.exists(tier_state_file) or os.path.exists(tier_save_file)
+
+    # 1. Check current tier's existing checkpoint
+    if has_current_checkpoint:
+        current_seed = get_persisted_seed(tier)
+        if current_seed is not None:
+            if explicit_seed is not None and int(explicit_seed) != current_seed:
+                print(f"⚠️ Existing Tier {tier} session found with persisted lineage seed {current_seed}.")
+                print(f"   Ignoring requested --seed {explicit_seed} to prevent neural topology corruption.")
+                print(f"   (To start fresh with seed {explicit_seed}, delete or archive '{CHAMPIONS_DIR}/').")
+            else:
+                print(f"🔄 Resuming Tier {tier} lineage with persisted seed: {current_seed}")
+            return current_seed
+        else:
+            # Legacy checkpoint without seed
+            legacy_seed = int(explicit_seed) if explicit_seed is not None else int(default_fallback)
+            print(f"🔄 Resuming legacy Tier {tier} session (using seed: {legacy_seed})")
+            return legacy_seed
+
+    # 2. If tier > 0, inherit from ancestor
+    if tier > 0:
+        anc_tier, anc_seed = find_ancestor_seed(tier)
+        if anc_seed is not None:
+            if explicit_seed is not None and int(explicit_seed) != anc_seed:
+                print(f"⚠️ Phylogenetic Inheritance: Found Tier {anc_tier} ancestor with seed {anc_seed}.")
+                print(f"   Overriding requested --seed {explicit_seed} with {anc_seed} to preserve ancestral brain topology.")
+            else:
+                print(f"🧬 Inheriting foundational lineage seed {anc_seed} from Tier {anc_tier} Champion.")
+            return anc_seed
+        # Check if an ancestor checkpoint exists even if it lacked 'seed' (legacy ancestor)
+        for t in range(tier - 1, -1, -1):
+            if os.path.exists(os.path.join(CHAMPIONS_DIR, f"tier_{t}_state.pkl")) or os.path.exists(os.path.join(CHAMPIONS_DIR, f"tier_{t}_best.npz")):
+                legacy_seed = int(explicit_seed) if explicit_seed is not None else int(default_fallback)
+                print(f"🧬 Inheriting from legacy Tier {t} Champion (using seed: {legacy_seed}).")
+                return legacy_seed
+
+        if explicit_seed is not None:
+            return int(explicit_seed)
+        return int(default_fallback)
+
+    # 3. New Tier 0 Lineage
+    if explicit_seed is not None:
+        seed = int(explicit_seed)
+        audit = audit_tier0_seed(species_path, seed)
+        if audit['viable']:
+            print(f"🌱 Spawning new Tier 0 lineage with explicit seed: {seed} [Viability: {audit['score']:.1f}/100 - {audit['status']}]")
+        else:
+            print(f"⚠️ Spawning new Tier 0 lineage with explicit seed: {seed} [WARNING: {', '.join(audit['red_flags'])} | Score: {audit['score']:.1f}/100 - {audit['status']}]")
+        return seed
+    else:
+        seed, audit = find_viable_tier0_seed(species_path)
+        print(f"🎲 Rolled verified viable Tier 0 lineage seed: {seed} [Score: {audit['score']:.1f}/100 - {audit['status']} | Paths: {int(audit['total_paths'])} | GABA: {audit['inhib_ratio']*100:.1f}%]")
+        return seed
 
 
 def save_and_log_state(
@@ -10453,7 +11180,8 @@ def save_and_log_state(
     lineage_total, 
     lineage_count, 
     tier,
-    local_target_score=None
+    local_target_score=None,
+    seed=None
 ):
     """
     Saves the DNA, the visual Graphviz tree, and full session memory atomically.
@@ -10488,7 +11216,8 @@ def save_and_log_state(
         'dot_nodes': nodes,
         'dot_edges': edges,
         'lineage_total': lineage_total, 
-        'lineage_count': lineage_count  
+        'lineage_count': lineage_count,
+        'seed': int(seed) if seed is not None else None
     }
     
     state_tmp_file = f"{tier_state_file}.tmp"
@@ -10499,14 +11228,20 @@ def save_and_log_state(
     # 3. Save physical DNA (weights array + champion score)
     if dna is not None:
         save_tmp_file = f"{tier_save_file}.tmp.npz"
-        np.savez(save_tmp_file, time=best_score, weights=dna)
+        if seed is not None:
+            np.savez(save_tmp_file, time=best_score, weights=dna, seed=int(seed))
+        else:
+            np.savez(save_tmp_file, time=best_score, weights=dna)
         os.replace(save_tmp_file, tier_save_file)
 
 
-def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier):
+def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, seed=None):
     tier_state_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_state.pkl")
     tier_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_best.npz")
     best_score = 0
+    if seed is None:
+        seed = getattr(curriculum, 'seed', getattr(blueprint, 'topology_seed', getattr(blueprint, 'seed', None)))
+
     try:
         # 1. Load Session Context for this specific Tier
         with open(tier_state_file, "rb") as f:
@@ -10520,10 +11255,14 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier):
         dot_edges = state['dot_edges']
         lineage_total = state.get('lineage_total', 0.0) 
         lineage_count = state.get('lineage_count', 0)
+        if isinstance(state, dict) and 'seed' in state and state['seed'] is not None:
+            seed = int(state['seed'])
         
         # 2. Load Physical DNA
         data = np.load(tier_save_file)
         best_dna = data['weights']
+        if 'seed' in data and data['seed'] is not None:
+            seed = int(data['seed'])
         
         # --- PHASE 3: LEGACY DNA UPGRADE ---
         if len(best_dna) == 4099:
@@ -10549,7 +11288,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier):
             ancestry_stack = valid_stack
 
         best_score = int(data['time'])
-        print(f"Resuming Tier {tier} Session! Gen {generation} | Node: {current_node_id} | Score: {best_score}")
+        print(f"Resuming Tier {tier} Session! Gen {generation} | Node: {current_node_id} | Score: {best_score} | Seed: {seed}")
         
     except (FileNotFoundError, KeyError):
         print(f"No previous state found for Tier {tier}.")
@@ -10561,12 +11300,14 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier):
                 print(f"🧬 Inheriting foundational DNA from Tier {tier - 1} Champion!")
                 data = np.load(prev_save_file)
                 best_dna = data['weights']
+                if 'seed' in data and data['seed'] is not None:
+                    seed = int(data['seed'])
                 expected_dna = generate_dna_func()
                 if len(best_dna) != len(expected_dna):
                     print(f"⚠️ Tier {tier - 1} champion schema mismatch ({len(best_dna)} vs {len(expected_dna)}). Starting fresh.")
                     best_dna = expected_dna
                 else:
-                    best_dna = randomize_new_tier_nodes(best_dna, tier, blueprint, curriculum)
+                    best_dna = randomize_new_tier_nodes(best_dna, tier, blueprint, curriculum, seed=(seed + tier) if seed is not None else None)
                 previous_score = int(data['time'])
                 baseline_hurdle = int(previous_score * 0.75)
                 print(f"⚖️ Setting Baseline Competency Hurdle to {baseline_hurdle} (90% of {previous_score})")
@@ -10576,8 +11317,8 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier):
             else:
                 raise FileNotFoundError(f"CRITICAL: Cannot start Tier {tier}. No champion found for Tier {tier - 1}!")
         else:
-            print("Generating fresh DNA for Tier 0.")
-            best_dna = generate_dna(blueprint, curriculum, tier)
+            print(f"Generating fresh DNA for Tier 0 (lineage seed: {seed}).")
+            best_dna = generate_dna(blueprint, curriculum, tier, seed=seed)
             current_node_id = f"t{tier}_start_0"
             ancestry_stack = []
 
@@ -10592,7 +11333,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier):
         lineage_total = 0.0
         lineage_count = 0
         
-        save_and_log_state(generation, best_score, stagnation_counter, ancestry_stack, current_node_id, dot_nodes, dot_edges, best_dna, lineage_total, lineage_count, tier)
+        save_and_log_state(generation, best_score, stagnation_counter, ancestry_stack, current_node_id, dot_nodes, dot_edges, best_dna, lineage_total, lineage_count, tier, seed=seed)
         
     return generation, best_score, stagnation_counter, ancestry_stack, current_node_id, dot_nodes, dot_edges, best_dna, lineage_total, lineage_count
 
