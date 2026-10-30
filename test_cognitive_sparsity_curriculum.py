@@ -280,9 +280,89 @@ def test_vesicular_zinc_postsynaptic_antagonism():
     )
     print("  ✅ Vesicular zinc non-competitively antagonizes postsynaptic excitation.")
 
+def test_domain_local_pv_basket_shunting_invariants():
+    print("\n" + "=" * 65)
+    print("🧪 5. DOMAIN-LOCAL PV+ BASKET SHUNTING & ZERO PHANTOM GABA LEAK")
+    print("=" * 65)
+    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    b = make_test_buffers(blueprint)
+    b["stomach"][0] = 0.0  # orexin_level = 1.0 -> zero background uniform noise
+
+    p_act_thresh = b["physio_dna"][10]  # 0.40
+    core1_dom = blueprint.domain_map["CORE1"]
+    core2_dom = blueprint.domain_map["CORE2"]
+
+    core1_dg = [n for n in blueprint.astrocyte_domains[core1_dom] if blueprint.node_biophysics_type[n] == 3]
+    core2_dg = [n for n in blueprint.astrocyte_domains[core2_dom] if blueprint.node_biophysics_type[n] == 3]
+
+    # Pre-load high pre-existing fatigue (0.58, near 0.60 cap) on a low-drive CORE1 cell
+    # and on an unstimulated CORE2 control cell to verify shunting never corrupts fatigue
+    shunted_c1 = core1_dg[-1]
+    control_c2 = core2_dg[-1]
+    b["neuron_fatigue"][shunted_c1] = 0.58
+    b["neuron_fatigue"][control_c2] = 0.58
+
+    # Flood all 32 CORE1 mature GCs (2.5 for first 31 cells, 1.9 for shunted_c1 so it crosses
+    # threshold 0.72 + fatigue but loses local PV+ competition)
+    for n in core1_dg[:-1]:
+        b["inputs"][n] = 2.50
+    b["inputs"][shunted_c1] = 1.90
+
+    # Simultaneously stimulate a SINGLE resurrected novel abGC in CORE2 with a weak
+    # novel cue (0.45 > 0.85 * 0.40 = 0.34, far below CORE1's 2.50 drive)
+    novel_abgc_c2 = core2_dg[0]
+    b["resurrected_nodes"][novel_abgc_c2] = True
+    b["inputs"][novel_abgc_c2] = p_act_thresh * 1.12  # 0.448
+
+    run_step(b, blueprint, frames_lived=350)
+
+    active_c1 = int(np.sum(b["activations"][core1_dg] > 0.0))
+    active_c2 = int(np.sum(b["activations"][core2_dg] > 0.0))
+
+    print(f"  CORE1 Active (flooded 32 GCs) : {active_c1} / {len(core1_dg)} (<= 3 expected)")
+    print(f"  CORE2 Novel abGC Activation   : {b['activations'][novel_abgc_c2]:.1f} (1.0 expected)")
+    print(f"  CORE1 Post-Step Ambient GABA  : {b['ambient_gaba'][core1_dom]:.4f} (expected {active_c1 * 0.08:.4f})")
+    print(f"  CORE1 Shunted Cell Fatigue    : {b['neuron_fatigue'][shunted_c1]:.4f} vs Control {b['neuron_fatigue'][control_c2]:.4f}")
+
+    # 1. Cross-domain independence: CORE1 flood must NOT silence CORE2's novel abGC
+    assert 0 < active_c1 <= int(len(core1_dg) * 0.10), f"CORE1 exceeded local 10% ceiling: {active_c1}"
+    assert b["activations"][novel_abgc_c2] == 1.0 and active_c2 == 1, (
+        "Cross-domain leak! CORE1 flood silenced CORE2's weak novel abGC cue!"
+    )
+
+    # 2. Zero phantom neurotransmitter leak: GABA & adenosine match strictly surviving spikes
+    assert abs(b["ambient_gaba"][core1_dom] - (active_c1 * 0.08)) < 1e-9, (
+        f"Phantom GABA leak detected: got {b['ambient_gaba'][core1_dom]:.4f}, expected {active_c1 * 0.08:.4f}"
+    )
+
+    # 3. Zero pre-existing fatigue corruption on shunted cells
+    assert b["activations"][shunted_c1] == 0.0, "Expected weaker CORE1 cell to be shunted"
+    assert abs(b["neuron_fatigue"][shunted_c1] - b["neuron_fatigue"][control_c2]) < 1e-9, (
+        f"Shunted cell fatigue corrupted: {b['neuron_fatigue'][shunted_c1]} != {b['neuron_fatigue'][control_c2]}"
+    )
+
+    # 4. Intra-domain suprathreshold excess priority (signal_in - dg_threshold):
+    # Inside CORE1, 10 mature GCs (thresh=0.72) get input=1.15 (excess=0.43), while 1 local
+    # resurrected abGC (thresh=0.34) gets lower raw input=1.00 (higher excess=0.66).
+    b2 = make_test_buffers(blueprint)
+    b2["stomach"][0] = 0.0
+    local_abgc_c1 = core1_dg[0]
+    b2["resurrected_nodes"][local_abgc_c1] = True
+    b2["inputs"][local_abgc_c1] = 1.00  # raw=1.00, thresh=0.34 -> excess=0.66
+    for n in core1_dg[1:11]:
+        b2["inputs"][n] = 1.15          # raw=1.15, thresh=0.72 -> excess=0.43
+
+    run_step(b2, blueprint, frames_lived=350)
+    print(f"  Intra-CORE1 abGC (raw=1.00, excess=0.66 vs mature raw=1.15, excess=0.43): act={b2['activations'][local_abgc_c1]:.1f}")
+    assert b2["activations"][local_abgc_c1] == 1.0, (
+        "Hyper-excitable abGC with higher suprathreshold excess should win local PV+ competition!"
+    )
+    print("  ✅ Domain-local PV+ shunting, abGC novelty preservation, and zero phantom GABA leak verified.")
+
 if __name__ == "__main__":
     test_tier0_sparse_unlocked_cohort()
     test_tier_scaling_sparsity_convergence()
     test_dg_and_mc_feedback_ambient_gaba()
     test_vesicular_zinc_postsynaptic_antagonism()
+    test_domain_local_pv_basket_shunting_invariants()
     print("\n🎉 ALL COGNITIVE SPARSITY & CURRICULUM INTEGRATION TESTS PASSED!")
