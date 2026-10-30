@@ -286,11 +286,12 @@ def test_domain_local_pv_basket_shunting_invariants():
     print("=" * 65)
     blueprint = OrganismBlueprint("species_org_v7_3.json")
     b = make_test_buffers(blueprint)
-    b["stomach"][0] = 0.0  # orexin_level = 1.0 -> zero background uniform noise
+    b["satiety_ghrelin"][0] = 1.0
+    b["satiety_leptin"][0] = 0.0  # orexin_level = 1.0 -> zero background uniform noise
 
     p_act_thresh = b["physio_dna"][10]  # 0.40
-    core1_dom = blueprint.domain_map["CORE1"]
-    core2_dom = blueprint.domain_map["CORE2"]
+    dg_doms = np.where(blueprint.dg_domains_mask)[0]
+    core1_dom, core2_dom = int(dg_doms[0]), int(dg_doms[1])
 
     core1_dg = [n for n in blueprint.astrocyte_domains[core1_dom] if blueprint.node_biophysics_type[n] == 3]
     core2_dg = [n for n in blueprint.astrocyte_domains[core2_dom] if blueprint.node_biophysics_type[n] == 3]
@@ -345,7 +346,8 @@ def test_domain_local_pv_basket_shunting_invariants():
     # Inside CORE1, 10 mature GCs (thresh=0.72) get input=1.15 (excess=0.43), while 1 local
     # resurrected abGC (thresh=0.34) gets lower raw input=1.00 (higher excess=0.66).
     b2 = make_test_buffers(blueprint)
-    b2["stomach"][0] = 0.0
+    b2["satiety_ghrelin"][0] = 1.0
+    b2["satiety_leptin"][0] = 0.0
     local_abgc_c1 = core1_dg[0]
     b2["resurrected_nodes"][local_abgc_c1] = True
     b2["inputs"][local_abgc_c1] = 1.00  # raw=1.00, thresh=0.34 -> excess=0.66
