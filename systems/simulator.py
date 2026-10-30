@@ -289,10 +289,16 @@ def fast_physics_step(
             worm_health[0] = min(100.0, worm_health[0] + 0.05)
             stomach[0] = max(0.0, stomach[0] - 0.1)
 
+    is_awake_motor = (vlpo_state[0] == 0)
     total_muscle_exertion = 0.0
     for idx in range(len(motor_nodes)):
         m_node = motor_nodes[idx]
-        total_muscle_exertion += abs(activations[m_node])
+        if is_awake_motor and allowed_node_mask[m_node] and neuron_health[m_node] > 0.0:
+            twitch_onset = (0.65 if refractory_timers[m_node] == 0.0 else 0.22) * abs(activations[m_node])
+            m_tension = min(1.0, max(calcium[m_node] / 0.90, twitch_onset))
+        else:
+            m_tension = 0.0
+        total_muscle_exertion += m_tension
 
     MUSCLE_ATP_COST = 0.5 
     stomach[0] = max(0.0, stomach[0] - (total_muscle_exertion * MUSCLE_ATP_COST))
@@ -362,17 +368,32 @@ def fast_physics_step(
 
     next_motor_l = 0.0
     for m in motor_l_indices:
+        if is_awake_motor and allowed_node_mask[m] and neuron_health[m] > 0.0:
+            twitch_onset = (0.65 if refractory_timers[m] == 0.0 else 0.22) * activations[m]
+            m_tension = min(1.0, max(calcium[m] / 0.90, twitch_onset))
+        else:
+            m_tension = 0.0
         damping = max(0.0, 1.0 - (serotonin[node_to_domain[m]] * 0.5))
-        next_motor_l += activations[m] * damping
+        next_motor_l += m_tension * damping
 
     next_motor_r = 0.0
     for m in motor_r_indices:
+        if is_awake_motor and allowed_node_mask[m] and neuron_health[m] > 0.0:
+            twitch_onset = (0.65 if refractory_timers[m] == 0.0 else 0.22) * activations[m]
+            m_tension = min(1.0, max(calcium[m] / 0.90, twitch_onset))
+        else:
+            m_tension = 0.0
         damping = max(0.0, 1.0 - (serotonin[node_to_domain[m]] * 0.5))
-        next_motor_r += activations[m] * damping
+        next_motor_r += m_tension * damping
 
     next_bite_power = 0.0
     if has_bite_actuator:
-        next_bite_power = activations[idx_bite] * bite_force
+        if is_awake_motor and allowed_node_mask[idx_bite] and neuron_health[idx_bite] > 0.0:
+            bite_twitch = (0.65 if refractory_timers[idx_bite] == 0.0 else 0.22) * activations[idx_bite]
+            bite_tension = min(1.0, max(calcium[idx_bite] / 0.90, bite_twitch))
+        else:
+            bite_tension = 0.0
+        next_bite_power = bite_tension * bite_force
     else:
         next_bite_power = 1.0
 

@@ -732,7 +732,10 @@ def brain_step(
     for idx_n in range(num_neurons):
         d_n = node_to_domain[idx_n]
         if motor_domain_mask[d_n]:
-            motor_activity += abs(activations[idx_n])
+            if protected_nodes_mask[idx_n]:
+                motor_activity += max(abs(activations[idx_n]), min(1.0, calcium[idx_n] / 0.72))
+            else:
+                motor_activity += abs(activations[idx_n])
 
     cd_suppression = min(1.0, motor_activity * 0.15)
 
@@ -747,7 +750,7 @@ def brain_step(
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
 
         # Analog Photoreceptors (b_type == 1) do not have a refractory lockout period;
-        # Spiking sensory & interoceptive transducers (is_sensory) use drive-modulated refractory intervals for frequency rate-coding.
+        # Spiking sensory, interoceptive, and alpha-motoneuron effectors use drive-modulated refractory intervals for frequency rate-coding.
         if b_type != 1 and refractory_timers[i] > 0:
             continue
         if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
@@ -776,8 +779,9 @@ def brain_step(
             # exempt from cortical global inhibition, presynaptic A1 attenuation, and phantom baseline noise
             signal_in = inputs[i]
         elif is_motor:
-            # Neuromuscular Motor Actuators: Peripheral effectors exempt from cortical global inhibition and presynaptic A1 attenuation
-            signal_in = inputs[i] + (noise_val * 0.5)
+            # Neuromuscular Alpha-Motoneuron Effectors: Exempt from cortical global inhibition,
+            # presynaptic A1 attenuation, and phantom baseline noise to prevent spontaneous resting twitches
+            signal_in = inputs[i]
         else:
             signal_in = (inputs[i] + noise_val - inhibition) * a1_attenuation
         
@@ -1023,25 +1027,30 @@ def brain_step(
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
             if is_sensory:
                 effective_thresh = 0.05
+            elif is_motor:
+                effective_thresh = 0.15 + (neuron_fatigue[i] * 0.25)
             else:
                 effective_thresh = p_act_thresh + neuron_fatigue[i]
 
             if signal_in > effective_thresh:
                 next_activations[i] = 1.0
-                # Sensory & interoceptive transducers rate-code via drive-modulated refractory intervals;
-                # Motor neurons have a 1-frame repolarization refractory lockout;
+                # Sensory, interoceptive, and alpha-motoneuron units rate-code via drive-modulated refractory intervals;
                 # Inhibitory interneurons transition to fast-spiking precision in adulthood.
                 if is_sensory:
                     skip_frames = int(6.0 * (1.0 - min(1.0, signal_in)))
                     refractory_timers[i] = float(skip_frames + 1) if skip_frames > 0 else 0.0
                 elif is_motor:
-                    refractory_timers[i] = 1.0
+                    norm_drive = min(1.0, max(0.0, (signal_in - effective_thresh) / 0.90))
+                    skip_frames = int(5.99 * (1.0 - norm_drive))
+                    refractory_timers[i] = float(skip_frames + 1) if skip_frames > 0 else 0.0
                 elif node_signs[i] < 0.0:
                     refractory_timers[i] = 1.0 + (1.0 * thprog_level)
                 else:
                     refractory_timers[i] = 2.0 
 
-                if not is_sensory:
+                if is_motor:
+                    neuron_fatigue[i] = min(0.30, neuron_fatigue[i] + 0.02)
+                elif not is_sensory:
                     neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
                 if not is_asleep and not is_sensory:
                     adenosine_pool[d] += 0.05
@@ -1624,6 +1633,8 @@ def brain_step(
                 next_activations[i] = 0.0
                 activations[i] = 0.0
                 signals[i] = 0.0
+                if protected_nodes_mask[i]:
+                    calcium[i] = 0.0
             else:
                 activations[i] = next_activations[i]
                 total_activity += activations[i]

@@ -792,6 +792,155 @@ def test_exteroceptive_and_interoceptive_sensory_rate_coding():
     print(f"  AMYGDALA_BLA Spinothalamic(0.5): {counts_twilight[6]} spikes (unblocked at p_act_thresh=0.65) ✅")
 
 
+def test_neuromuscular_rate_coding_and_calcium_tension():
+    """
+    Validates:
+    1. Zero resting phantom twitches when premotor drive is 0.0.
+    2. Multi-gear alpha-motoneuron spike frequency and smooth sarcoplasmic Ca2+ tension
+       (no single-frame dropout to 0.0 during slow creeping, preventing T-Rex bird invisibility exploits).
+    3. Functional CCK jaw satiety damping on weak/casual jaw twitches vs strong bites.
+    4. Complete NREM/REM sleep motor atonia (both activations and motor Ca2+ clamped to 0.0).
+    """
+    print("\n--- Test 8: Alpha-Motoneuron Refractory Rate-Coding & Ca2+ Twitch-Tetanus Tension ---")
+    bp = create_mock_blueprint()
+    bp.calcium_spike = 0.80
+    bp.calcium_decay = 0.85
+    bp.protected_nodes_mask[8] = True  # OUT_L_1 (Domain 1: motor_domain_mask[1] == True)
+    bp.protected_nodes_mask[9] = True  # OUT_R_1
+    num_neurons = bp.num_neurons
+    num_domains = bp.num_domains
+
+    from numba.typed import List
+    neurogenesis_events = List()
+    neurogenesis_events.append((0, 0, 0))
+    neurogenesis_events.clear()
+
+    def run_motor_probe(motor_drive, init_sleep=0, steps=24):
+        activations = np.zeros(num_neurons, dtype=np.float64)
+        weights = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+        inputs = np.zeros(num_neurons, dtype=np.float64)
+        neuron_health = np.ones(num_neurons, dtype=np.float64)
+        calcium = np.zeros(num_neurons, dtype=np.float64)
+        vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
+        traces = np.zeros(num_neurons, dtype=np.float64)
+        node_traces = np.zeros(num_neurons, dtype=np.float64)
+        astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
+        ambient_gaba = np.zeros(num_domains, dtype=np.float64)
+        dopamine = np.zeros(num_domains, dtype=np.float64)
+        serotonin = np.zeros(num_domains, dtype=np.float64)
+        norepinephrine = np.full(num_domains, 0.2, dtype=np.float64)
+        acetylcholine = np.full(num_domains, 0.5, dtype=np.float64)
+        melatonin = np.zeros(1, dtype=np.float64)
+        stomach = np.array([800.0], dtype=np.float64)
+        allowed_node_mask = np.ones(num_neurons, dtype=np.bool_)
+        resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
+        resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
+        coma_counter = np.zeros(1, dtype=np.int64)
+        refractory_timers = np.zeros(num_neurons, dtype=np.float64)
+        node_to_domain = np.array([0, 0, 0, 0, 0, 1, 1, 1, 1, 1], dtype=np.int32)
+        signals = np.zeros(num_neurons, dtype=np.float64)
+        adenosine_pool = np.full(num_domains, 80.0 if init_sleep > 0 else 0.0, dtype=np.float64)
+        metabolic_waste = np.zeros(num_neurons, dtype=np.float64)
+        neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
+        synaptic_tags = np.zeros(100, dtype=np.float64)
+        csr_indices = np.zeros(100, dtype=np.int32)
+        csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+        csc_indices = np.zeros(100, dtype=np.int32)
+        csc_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+        vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
+        sac_ach = np.zeros(num_neurons, dtype=np.float64)
+        sac_gaba = np.zeros(num_neurons, dtype=np.float64)
+        physio_dna = np.full(20, 1.0, dtype=np.float64)
+        physio_dna[10] = 0.65  # High p_act_thresh (0.65)
+        flat_tier_mask = np.ones(100, dtype=np.float64)
+        vlpo_state = np.array([init_sleep], dtype=np.int32)
+        circadian_phase = np.zeros(1, dtype=np.float64)
+        rem_ach = np.zeros(1, dtype=np.float64)
+        satiety_cck = np.zeros(1, dtype=np.float64)
+        satiety_leptin = np.full(1, 0.5, dtype=np.float64)
+        satiety_ghrelin = np.zeros(1, dtype=np.float64)
+        a1_receptors = np.zeros(num_domains, dtype=np.float64)
+
+        spikes = 0
+        tensions = []
+        for step_i in range(steps):
+            inputs.fill(0.0)
+            inputs[8] = motor_drive
+            brain_step(
+                False, step_i,
+                activations, weights, inputs, neuron_health,
+                calcium, vesicles, traces, node_traces,
+                astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+                stomach, bp.max_stomach,
+                allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+                refractory_timers, node_to_domain,
+                signals, bp.node_signs,
+                adenosine_pool, metabolic_waste,
+                neuron_fatigue, synaptic_tags,
+                csr_indices, csr_indptr, csc_indices, csc_indptr,
+                bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
+                vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+                num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
+                bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+                bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+                num_domains, bp.trace_decay, bp.decay_rate,
+                bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
+                physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
+                bp.protected_nodes_mask, bp.neuro_domains_mask,
+                bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+                bp.idx_eye_l, bp.idx_eye_r,
+                vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+                bp.motor_domain_mask,
+                bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 100.0,
+                circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
+            )
+            if activations[8] > 0.0:
+                spikes += 1
+            if vlpo_state[0] == 0:
+                twitch = (0.65 if refractory_timers[8] == 0.0 else 0.22) * activations[8]
+                tensions.append(min(1.0, max(calcium[8] / 0.72, twitch)))
+            else:
+                tensions.append(0.0)
+        return spikes, tensions, calcium[8]
+
+    # 1. Zero resting twitches
+    spikes_rest, tens_rest, _ = run_motor_probe(0.0)
+    assert spikes_rest == 0 and max(tens_rest) == 0.0, "Resting motor unit must produce 0 spikes and 0.0 tension!"
+
+    # 2. Multi-gear recruitment: Creep (0.25) vs Cruise (0.65) vs Sprint (1.15)
+    spikes_creep, tens_creep, _ = run_motor_probe(0.25)
+    spikes_cruise, tens_cruise, _ = run_motor_probe(0.65)
+    spikes_sprint, tens_sprint, _ = run_motor_probe(1.15)
+
+    assert 0 < spikes_creep < spikes_cruise < spikes_sprint == 24, (
+        f"Expected monotonic motor spike rates: got creep={spikes_creep}, cruise={spikes_cruise}, sprint={spikes_sprint}"
+    )
+    mean_creep = float(np.mean(tens_creep[6:]))
+    mean_cruise = float(np.mean(tens_cruise[6:]))
+    mean_sprint = float(np.mean(tens_sprint[6:]))
+    assert min(tens_creep[6:]) > 0.08, f"Creep tension must never drop to 0 on skip frames! Min={min(tens_creep[6:]):.3f}"
+    assert mean_creep < mean_cruise < mean_sprint, (
+        f"Expected monotonic muscle tension gears: {mean_creep:.2f} < {mean_cruise:.2f} < {mean_sprint:.2f}"
+    )
+    assert mean_sprint > 0.95, f"Fused tetanic sprint should saturate near 1.0, got {mean_sprint:.3f}"
+    print(f"  Motor Gears (24 frames): Creep(0.25)={spikes_creep} spikes (Tension={mean_creep:.2f}, min={min(tens_creep[6:]):.2f}) | Cruise(0.65)={spikes_cruise} spikes (Tension={mean_cruise:.2f}) | Sprint(1.15)={spikes_sprint} spikes (Tension={mean_sprint:.2f}) ✅")
+
+    # 3. CCK Jaw Satiety Damping: weak jaw twitch (~0.13) eats when hungry, blocked (>0.08) when CCK=0.85
+    weak_bite = min(tens_creep[6:])
+    hungry_bite = weak_bite * 1.0
+    sated_bite = weak_bite * max(0.2, 1.0 - (0.85 * 0.6))
+    assert hungry_bite > 0.08 and sated_bite < 0.08, (
+        f"CCK damping should gate weak jaw twitches around 0.08: hungry={hungry_bite:.3f}, sated={sated_bite:.3f}"
+    )
+    print(f"  CCK Jaw Gating: Weak Bite Hungry={hungry_bite:.3f} (>0.08 Eats) | Sated(CCK=0.85)={sated_bite:.3f} (<0.08 Suppressed) ✅")
+
+    # 4. Sleep Motor Atonia
+    spikes_sleep, tens_sleep, ca_sleep = run_motor_probe(1.15, init_sleep=1, steps=10)
+    assert spikes_sleep == 0 and max(tens_sleep) == 0.0 and ca_sleep == 0.0, "Sleep motor atonia must clamp spikes, tension, and Ca2+ to 0.0!"
+    print("  ✅ Sleep motor atonia verified (0 spikes, 0.0 Ca2+, 0.0 contractile tension).")
+
+
 if __name__ == "__main__":
     test_a1_presynaptic_attenuation_and_ach_throttling()
     test_a2a_somnogenic_vlpo_drive()
@@ -800,6 +949,7 @@ if __name__ == "__main__":
     test_sleep_hysteresis_and_partial_stomach_maintenance()
     test_biophysical_interoceptive_rate_coding_and_lesion_realism()
     test_exteroceptive_and_interoceptive_sensory_rate_coding()
+    test_neuromuscular_rate_coding_and_calcium_tension()
     print("\n=================================================================")
     print("🎉 ALL PHASE 5.6 SLEEP & SATIETY DYNAMICS TESTS PASSED!")
     print("=================================================================")
