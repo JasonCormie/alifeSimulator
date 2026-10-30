@@ -325,7 +325,10 @@ def brain_step(
     rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
     fear_domains_mask=None,
     nitric_oxide=None,
-    idx_stomach_cramp=-1
+    idx_stomach_cramp=-1,
+    visual_domains_mask=None,
+    abgc_domains_mask=None,
+    dg_domains_mask=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -355,6 +358,67 @@ def brain_step(
     pain_signal = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
     
     max_stomach_val = max_stomach
+
+    # ====================================================================
+    # DYNAMIC ASTROCYTE DOMAIN TOPOLOGY MASKS (No Hardcoded Domain Indices)
+    # ====================================================================
+    is_dg_domain = np.zeros(num_domains, dtype=np.bool_)
+    if dg_domains_mask is not None:
+        for d_idx_m in range(min(num_domains, len(dg_domains_mask))):
+            is_dg_domain[d_idx_m] = dg_domains_mask[d_idx_m]
+    else:
+        for d_idx_m in range(num_domains):
+            m_start = domain_offsets[d_idx_m]
+            m_end = domain_offsets[d_idx_m + 1] if (d_idx_m + 1) < len(domain_offsets) else len(flat_domains)
+            for k_m in range(m_start, m_end):
+                n_m = flat_domains[k_m]
+                if 0 <= n_m < num_neurons and node_biophysics_type[n_m] == 3:
+                    is_dg_domain[d_idx_m] = True
+                    break
+
+    is_abgc_domain = np.zeros(num_domains, dtype=np.bool_)
+    if abgc_domains_mask is not None:
+        for d_idx_m in range(min(num_domains, len(abgc_domains_mask))):
+            is_abgc_domain[d_idx_m] = abgc_domains_mask[d_idx_m]
+    else:
+        seen_first_dg = False
+        for d_idx_m in range(num_domains):
+            if is_dg_domain[d_idx_m]:
+                if not seen_first_dg:
+                    seen_first_dg = True
+                else:
+                    is_abgc_domain[d_idx_m] = True
+
+    is_vis_domain = np.zeros(num_domains, dtype=np.bool_)
+    if visual_domains_mask is not None:
+        for d_idx_m in range(min(num_domains, len(visual_domains_mask))):
+            is_vis_domain[d_idx_m] = visual_domains_mask[d_idx_m]
+    else:
+        has_photoreceptors = False
+        for n_m in range(num_neurons):
+            if node_biophysics_type[n_m] == 1:
+                has_photoreceptors = True
+                break
+        for d_idx_m in range(num_domains):
+            m_start = domain_offsets[d_idx_m]
+            m_end = domain_offsets[d_idx_m + 1] if (d_idx_m + 1) < len(domain_offsets) else len(flat_domains)
+            if m_end <= m_start:
+                continue
+            has_vis_cell = False
+            all_under_512 = (has_photoreceptors and num_neurons >= 512)
+            for k_m in range(m_start, m_end):
+                n_m = flat_domains[k_m]
+                if 0 <= n_m < num_neurons:
+                    bt_m = node_biophysics_type[n_m]
+                    if bt_m == 1 or bt_m == 2 or bt_m == 6 or n_m == idx_eye_l or n_m == idx_eye_r:
+                        has_vis_cell = True
+                        break
+                    if n_m >= 512:
+                        all_under_512 = False
+                else:
+                    all_under_512 = False
+            if has_vis_cell or all_under_512:
+                is_vis_domain[d_idx_m] = True
 
     # ====================================================================
     # BIOPHYSICAL NEUROENDOCRINE TRANSDUCTION (No Raw Stomach Telepathy)
@@ -803,10 +867,10 @@ def brain_step(
                     b_type_j = node_biophysics_type[j]
 
                     # RETINAL GABA_C (GABA_rho) NON-DESENSITIZING PRE-SYNAPTIC SHUNT
-                    # Expressed on bipolar axon terminals in retina and visual processing domains (0, 1, 2, 3)
+                    # Expressed on bipolar axon terminals in retina and visual processing domains
                     # Ambient GABA provides continuous, non-desensitizing presynaptic gain control
                     gaba_c_shunt = 1.0
-                    if (0 <= d_src <= 3) or (0 <= d <= 3):
+                    if is_vis_domain[d_src] or is_vis_domain[d]:
                         gaba_c_shunt = 1.0 / (1.0 + (1.5 * ambient_gaba[d_src]))
 
                     if b_type_j == 1:
@@ -834,7 +898,7 @@ def brain_step(
                             sig_j = signals[j] * zn_antagonism
 
                         # Apply GABA_C shunting to visual domain interneuron transmission
-                        if 0 <= d_src <= 3:
+                        if is_vis_domain[d_src]:
                             sig_j *= gaba_c_shunt
 
                         if node_signs[j] < 0.0:
@@ -916,7 +980,7 @@ def brain_step(
             # Immature abGCs (resurrected nodes or Stage 2 juvenile cohort in CORE2)
             # exhibit hyper-excitability (threshold scaling ~0.85x to 1.0x vs 1.8x for mature GCs)
             # to encode novel environmental features without catastrophic forgetting of mature GC circuits.
-            is_abgc = (resurrected_nodes[i] or (is_juvenile and d == 9))
+            is_abgc = (resurrected_nodes[i] or (is_juvenile and is_abgc_domain[d]))
             if is_abgc:
                 # Immature abGC: hyper-excitable threshold scaling up with maturation
                 abgc_scale = 0.85 if resurrected_nodes[i] else (0.85 + (0.95 * nr2a_maturation))
@@ -958,12 +1022,11 @@ def brain_step(
                 neuron_fatigue[i] = min(0.7, neuron_fatigue[i] + 0.15)  # Rapid adaptive fatigue prevents depolarization block
                 if not is_asleep:
                     adenosine_pool[d] += 0.05
-                    # Wide-field basket-cell feedback inhibition across local hilus / DG
+                    # Wide-field basket-cell feedback inhibition across local hilus and Dentate Gyrus domains
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.15)
-                    if num_domains > 6:
-                        ambient_gaba[6] = min(10.0, ambient_gaba[6] + 0.10)
-                    if num_domains > 9:
-                        ambient_gaba[9] = min(10.0, ambient_gaba[9] + 0.10)
+                    for d_dg in range(num_domains):
+                        if d_dg != d and is_dg_domain[d_dg]:
+                            ambient_gaba[d_dg] = min(10.0, ambient_gaba[d_dg] + 0.10)
             else:
                 next_activations[i] = 0.0
 
@@ -1143,7 +1206,7 @@ def brain_step(
         is_abgc_i = False
         if node_biophysics_type[i] == 3:
             d_i = node_to_domain[i]
-            if resurrected_nodes[i] or (is_juvenile and d_i == 9):
+            if resurrected_nodes[i] or (is_juvenile and is_abgc_domain[d_i]):
                 is_abgc_i = True
 
         # --- CSR SPARSE MATH: Find all targets 'j' for source 'i' ---
@@ -1161,7 +1224,7 @@ def brain_step(
             if w != 0.0:
                 is_abgc_j = False
                 if node_biophysics_type[j] == 3:
-                    if resurrected_nodes[j] or (is_juvenile and d == 9):
+                    if resurrected_nodes[j] or (is_juvenile and is_abgc_domain[d]):
                         is_abgc_j = True
                 is_abgc_conn = is_abgc_i or is_abgc_j
 

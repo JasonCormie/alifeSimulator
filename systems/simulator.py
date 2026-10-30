@@ -117,7 +117,10 @@ def fast_physics_step(
     # Phase 5.6 Sleep-Wake & Satiety
     rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
     fear_domains_mask=None,
-    nitric_oxide=None
+    nitric_oxide=None,
+    visual_domains_mask=None,
+    abgc_domains_mask=None,
+    dg_domains_mask=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -281,7 +284,10 @@ def fast_physics_step(
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
         fear_domains_mask,
         nitric_oxide,
-        idx_stomach_cramp
+        idx_stomach_cramp,
+        visual_domains_mask,
+        abgc_domains_mask,
+        dg_domains_mask
     )
 
     if vlpo_state[0] == 1:
@@ -459,7 +465,10 @@ def run_amortized_headless_kernel(
     min_x, max_x, min_y, max_y,
     food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown,
     fear_domains_mask=None,
-    nitric_oxide=None
+    nitric_oxide=None,
+    visual_domains_mask=None,
+    abgc_domains_mask=None,
+    dg_domains_mask=None
 ):
     steps_executed = 0
     is_dead = False
@@ -526,7 +535,10 @@ def run_amortized_headless_kernel(
             bite_power, has_bite_actuator, idx_bite, bite_force,
             rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
             fear_domains_mask,
-            nitric_oxide
+            nitric_oxide,
+            visual_domains_mask,
+            abgc_domains_mask,
+            dg_domains_mask
         )
 
         if meal_triggered:
@@ -1124,7 +1136,10 @@ class WormEnvironment:
                 min_x, max_x, min_y, max_y,
                 food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown,
                 self.blueprint.fear_domains_mask,
-                self.nitric_oxide
+                self.nitric_oxide,
+                getattr(self.blueprint, 'visual_domains_mask', None),
+                getattr(self.blueprint, 'abgc_domains_mask', None),
+                getattr(self.blueprint, 'dg_domains_mask', None)
             )
 
             self.frames_lived += steps_done
@@ -1271,7 +1286,10 @@ class WormEnvironment:
             self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force,
             self.rem_ach, self.satiety_cck, self.satiety_leptin, self.satiety_ghrelin, self.a1_receptors,
             self.blueprint.fear_domains_mask,
-            self.nitric_oxide
+            self.nitric_oxide,
+            getattr(self.blueprint, 'visual_domains_mask', None),
+            getattr(self.blueprint, 'abgc_domains_mask', None),
+            getattr(self.blueprint, 'dg_domains_mask', None)
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door

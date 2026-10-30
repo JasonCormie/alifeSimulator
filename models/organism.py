@@ -450,6 +450,64 @@ class OrganismBlueprint:
         if not np.any(self.fear_domains_mask):
             self.fear_domains_mask = self.neuro_domains_mask.copy()
 
+        # 6b. Dentate Gyrus (DG), Juvenile abGC Cohort, and Visual Processing Domain Masks
+        id_dg = PROFILE_MAP.get("DG_GRANULE_CELL", 3)
+        self.dg_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        dg_domain_indices = []
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            if any(self.node_biophysics_type[n] == id_dg for n in d_nodes):
+                self.dg_domains_mask[d] = True
+                dg_domain_indices.append(d)
+
+        self.abgc_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        raw_abgc = species_data.get("abgc_domains", None)
+        if raw_abgc is not None:
+            for d_item in raw_abgc:
+                d_idx = self.resolve_domain_idx(d_item)
+                if 0 <= d_idx < len(self.abgc_domains_mask):
+                    self.abgc_domains_mask[d_idx] = True
+        elif "CORE2" in self.domain_name_to_idx:
+            core2_idx = self.domain_name_to_idx["CORE2"]
+            self.abgc_domains_mask[core2_idx] = True
+        elif len(dg_domain_indices) >= 2:
+            # First DG domain is mature cohort (CORE1); subsequent DG domains are juvenile abGC cohorts (CORE2+)
+            for d_idx in dg_domain_indices[1:]:
+                self.abgc_domains_mask[d_idx] = True
+
+        self.visual_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        vis_bounds = species_data.get("microservice_partitions", {}).get("VISUAL_CORTEX", {}).get("nodes", None)
+        if vis_bounds is not None and len(vis_bounds) >= 2:
+            low_v, high_v = vis_bounds[0], vis_bounds[1]
+            if isinstance(low_v, str):
+                if low_v in self.anatomy_map:
+                    low_v = self.anatomy_map[low_v]
+                elif low_v in self.named_domains and len(self.named_domains[low_v]) > 0:
+                    low_v = min(self.named_domains[low_v])
+                elif low_v.isdigit():
+                    low_v = int(low_v)
+            if isinstance(high_v, str):
+                if high_v in self.anatomy_map:
+                    high_v = self.anatomy_map[high_v]
+                elif high_v in self.named_domains and len(self.named_domains[high_v]) > 0:
+                    high_v = max(self.named_domains[high_v])
+                elif high_v.isdigit():
+                    high_v = int(high_v)
+            try:
+                vis_bounds = (int(low_v), int(high_v))
+            except (ValueError, TypeError):
+                vis_bounds = None
+
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            if len(d_nodes) == 0:
+                continue
+            d_label = (self.domain_labels[d] if d < len(self.domain_labels) else "").upper()
+            in_vis_part = (vis_bounds is not None and all(vis_bounds[0] <= n <= vis_bounds[1] for n in d_nodes))
+            has_vis_type = any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in d_nodes)
+            has_vis_name = any(tag in d_label for tag in ("RETINA", "SAC", "VISUAL", "SSC"))
+            has_eye_node = (self.idx_eye_l in d_nodes) or (self.idx_eye_r in d_nodes)
+            if in_vis_part or has_vis_type or has_vis_name or has_eye_node:
+                self.visual_domains_mask[d] = True
+
         # Dynamic Dale's Principle
         self.node_signs = np.ones(self.num_neurons, dtype=np.float64)
         for i in range(self.num_neurons):

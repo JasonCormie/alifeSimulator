@@ -250,6 +250,213 @@ def test_v10_end_to_end_simulation():
 
     print(f"  ✅ WormEnvironment successfully completed 30 steps with species_org_v10.json.")
     print(f"  Frame count = {env.frames_lived}, Organism Health = {env.worm_health[0]:.1f}")
+
+
+def test_v10_dynamic_domain_masks_and_no_gaba_leak():
+    """Verify dynamic astrocyte domain masks eliminate hardcoded domain 0..3, 6, and 9 leaks."""
+    print("\n--- Test 6: Dynamic Domain Masks (No Hardcoded Domain 0..3 / 6 / 9 Leaks) ---")
+    from systems.simulator import EnvironmentBlueprint
+    from core.curriculum import Curriculum
+    from core.physiology_engine import brain_step, compile_sparse_matrices_numba
+
+    bp = OrganismBlueprint(V10_PATH)
+    vis_r_idx = bp.domain_name_to_idx["VISUAL_CORTEX_R"]  # Domain 6 in v10!
+    ret_r_idx = bp.domain_name_to_idx["RETINA_R"]         # Domain 4 in v10!
+    sac_r_idx = bp.domain_name_to_idx["SAC_R"]            # Domain 5 in v10!
+    core1_idx = bp.domain_name_to_idx["CORE1"]            # Domain 8 in v10!
+    core2_idx = bp.domain_name_to_idx["CORE2"]            # Domain 9 in v10!
+    core3_idx = bp.domain_name_to_idx["CORE3"]            # Domain 10 in v10!
+
+    assert vis_r_idx == 6, f"Expected VISUAL_CORTEX_R at domain 6 in v10, got {vis_r_idx}"
+    assert list(np.where(bp.visual_domains_mask)[0]) == [0, 1, 2, 3, 4, 5, 6, 7], (
+        f"Expected bilateral visual_domains_mask [0..7], got {np.where(bp.visual_domains_mask)[0]}"
+    )
+    assert list(np.where(bp.dg_domains_mask)[0]) == [core1_idx, core2_idx]
+    assert list(np.where(bp.abgc_domains_mask)[0]) == [core2_idx]
+
+    # 1. Verify Hilar Mossy Cell (CORE3) inhibits CORE1 & CORE2, NOT domain 6 (VISUAL_CORTEX_R)!
+    curriculum = Curriculum(blueprint=bp)
+    curriculum.current_tier = 4
+    env_bp = EnvironmentBlueprint()
+    dna = np.zeros(bp.dna_length, dtype=np.float64)
+    dna[bp.synapse_count:] = bp.physio_start.copy()
+    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp)
+    env.allowed_node_mask[:] = True
+    env.neuron_health[:] = 1.0
+    env.refractory_timers[:] = 0.0
+    env.ambient_gaba[:] = 0.0
+
+    mc_node = bp.astrocyte_domains[core3_idx][0]
+    env.inputs[:] = 0.0
+    env.inputs[mc_node] = 3.0  # Suprathreshold drive to CORE3 Hilar Mossy Cell
+
+    brain_step(
+        False, 350,
+        env.activations, env.weights, env.inputs, env.neuron_health,
+        env.calcium, env.vesicles, env.traces, env.node_traces,
+        env.astrocyte_gaba, env.ambient_gaba, env.dopamine, env.serotonin,
+        env.norepinephrine, env.acetylcholine, env.melatonin,
+        env.stomach, bp.max_stomach,
+        env.allowed_node_mask, env.resurrected_nodes, env.resurrected_domains,
+        env.coma_counter, env.refractory_timers, env.node_to_domain,
+        env.signals, bp.node_signs,
+        env.adenosine_pool, env.metabolic_waste,
+        env.neuron_fatigue, env.synaptic_tags,
+        env.csr_indices, env.csr_indptr, env.csc_indices, env.csc_indptr,
+        bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
+        env.vesicular_zinc, env.sac_ach, env.sac_gaba, env.neurogenesis_events,
+        bp.num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
+        bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+        bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+        bp.num_domains, bp.trace_decay, 0.99,
+        bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
+        env.physio_dna, bp.flat_anatomy_mask, env.flat_tier_mask,
+        bp.protected_nodes_mask, bp.neuro_domains_mask,
+        bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+        bp.idx_eye_l, bp.idx_eye_r,
+        env.vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+        bp.motor_domain_mask,
+        bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, bp.sleep_threshold,
+        env.circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+        env.rem_ach, env.satiety_cck, env.satiety_leptin, env.satiety_ghrelin, env.a1_receptors,
+        bp.fear_domains_mask, env.nitric_oxide, bp.idx_stomach_cramp,
+        bp.visual_domains_mask, bp.abgc_domains_mask, bp.dg_domains_mask
+    )
+
+    assert env.activations[mc_node] == 1.0, "CORE3 Hilar Mossy Cell must spike"
+    assert env.ambient_gaba[core3_idx] >= 0.15, "Local CORE3 hilus must receive +0.15 ambient GABA"
+    assert env.ambient_gaba[core1_idx] >= 0.10, "CORE1 DG must receive +0.10 basket-cell feedback GABA"
+    assert env.ambient_gaba[core2_idx] >= 0.10, "CORE2 DG must receive +0.10 basket-cell feedback GABA"
+    assert env.ambient_gaba[vis_r_idx] == 0.0, (
+        f"CRITICAL LEAK: Hilar Mossy Cell dumped GABA into domain 6 (VISUAL_CORTEX_R): {env.ambient_gaba[vis_r_idx]}"
+    )
+    print("  ✅ Hilar Mossy Cell feedback strictly targets DG domains (CORE1=8, CORE2=9); VISUAL_CORTEX_R (6) = 0.00.")
+
+    # 2. Verify Right-Eye RETINA_R (domain 4) -> SAC_R (domain 5) receives GABA_C presynaptic shunting
+    pr_r = bp.astrocyte_domains[ret_r_idx][0]
+    on_sac_r = [n for n in bp.astrocyte_domains[sac_r_idx] if n % 2 == 1][0]
+    w_idx = pr_r * bp.num_neurons + on_sac_r
+
+    def measure_right_eye_on_response(retina_r_gaba):
+        e = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp)
+        e.allowed_node_mask[:] = True
+        e.neuron_health[:] = 1.0
+        e.refractory_timers[:] = 0.0
+        e.satiety_ghrelin[0] = 1.0
+        e.satiety_leptin[0] = 0.0  # Maximize orexin -> minimize stochastic noise
+        e.weights[:] = 0.0
+        e.weights[w_idx] = 0.72
+        compile_sparse_matrices_numba(
+            e.weights, bp.num_neurons, e.csr_indices, e.csr_indptr, e.csc_indices, e.csc_indptr
+        )
+        e.inputs[:] = 0.0
+        e.inputs[pr_r] = 0.90  # Bright illumination hyperpolarizes photoreceptor -> signals[pr_r] = 0.0 -> ON drive = 1.0
+        e.signals[pr_r] = 0.0
+        e.ambient_gaba[ret_r_idx] = retina_r_gaba
+        brain_step(
+            False, 350,
+            e.activations, e.weights, e.inputs, e.neuron_health,
+            e.calcium, e.vesicles, e.traces, e.node_traces,
+            e.astrocyte_gaba, e.ambient_gaba, e.dopamine, e.serotonin,
+            e.norepinephrine, e.acetylcholine, e.melatonin,
+            e.stomach, bp.max_stomach,
+            e.allowed_node_mask, e.resurrected_nodes, e.resurrected_domains,
+            e.coma_counter, e.refractory_timers, e.node_to_domain,
+            e.signals, bp.node_signs,
+            e.adenosine_pool, e.metabolic_waste,
+            e.neuron_fatigue, e.synaptic_tags,
+            e.csr_indices, e.csr_indptr, e.csc_indices, e.csc_indptr,
+            bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
+            e.vesicular_zinc, e.sac_ach, e.sac_gaba, e.neurogenesis_events,
+            bp.num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
+            bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+            bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+            bp.num_domains, bp.trace_decay, 0.99,
+            bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
+            e.physio_dna, bp.flat_anatomy_mask, e.flat_tier_mask,
+            bp.protected_nodes_mask, bp.neuro_domains_mask,
+            bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+            bp.idx_eye_l, bp.idx_eye_r,
+            e.vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+            bp.motor_domain_mask,
+            bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, bp.sleep_threshold,
+            e.circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+            e.rem_ach, e.satiety_cck, e.satiety_leptin, e.satiety_ghrelin, e.a1_receptors,
+            bp.fear_domains_mask, e.nitric_oxide, bp.idx_stomach_cramp,
+            bp.visual_domains_mask, bp.abgc_domains_mask, bp.dg_domains_mask
+        )
+        return float(e.activations[on_sac_r])
+
+    act_unshunted = measure_right_eye_on_response(0.0)
+    act_shunted = measure_right_eye_on_response(2.0)  # Shunts 0.72 drive down by 1 / (1 + 1.5*1.8) = 0.27x (< threshold)
+    assert act_unshunted == 1.0, f"Unshunted right-eye ON pathway must fire, got {act_unshunted}"
+    assert act_shunted == 0.0, f"GABA_C-shunted right-eye ON pathway (domain 4->5) must be attenuated below threshold, got {act_shunted}"
+    print("  ✅ Bilateral Retinal GABA_C presynaptic shunting verified on Right Visual Card (domains 4..7).")
+
+    # 3. Verify non-domain-9 CORE2 abGC hyper-excitability on species_org_v9.json (CORE1=10, CORE2=13)
+    v9_path = os.path.join(os.path.dirname(__file__), "species_org_v9.json")
+    bp9 = OrganismBlueprint(v9_path)
+    c1_v9 = bp9.domain_name_to_idx["CORE1"]  # 10
+    c2_v9 = bp9.domain_name_to_idx["CORE2"]  # 13
+    assert c2_v9 == 13 and bp9.abgc_domains_mask[c2_v9] and not bp9.abgc_domains_mask[9]
+
+    cur9 = Curriculum(blueprint=bp9)
+    cur9.current_tier = 4
+    dna9 = np.zeros(bp9.dna_length, dtype=np.float64)
+    dna9[bp9.synapse_count:] = bp9.physio_start.copy()
+    e9 = WormEnvironment(dna=dna9, blueprint=bp9, curriculum=cur9, env_blueprint=env_bp)
+    e9.allowed_node_mask[:] = True
+    e9.neuron_health[:] = 1.0
+    e9.refractory_timers[:] = 0.0
+    e9.satiety_ghrelin[0] = 1.0
+    e9.satiety_leptin[0] = 0.0
+
+    mature_dg_v9 = [n for n in bp9.astrocyte_domains[c1_v9] if bp9.node_biophysics_type[n] == 3][0]
+    abgc_dg_v9 = [n for n in bp9.astrocyte_domains[c2_v9] if bp9.node_biophysics_type[n] == 3][0]
+    p_act_v9 = float(e9.physio_dna[10])
+    emb_v9 = int(max(1.0, e9.physio_dna[18]))  # Start of Stage 2 Juvenile critical period
+
+    e9.inputs[:] = 0.0
+    e9.inputs[mature_dg_v9] = p_act_v9 * 0.92  # Above abGC 0.85x threshold, below mature 1.00x threshold
+    e9.inputs[abgc_dg_v9] = p_act_v9 * 0.92
+
+    brain_step(
+        False, emb_v9,
+        e9.activations, e9.weights, e9.inputs, e9.neuron_health,
+        e9.calcium, e9.vesicles, e9.traces, e9.node_traces,
+        e9.astrocyte_gaba, e9.ambient_gaba, e9.dopamine, e9.serotonin,
+        e9.norepinephrine, e9.acetylcholine, e9.melatonin,
+        e9.stomach, bp9.max_stomach,
+        e9.allowed_node_mask, e9.resurrected_nodes, e9.resurrected_domains,
+        e9.coma_counter, e9.refractory_timers, e9.node_to_domain,
+        e9.signals, bp9.node_signs,
+        e9.adenosine_pool, e9.metabolic_waste,
+        e9.neuron_fatigue, e9.synaptic_tags,
+        e9.csr_indices, e9.csr_indptr, e9.csc_indices, e9.csc_indptr,
+        bp9.neuron_type, bp9.distance_buffer, bp9.r_max, bp9.node_biophysics_type,
+        e9.vesicular_zinc, e9.sac_ach, e9.sac_gaba, e9.neurogenesis_events,
+        bp9.num_neurons, bp9.max_astrocyte_gaba, bp9.gaba_recovery_rate,
+        bp9.gaba_atp_tax, bp9.calcium_spike, bp9.calcium_decay,
+        bp9.vesicle_depletion_rate, bp9.vesicle_recovery_rate,
+        bp9.num_domains, bp9.trace_decay, 0.99,
+        bp9.flat_domains, bp9.domain_offsets, bp9.max_vesicle_pool,
+        e9.physio_dna, bp9.flat_anatomy_mask, e9.flat_tier_mask,
+        bp9.protected_nodes_mask, bp9.neuro_domains_mask,
+        bp9.idx_hunger_hypothalamus, bp9.idx_amygdala_bla, bp9.idx_amygdala_cea, bp9.idx_sated,
+        bp9.idx_eye_l, bp9.idx_eye_r,
+        e9.vlpo_state, bp9.idx_pain_l, bp9.idx_pain_r, bp9.idx_pain_int,
+        bp9.motor_domain_mask,
+        bp9.coma_threshold, bp9.seizure_threshold, bp9.toxic_threshold, bp9.sleep_threshold,
+        e9.circadian_phase, bp9.idx_scn, bp9.hot_sensor_indices, bp9.cold_sensor_indices,
+        e9.rem_ach, e9.satiety_cck, e9.satiety_leptin, e9.satiety_ghrelin, e9.a1_receptors,
+        bp9.fear_domains_mask, e9.nitric_oxide, bp9.idx_stomach_cramp,
+        bp9.visual_domains_mask, bp9.abgc_domains_mask, bp9.dg_domains_mask
+    )
+
+    assert e9.activations[abgc_dg_v9] == 1.0, "Juvenile abGC in CORE2 (domain 13 in v9) must fire at 0.92x threshold"
+    assert e9.activations[mature_dg_v9] == 0.0, "Mature DG GC in CORE1 (domain 10 in v9) must remain silent at 0.92x threshold"
+    print("  ✅ Juvenile abGC hyper-excitability dynamically tracks CORE2 (domain 13 in v9, domain 9 in v10/v7_3).")
+
     print("\n======================================================================")
     print("🎉 ALL species_org_v10.json VERIFICATION CHECKS PASSED 100%!")
     print("======================================================================")
@@ -261,3 +468,4 @@ if __name__ == "__main__":
     test_v10_distance_buffer_and_motherboard_compaction()
     test_v10_blood_brain_barrier_and_syncytium()
     test_v10_end_to_end_simulation()
+    test_v10_dynamic_domain_masks_and_no_gaba_leak()
