@@ -701,6 +701,7 @@ def physics_step(
                         respawn_angle = random.uniform(0.0, 2.0 * math.pi)
                         foods_x[f] = (env_width / 2.0) + math.cos(respawn_angle) * random.uniform(50.0, env_width / 2.0 - 50.0)
                         foods_y[f] = (env_height / 2.0) + math.sin(respawn_angle) * random.uniform(50.0, env_height / 2.0 - 50.0)
+                        foods_active[f] = True
                         meal_triggered = True
 
     # =======================================================

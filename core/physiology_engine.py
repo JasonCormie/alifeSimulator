@@ -1370,7 +1370,10 @@ def brain_step(
                         wire_len_sq = wire_length * wire_length
                         
                         # White matter Euclidean metabolic distance tax
-                        if neuron_type[i] == 1:
+                        # Unmyelinated intra-card photoreceptor ribbon terminals (b_type == 1) are confined
+                        # to local retinotopic daughtercard columns and exempt from long-range myelin tax.
+                        is_myelinated_wm = (neuron_type[i] == 1 and node_biophysics_type[i] != 1)
+                        if is_myelinated_wm:
                             distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * wire_len_sq)
                             stomach[0] = max(0.0, stomach[0] - distance_tax)
 
@@ -1386,7 +1389,7 @@ def brain_step(
 
                         # 3. Axon-Specific Viability vs. Retraction:
                         # Distance-scaled maintenance overhead must be balanced by retrograde trophic return
-                        wire_cost = 0.015 * (1.0 + (0.005 * wire_len_sq)) if neuron_type[i] == 1 else 0.010
+                        wire_cost = 0.015 * (1.0 + (0.005 * wire_len_sq)) if is_myelinated_wm else 0.010
                         if retrograde_nt_ij < wire_cost:
                             weights[w_idx] *= 0.9995
                             if abs(weights[w_idx]) < 0.005:

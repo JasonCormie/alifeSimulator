@@ -78,22 +78,56 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
     # 1. Deduce STRICT delta nodes (never re-randomize existing ancestor circuits)
     all_current = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
     all_previous = set(curriculum.get_all_unlocked_nodes_up_to(target_tier - 1)) if target_tier > 0 else set()
-    new_nodes = list(all_current - all_previous)
+    new_nodes = sorted(all_current - all_previous)
+    old_nodes = sorted(all_previous)
 
+    N = blueprint.num_neurons
     existing_signs = blueprint.node_signs
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+    sensory_set = set(blueprint.sensory_and_cpg_nodes)
+    old_nodes_mask = np.zeros(N, dtype=bool)
+    if old_nodes:
+        old_nodes_mask[old_nodes] = True
 
-    # 2. Randomize ONLY the newly awakened delta nodes
+    # 2. Sparse, distance-guided nascent seeding of ONLY the newly awakened delta nodes.
+    #    - Preserves ancestral (old -> old) circuits bit-for-bit.
+    #    - Prevents new -> new sensory rows from being clobbered by incoming column fills.
+    #    - Keeps new -> old projections gentle so newly awakened laminae modulate rather than
+    #      hijack evolved ancestral chemotaxis/motor loops on Generation 1.
     for node in new_nodes:
         my_sign = existing_signs[node]
-        
-        # Outgoing connections (Node -> Others)
-        if node in blueprint.sensory_and_cpg_nodes:
-            brain_matrix[node, :] = rng.uniform(0.1, 0.5, blueprint.num_neurons)
+        b_type = int(blueprint.node_biophysics_type[node]) if hasattr(blueprint, 'node_biophysics_type') else 0
+        is_myelinated_wm = (blueprint.neuron_type[node] == 1) and (b_type != 1)
+        d_row = dist_2d[node, :]
+
+        if node in sensory_set:
+            if b_type == 1:
+                # Retinotopic photoreceptor (3x3 column): ~50% fill at balanced ON/OFF gain
+                # avoids dark-current white-out saturation while driving sharp contrast edges.
+                p_out = 0.50
+                mags = rng.uniform(0.04, 0.14, N)
+            else:
+                p_out = (0.45 / (1.0 + 0.06 * (d_row * d_row))) if is_myelinated_wm else 0.45
+                mags = np.where(old_nodes_mask, rng.uniform(0.02, 0.08, N), rng.uniform(0.08, 0.25, N))
+            sprout = rng.rand(N) < p_out
+            brain_matrix[node, :] = np.where(sprout, mags * my_sign, 0.0)
         else:
-            brain_matrix[node, :] = rng.uniform(0.01, 0.25, blueprint.num_neurons) * my_sign
-        
-        # Incoming connections (Others -> Node)
-        brain_matrix[:, node] = rng.uniform(0.01, 0.25, blueprint.num_neurons) * existing_signs
+            p_out = (0.35 / (1.0 + 0.08 * (d_row * d_row))) if is_myelinated_wm else 0.35
+            mags = np.where(old_nodes_mask, rng.uniform(0.01, 0.05, N), rng.uniform(0.02, 0.10, N))
+            sprout = rng.rand(N) < p_out
+            brain_matrix[node, :] = np.where(sprout, mags * my_sign, 0.0)
+
+    # Incoming connections from pre-existing ancestral circuits into newly unlocked delta nodes (old -> new)
+    if old_nodes and new_nodes:
+        for old_n in old_nodes:
+            old_sign = existing_signs[old_n]
+            old_btype = int(blueprint.node_biophysics_type[old_n]) if hasattr(blueprint, 'node_biophysics_type') else 0
+            old_myelinated = (blueprint.neuron_type[old_n] == 1) and (old_btype != 1)
+            d_sub = dist_2d[old_n, new_nodes]
+            p_in = (0.35 / (1.0 + 0.08 * (d_sub * d_sub))) if old_myelinated else 0.35
+            mags_in = rng.uniform(0.02, 0.10, len(new_nodes))
+            sprout_in = rng.rand(len(new_nodes)) < p_in
+            brain_matrix[old_n, new_nodes] = np.where(sprout_in, mags_in * old_sign, 0.0)
 
     # 3. Enforce Anatomy Stencil (Blood-Brain Barrier)
     anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
@@ -106,7 +140,6 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
         brain_matrix[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
 
     # 5. Enforce Spatial Wiring Limits (Grey Matter)
-    dist_2d = blueprint.distance_buffer.reshape((blueprint.num_neurons, blueprint.num_neurons))
     is_local = (blueprint.neuron_type == 0).reshape(blueprint.num_neurons, 1)
     spatial_invalid = is_local & (dist_2d > blueprint.r_max)
     brain_matrix[spatial_invalid] = 0.0
@@ -157,22 +190,41 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     
     final_mutation_mask = np.where(is_new_node_synapse, new_mask_rolls, legacy_mask_rolls)
     
-    # Apply perturbations to selected synapses
-    num_mutations = np.sum(final_mutation_mask)
-    if num_mutations > 0:
-        synapses_1d[final_mutation_mask] += np.random.uniform(-0.15, 0.15, num_mutations)
-    
+    # Separate perturbation of active synapses (w != 0) from sparse de-novo synaptogenesis (w == 0)
+    # so pruned white-matter axons are not spontaneously resurrected at ~69% Markov equilibrium density.
+    was_active = (synapses_1d != 0.0)
+    active_mut_mask = final_mutation_mask & was_active
+    dormant_mut_mask = final_mutation_mask & (~was_active)
+
+    num_active_mutations = int(np.sum(active_mut_mask))
+    if num_active_mutations > 0:
+        synapses_1d[active_mut_mask] += np.random.uniform(-0.15, 0.15, num_active_mutations)
+
     # ====================================================================
     # 3. THE HARROWING (Fetal Axonal Retraction - Vectorized)
-    # Target only mutated synapses to prevent eroding unmutated circuitry
+    # Target only mutated pre-existing synapses to prevent eroding unmutated circuitry
     # ====================================================================
     harrow_mask = (
-        final_mutation_mask & 
-        (np.abs(synapses_1d) > 0.0) & 
-        (np.abs(synapses_1d) < 0.1) & 
+        active_mut_mask &
+        (np.abs(synapses_1d) > 0.0) &
+        (np.abs(synapses_1d) < 0.08) &
         (np.random.rand(num_synapses) < 0.5)
     )
     synapses_1d[harrow_mask] = 0.0
+
+    # Sparse distance-guided de-novo synaptogenesis on dormant (w == 0) slots
+    dormant_indices = np.flatnonzero(dormant_mut_mask)
+    if len(dormant_indices) > 0:
+        src_nodes = dormant_indices // blueprint.num_neurons
+        if hasattr(blueprint, 'node_biophysics_type'):
+            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1) & (blueprint.node_biophysics_type[src_nodes] != 1)
+        else:
+            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1)
+        d_dorm = blueprint.distance_buffer[dormant_indices]
+        sprout_prob = np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
+        sprout_winners = dormant_indices[np.random.rand(len(dormant_indices)) < sprout_prob]
+        if len(sprout_winners) > 0:
+            synapses_1d[sprout_winners] = np.random.uniform(0.02, 0.09, len(sprout_winners)) * signs_1d[sprout_winners]
     
     # ====================================================================
     # 4. ENFORCE DALE'S PRINCIPLE (The Boundary Wall)

@@ -103,52 +103,54 @@ def test_feeding_ontogenetic_stages():
             tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
             bite_pwr, has_bite, active_dna
         )
-        return meal_triggered, foods_active[0]
+        food_respawned = bool(foods_active[0] and (foods_x[0] != 410.0 or foods_y[0] != 400.0))
+        food_untouched = bool(foods_active[0] and foods_x[0] == 410.0 and foods_y[0] == 400.0)
+        return meal_triggered, food_respawned, food_untouched
 
     # --- 1. Embryonic Stage (< physio_dna[18]=150 frames) ---
-    # Should feed passively on contact even with bite_power = 0
-    meal, food_alive = run_step(frames_lived=50, bite_pwr=0.0, has_bite=True)
-    assert meal and not food_alive, f"Embryo should feed passively on contact, got meal={meal}, food_alive={food_alive}"
-    print("  ✅ Stage 1 Embryo (frame 50): Passive feeding permitted without bite.")
+    # Should feed passively on contact even with bite_power = 0, and food must respawn active
+    meal, respawned, untouched = run_step(frames_lived=50, bite_pwr=0.0, has_bite=True)
+    assert meal and respawned, f"Embryo should feed passively on contact and respawn food, got meal={meal}, respawned={respawned}"
+    print("  ✅ Stage 1 Embryo (frame 50): Passive feeding permitted without bite (food respawned active).")
 
     # --- 2. Juvenile Stage (150 <= frames_lived < 950) ---
     # 2a. Without bite actuation (bite_power = 0.0, has_bite = True) -> CANNOT EAT
-    meal, food_alive = run_step(frames_lived=200, bite_pwr=0.0, has_bite=True)
-    assert not meal and food_alive, "Juvenile must NOT feed passively if has_bite=True"
+    meal, respawned, untouched = run_step(frames_lived=200, bite_pwr=0.0, has_bite=True)
+    assert not meal and untouched, "Juvenile must NOT feed passively if has_bite=True"
     print("  ✅ Stage 2 Juvenile (frame 200, bite=0.00): Passive feeding blocked.")
 
     # 2b. Insufficient bite actuation (bite_power = 0.05 <= 0.08, has_bite = True) -> CANNOT EAT
-    meal, food_alive = run_step(frames_lived=200, bite_pwr=0.05, has_bite=True)
-    assert not meal and food_alive, "Juvenile must exceed bite threshold 0.08"
+    meal, respawned, untouched = run_step(frames_lived=200, bite_pwr=0.05, has_bite=True)
+    assert not meal and untouched, "Juvenile must exceed bite threshold 0.08"
     print("  ✅ Stage 2 Juvenile (frame 200, bite=0.05): Weak bite blocked (<= 0.08).")
 
     # 2c. Active bite actuation (bite_power = 0.15 > 0.08, has_bite = True) -> EATS!
-    meal, food_alive = run_step(frames_lived=200, bite_pwr=0.15, has_bite=True)
-    assert meal and not food_alive, "Juvenile with bite_power > 0.08 should eat"
-    print("  ✅ Stage 2 Juvenile (frame 200, bite=0.15): Active bite successfully consumes food.")
+    meal, respawned, untouched = run_step(frames_lived=200, bite_pwr=0.15, has_bite=True)
+    assert meal and respawned, "Juvenile with bite_power > 0.08 should eat and respawn food"
+    print("  ✅ Stage 2 Juvenile (frame 200, bite=0.15): Active bite successfully consumes & respawns food.")
 
     # 2d. Organism without bite actuator (has_bite = False) -> Graceful passive fallback
-    meal, food_alive = run_step(frames_lived=200, bite_pwr=0.0, has_bite=False)
-    assert meal and not food_alive, "Organism without bite actuator should feed without jaw"
+    meal, respawned, untouched = run_step(frames_lived=200, bite_pwr=0.0, has_bite=False)
+    assert meal and respawned, "Organism without bite actuator should feed without jaw"
     print("  ✅ Stage 2 Juvenile (frame 200, has_bite=False): Fallback feeding allowed.")
 
     # --- 3. Adult Stage (frames_lived >= 950) ---
     # 3a. Adult without bite -> CANNOT EAT
-    meal, food_alive = run_step(frames_lived=1000, bite_pwr=0.0, has_bite=True)
-    assert not meal and food_alive, "Adult must NOT feed passively"
+    meal, respawned, untouched = run_step(frames_lived=1000, bite_pwr=0.0, has_bite=True)
+    assert not meal and untouched, "Adult must NOT feed passively"
     print("  ✅ Stage 3 Adult (frame 1000, bite=0.00): Passive feeding blocked.")
 
     # 3b. Adult with bite -> EATS!
-    meal, food_alive = run_step(frames_lived=1000, bite_pwr=0.20, has_bite=True)
-    assert meal and not food_alive, "Adult with bite_power > 0.08 should eat"
-    print("  ✅ Stage 3 Adult (frame 1000, bite=0.20): Active bite successfully consumes food.")
+    meal, respawned, untouched = run_step(frames_lived=1000, bite_pwr=0.20, has_bite=True)
+    assert meal and respawned, "Adult with bite_power > 0.08 should eat and respawn food"
+    print("  ✅ Stage 3 Adult (frame 1000, bite=0.20): Active bite successfully consumes & respawns food.")
 
     # --- 4. Dynamic Genomic Variation (Mutated Embryonic Duration) ---
     # Organism with prolonged embryonic duration (Gene 18 = 300.0 frames)
     prolonged_dna = physio_dna.copy()
     prolonged_dna[18] = 300.0
-    meal, food_alive = run_step(frames_lived=200, bite_pwr=0.0, has_bite=True, dna=prolonged_dna)
-    assert meal and not food_alive, "Prolonged embryo (p_embryo=300) at frame 200 should feed passively"
+    meal, respawned, untouched = run_step(frames_lived=200, bite_pwr=0.0, has_bite=True, dna=prolonged_dna)
+    assert meal and respawned, "Prolonged embryo (p_embryo=300) at frame 200 should feed passively"
     print("  ✅ Dynamic Genome (Gene 18=300, frame 200): Feeding strictly obeys dynamic genome value.")
 
     print("\n🎉 ALL ONTOGENETIC FEEDING MECHANICS TESTS PASSED!")

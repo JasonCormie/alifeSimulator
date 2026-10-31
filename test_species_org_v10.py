@@ -457,6 +457,66 @@ def test_v10_dynamic_domain_masks_and_no_gaba_leak():
     assert e9.activations[mature_dg_v9] == 0.0, "Mature DG GC in CORE1 (domain 10 in v9) must remain silent at 0.92x threshold"
     print("  ✅ Juvenile abGC hyper-excitability dynamically tracks CORE2 (domain 13 in v9, domain 9 in v10/v7_3).")
 
+
+def test_v10_retinotopic_columns_and_sparse_tier_promotion():
+    """Verify 8x8 -> 3x3 retinotopic daughtercard columns, ribbon ATP exemption, and sparse Tier 2 promotion."""
+    print("\n--- Test 7: Retinotopic 3x3 Columns, Ribbon Exemption & Sparse Tier Promotion ---")
+    from core.curriculum import Curriculum
+    from core.genetics import generate_dna, randomize_new_tier_nodes, mutate_dna
+
+    bp = OrganismBlueprint(V10_PATH, seed=148047)
+    N = bp.num_neurons
+    mask = bp.flat_anatomy_mask.reshape((N, N))
+
+    # 1. Verify exact 3x3 retinotopic column mapping on both visual daughtercards (484 per target sheet)
+    for ret_name, sac_name, ssc_name in (("RETINA_L", "SAC_L", "SSC_L"), ("RETINA_R", "SAC_R", "SSC_R")):
+        ret = bp.named_domains[ret_name]
+        sac = bp.named_domains[sac_name]
+        ssc = bp.named_domains[ssc_name]
+        assert int(np.sum(mask[np.ix_(ret, sac)] > 0.0)) == 484, f"Expected 484 3x3 columnar links for {ret_name}->{sac_name}"
+        assert int(np.sum(mask[np.ix_(ret, ssc)] > 0.0)) == 484, f"Expected 484 3x3 columnar links for {ret_name}->{ssc_name}"
+        # Every single photoreceptor pixel must reach BOTH ON-bipolar (odd) and OFF-bipolar (even) targets
+        for pr in ret:
+            sac_tgts = [t for t in sac if mask[pr, t] > 0.0]
+            assert any(t % 2 == 1 for t in sac_tgts) and any(t % 2 == 0 for t in sac_tgts), (
+                f"Photoreceptor {pr} missing ON or OFF bipolar parity target in {sac_name}"
+            )
+    print("  ✅ Topographic 8x8 -> 3x3 retinotopic column mask verified (968 links/eye vs 8,192 all-to-all; 100% ON/OFF parity).")
+
+    # 2. Verify randomize_new_tier_nodes preserves ancestral circuits bit-for-bit & seeds delta nodes sparsely
+    curr = Curriculum(blueprint=bp, seed=148047)
+    t1_dna = generate_dna(bp, curr, target_tier=1, seed=148047)
+    t1_mat = t1_dna[:N * N].reshape((N, N))
+    t1_nodes = sorted(curr.get_all_unlocked_nodes_up_to(1))
+
+    t2_dna = randomize_new_tier_nodes(t1_dna, 2, bp, curr, seed=148049)
+    t2_mat = t2_dna[:N * N].reshape((N, N))
+    assert np.array_equal(t1_mat[np.ix_(t1_nodes, t1_nodes)], t2_mat[np.ix_(t1_nodes, t1_nodes)]), (
+        "Ancestral Tier 1 -> Tier 1 circuit must be preserved bit-for-bit!"
+    )
+
+    t2_nodes = sorted(curr.get_all_unlocked_nodes_up_to(2))
+    ret_all = bp.named_domains["RETINA_L"] + bp.named_domains["RETINA_R"]
+    ret_t2_legal = int(np.sum(mask[np.ix_(ret_all, t2_nodes)] > 0.0))
+    ret_active = int(np.sum(t2_mat[ret_all, :] != 0.0))
+    assert 0.35 * ret_t2_legal <= ret_active <= 0.65 * ret_t2_legal, (
+        f"Expected ~50% sparse retinotopic seeding of {ret_t2_legal} Tier-2 links, got {ret_active}"
+    )
+    assert float(np.max(t2_mat[ret_all, :])) <= 0.1401, "Photoreceptor nascent weights must not dark-saturate SAC/SSC!"
+
+    # 3. Verify mutate_dna maintains sparse Markov equilibrium on long-range white matter
+    probe_dna = t2_dna.copy()
+    probe_dna[:N * N] = 0.0
+    for _ in range(80):
+        probe_dna = mutate_dna(probe_dna, bp, curr, target_tier=2)
+    mut_mat = probe_dna[:N * N].reshape((N, N))
+    wm_non_photo = [n for n in t2_nodes if bp.neuron_type[n] == 1 and bp.node_biophysics_type[n] != 1]
+    legal_wm = float(np.sum(mask[np.ix_(wm_non_photo, t2_nodes)] > 0.0))
+    active_wm = float(np.sum(mut_mat[np.ix_(wm_non_photo, t2_nodes)] != 0.0))
+    wm_density = active_wm / max(1.0, legal_wm)
+    assert wm_density < 0.15, f"Long-range WM density drifted too high ({wm_density:.3f} >= 0.15)!"
+    print(f"  ✅ Sparse Tier 2 promotion & mutation Markov equilibrium verified (80-gen neutral WM density = {wm_density*100:.2f}%).")
+
     print("\n======================================================================")
     print("🎉 ALL species_org_v10.json VERIFICATION CHECKS PASSED 100%!")
     print("======================================================================")
@@ -469,3 +529,4 @@ if __name__ == "__main__":
     test_v10_blood_brain_barrier_and_syncytium()
     test_v10_end_to_end_simulation()
     test_v10_dynamic_domain_masks_and_no_gaba_leak()
+    test_v10_retinotopic_columns_and_sparse_tier_promotion()

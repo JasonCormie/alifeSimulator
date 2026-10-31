@@ -652,6 +652,28 @@ class OrganismBlueprint:
         if len(ret_r) > 0 and len(left_nodes) > 0:
             mask[np.ix_(ret_r, left_nodes)] = 0.0
 
+        # 5b. Retinotopic Columnar Receptive-Field Mapping (8x8 Visual Field -> 3x3 Local Column):
+        # Photoreceptors stay restricted to their ipsilateral daughtercard and project topographically
+        # to their local 3x3 receptive field (|dx| <= 1, |dy| <= 1) in downstream retinotopic layers,
+        # preserving spatial vision and paired ON/OFF bipolar parity while preventing all-to-all card fan-out.
+        for ret_nodes, tgt_domain_names in (
+            (ret_l, ["SAC_L", "VISUAL_CORTEX_L", "SSC_L"]),
+            (ret_r, ["SAC_R", "VISUAL_CORTEX_R", "SSC_R"]),
+        ):
+            if len(ret_nodes) == 64:
+                for t_dom in tgt_domain_names:
+                    tgt_nodes = self.named_domains.get(t_dom, [])
+                    if len(tgt_nodes) >= 64 and (len(tgt_nodes) % 64 == 0):
+                        for k_src, src_n in enumerate(ret_nodes):
+                            px_s = k_src % 8
+                            py_s = k_src // 8
+                            for idx_dst, dst_n in enumerate(tgt_nodes):
+                                k_dst = idx_dst % 64
+                                px_d = k_dst % 8
+                                py_d = k_dst // 8
+                                if abs(px_s - px_d) > 1 or abs(py_s - py_d) > 1:
+                                    mask[src_n, dst_n] = 0.0
+
         # 6. SC_WFV_LOOMING (Type 6): Superficial looming detector
         # - Masked to 0.0 against direct motor actuators (OUT_L, OUT_R, OUT_M, OUT_BITE)
         #   (Must route via intermediate/deep SC_PREMOTOR_VECTOR or AMYGDALA)
