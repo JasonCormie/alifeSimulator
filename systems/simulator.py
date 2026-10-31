@@ -287,7 +287,8 @@ def fast_physics_step(
         idx_stomach_cramp,
         visual_domains_mask,
         abgc_domains_mask,
-        dg_domains_mask
+        dg_domains_mask,
+        idx_bite
     )
 
     if vlpo_state[0] == 1:
@@ -379,8 +380,7 @@ def fast_physics_step(
             m_tension = min(1.0, max(calcium[m] / 0.90, twitch_onset))
         else:
             m_tension = 0.0
-        damping = max(0.0, 1.0 - (serotonin[node_to_domain[m]] * 0.5))
-        next_motor_l += m_tension * damping
+        next_motor_l += m_tension
 
     next_motor_r = 0.0
     for m in motor_r_indices:
@@ -389,8 +389,7 @@ def fast_physics_step(
             m_tension = min(1.0, max(calcium[m] / 0.90, twitch_onset))
         else:
             m_tension = 0.0
-        damping = max(0.0, 1.0 - (serotonin[node_to_domain[m]] * 0.5))
-        next_motor_r += m_tension * damping
+        next_motor_r += m_tension
 
     next_bite_power = 0.0
     if has_bite_actuator:
@@ -402,9 +401,6 @@ def fast_physics_step(
         next_bite_power = bite_tension * bite_force
     else:
         next_bite_power = 1.0
-
-    if satiety_cck is not None:
-        next_bite_power *= max(0.2, 1.0 - (satiety_cck[0] * 0.6))
 
     return (
         is_dead, death_reason_code, meal_triggered, 

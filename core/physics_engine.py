@@ -682,16 +682,13 @@ def physics_step(
                     
                 # Frontal mouth arc (+/- 60 degrees)
                 if abs(angle_diff) < 1.047:
-                    can_eat = False
-                    if frames_lived < p_embryo:
-                        # Embryonic Stage (Stage 1): Passive feeding on contact
-                        can_eat = True
+                    if has_bite_actuator:
+                        # Organisms with jaw actuator require active bite (> 0.08) across all ontogenetic stages
+                        # (Embryos are sustained by starting yolk reserve, preventing telekinetic feeding exploits)
+                        can_eat = (bite_power > 0.08)
                     else:
-                        # Juvenile (Stage 2) & Mature Adult (Stage 3): Strict active bite jaw coordination required
-                        if has_bite_actuator:
-                            can_eat = (bite_power > 0.08)
-                        else:
-                            can_eat = True
+                        # Jawless organisms retain passive pharyngeal suction feeding on contact
+                        can_eat = True
 
                     if can_eat:
                         foods_active[f] = False

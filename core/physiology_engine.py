@@ -328,7 +328,8 @@ def brain_step(
     idx_stomach_cramp=-1,
     visual_domains_mask=None,
     abgc_domains_mask=None,
-    dg_domains_mask=None
+    dg_domains_mask=None,
+    idx_bite=-1
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -948,6 +949,16 @@ def brain_step(
         metabolic_waste[i] += (p_basal_metab * 0.005)
         if calcium[i] > p_apoptosis_calc:
             metabolic_waste[i] += p_excitotox_dmg 
+
+        # Single source of truth: Neuromuscular Somatic Shunting & Attenuation
+        if is_motor or (idx_bite >= 0 and i == idx_bite):
+            if idx_bite >= 0 and i == idx_bite:
+                # Masticatory jaw motoneuron: CCK satiety attenuation
+                if satiety_cck is not None:
+                    signal_in *= max(0.2, 1.0 - (satiety_cck[0] * 0.6))
+            else:
+                # Locomotor motoneurons: 5-HT_1A serotonergic shunting
+                signal_in = signal_in / (1.0 + (0.5 * serotonin[d]))
 
         # Record raw somatic driving current for population sparse coding audits
         signals_in[i] = signal_in

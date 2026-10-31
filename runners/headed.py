@@ -1672,10 +1672,10 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
         pain_r = bool(idx_pr >= 0 and env.inputs[idx_pr] > 0.1)
         bird_strike = bool(hasattr(env, 'bird_attacking') and env.bird_attacking)
         
-        motor_l = float(np.mean(env.activations[blueprint.motor_l])) if len(blueprint.motor_l) > 0 else 0.0
-        motor_r = float(np.mean(env.activations[blueprint.motor_r])) if len(blueprint.motor_r) > 0 else 0.0
+        motor_l = float(getattr(env, 'motor_l', np.mean(env.activations[blueprint.motor_l]) if len(blueprint.motor_l) > 0 else 0.0))
+        motor_r = float(getattr(env, 'motor_r', np.mean(env.activations[blueprint.motor_r]) if len(blueprint.motor_r) > 0 else 0.0))
         idx_bite = getattr(blueprint, 'idx_bite', -1)
-        bite_val = float(env.activations[idx_bite]) if idx_bite >= 0 else 0.0
+        bite_val = float(getattr(env, 'bite_power', env.activations[idx_bite] if idx_bite >= 0 else 0.0))
         total_eggs = int(getattr(env, 'eggs_laid_total', 0))
 
     # Top Header Card

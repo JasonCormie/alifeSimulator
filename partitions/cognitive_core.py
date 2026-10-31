@@ -378,18 +378,18 @@ def run_cognitive_core():
                             getattr(blueprint, 'idx_stomach_cramp', -1),
                             getattr(blueprint, 'visual_domains_mask', None),
                             getattr(blueprint, 'abgc_domains_mask', None),
-                            getattr(blueprint, 'dg_domains_mask', None)
+                            getattr(blueprint, 'dg_domains_mask', None),
+                            getattr(blueprint, 'idx_bite', -1)
                         )
 
-                        # Accumulate neuromuscular Ca2+ twitch-tetanus contractile tension across sub-steps with serotonin motor damping
+                        # Accumulate neuromuscular Ca2+ twitch-tetanus contractile tension across sub-steps
                         for m_i, node_id in enumerate(blueprint.motor_nodes):
                             if vlpo_state[0] == 0 and allowed_node_mask[node_id] and neuron_health[node_id] > 0.0:
                                 twitch_onset = (0.65 if refractory_timers[node_id] == 0.0 else 0.22) * activations[node_id]
                                 m_tension = min(1.0, max(calcium[node_id] / 0.90, twitch_onset))
                             else:
                                 m_tension = 0.0
-                            damping = max(0.0, 1.0 - (serotonin[node_to_domain[node_id]] * 0.5))
-                            accumulated_intents[m_i] += m_tension * damping
+                            accumulated_intents[m_i] += m_tension
 
                     # 3B. CULMINATION OF STAGE 1: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
                     if frames_lived >= 150 and not getattr(args, '_harrowed', False):

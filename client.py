@@ -172,7 +172,11 @@ def main():
         circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
         nitric_oxide,
-        getattr(blueprint, 'idx_stomach_cramp', -1)
+        getattr(blueprint, 'idx_stomach_cramp', -1),
+        getattr(blueprint, 'visual_domains_mask', None),
+        getattr(blueprint, 'abgc_domains_mask', None),
+        getattr(blueprint, 'dg_domains_mask', None),
+        getattr(blueprint, 'idx_bite', -1)
     )
     print("✅ Local Numba matrix compiled. Ready to stream!")
 
@@ -422,7 +426,8 @@ def main():
                                 getattr(blueprint, 'idx_stomach_cramp', -1),
                                 getattr(blueprint, 'visual_domains_mask', None),
                                 getattr(blueprint, 'abgc_domains_mask', None),
-                                getattr(blueprint, 'dg_domains_mask', None)
+                                getattr(blueprint, 'dg_domains_mask', None),
+                                getattr(blueprint, 'idx_bite', -1)
                             )
 
                             # Accumulate neuromuscular Ca2+ twitch-tetanus contractile tension for each motor node (thrusters and OUT_BITE)
@@ -432,8 +437,7 @@ def main():
                                     m_tension = min(1.0, max(calcium[node_id] / 0.90, twitch_onset))
                                 else:
                                     m_tension = 0.0
-                                damping = max(0.0, 1.0 - (serotonin[node_to_domain[node_id]] * 0.5))
-                                accumulated_intents[m_i] += m_tension * damping
+                                accumulated_intents[m_i] += m_tension
 
                         for d in range(num_domains):
                             d_nodes = blueprint.astrocyte_domains[d] if d < len(blueprint.astrocyte_domains) else []

@@ -108,10 +108,18 @@ def test_feeding_ontogenetic_stages():
         return meal_triggered, food_respawned, food_untouched
 
     # --- 1. Embryonic Stage (< physio_dna[18]=150 frames) ---
-    # Should feed passively on contact even with bite_power = 0, and food must respawn active
+    # With bite actuator present, passive telekinetic absorption is blocked (sustained by starting yolk)
     meal, respawned, untouched = run_step(frames_lived=50, bite_pwr=0.0, has_bite=True)
-    assert meal and respawned, f"Embryo should feed passively on contact and respawn food, got meal={meal}, respawned={respawned}"
-    print("  ✅ Stage 1 Embryo (frame 50): Passive feeding permitted without bite (food respawned active).")
+    assert not meal and untouched, "Embryo with bite actuator must NOT feed passively on contact"
+    print("  ✅ Stage 1 Embryo (frame 50, bite=0.00): Telekinetic feeding blocked; requires active bite or yolk reserve.")
+
+    meal, respawned, untouched = run_step(frames_lived=50, bite_pwr=0.15, has_bite=True)
+    assert meal and respawned, "Embryo with active bite (>0.08) can consume food pellets and respawn them"
+    print("  ✅ Stage 1 Embryo (frame 50, bite=0.15): Active bite consumes and respawns food.")
+
+    meal, respawned, untouched = run_step(frames_lived=50, bite_pwr=0.0, has_bite=False)
+    assert meal and respawned, "Jawless embryo feeds passively on contact"
+    print("  ✅ Stage 1 Embryo (frame 50, has_bite=False): Jawless passive contact feeding permitted.")
 
     # --- 2. Juvenile Stage (150 <= frames_lived < 950) ---
     # 2a. Without bite actuation (bite_power = 0.0, has_bite = True) -> CANNOT EAT
@@ -145,13 +153,18 @@ def test_feeding_ontogenetic_stages():
     assert meal and respawned, "Adult with bite_power > 0.08 should eat and respawn food"
     print("  ✅ Stage 3 Adult (frame 1000, bite=0.20): Active bite successfully consumes & respawns food.")
 
-    # --- 4. Dynamic Genomic Variation (Mutated Embryonic Duration) ---
-    # Organism with prolonged embryonic duration (Gene 18 = 300.0 frames)
+    # --- 4. MMO & In-Vita Consistency (Anti-Neoteny Immunity) ---
+    # Even with prolonged embryonic gene (Gene 18 = 300.0 frames), organism with bite actuator
+    # must actively bite to eat, eliminating divergence between local training and server.py!
     prolonged_dna = physio_dna.copy()
     prolonged_dna[18] = 300.0
     meal, respawned, untouched = run_step(frames_lived=200, bite_pwr=0.0, has_bite=True, dna=prolonged_dna)
-    assert meal and respawned, "Prolonged embryo (p_embryo=300) at frame 200 should feed passively"
-    print("  ✅ Dynamic Genome (Gene 18=300, frame 200): Feeding strictly obeys dynamic genome value.")
+    assert not meal and untouched, "Prolonged embryo (p_embryo=300) with jaw must NOT feed passively"
+    print("  ✅ Anti-Neoteny Immunity (Gene 18=300, frame 200, bite=0.00): Passive bypass blocked; MMO consistency verified.")
+
+    meal, respawned, untouched = run_step(frames_lived=200, bite_pwr=0.15, has_bite=True, dna=prolonged_dna)
+    assert meal and respawned, "Prolonged embryo with active bite (>0.08) feeds and respawns food"
+    print("  ✅ Anti-Neoteny Immunity (Gene 18=300, frame 200, bite=0.15): Active bite eats cleanly.")
 
     print("\n🎉 ALL ONTOGENETIC FEEDING MECHANICS TESTS PASSED!")
 
