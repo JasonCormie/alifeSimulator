@@ -1227,9 +1227,7 @@ class WormEnvironment:
         if self.is_dead: 
             return self.is_dead, self.death_reason, False, False
 
-        if len(self.neurogenesis_events) > 0:
-            self.compile_sparse_matrices()
-
+        prev_resurrected = self.resurrected_nodes.copy() if not fast_mode else None
         previous_hp = self.worm_health[0]
 
         (
@@ -1401,10 +1399,10 @@ class WormEnvironment:
             else: self.death_reason = "Unknown Matrix Glitch"
 
         self.neurogenesis_events.clear()
-        if not fast_mode:
-            revived = np.where(self.resurrected_nodes)[0]
-            for idx in revived:
-                self.neurogenesis_events.append((int(idx), int(self.resurrected_domains[idx])))
+        if not fast_mode and prev_resurrected is not None:
+            newly_revived = np.where(self.resurrected_nodes & ~prev_resurrected)[0]
+            for idx in newly_revived:
+                self.neurogenesis_events.append((int(idx), int(self.resurrected_domains[idx]), int(self.frames_lived)))
 
         self.frames_lived += 1
         return self.is_dead, self.death_reason, meal_triggered, bird_attacking

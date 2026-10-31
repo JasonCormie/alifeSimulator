@@ -1342,6 +1342,7 @@ def brain_step(
                                 d_sum += abs(w_kj) * max(0.01, node_traces[k])
                 target_demand[j] = d_sum
 
+    any_resurrected_this_step = False
     for d_idx in range(len(domain_offsets) - 1):
         start = domain_offsets[d_idx]
         end = domain_offsets[d_idx + 1]
@@ -1403,22 +1404,72 @@ def brain_step(
                         continue
                     neuron_health[n_idx] = min(1.0, neuron_health[n_idx] + (node_traces[n_idx] / domain_demand) * heal_amount)
                     
-                # Adult Neurogenesis
+                # Adult Neurogenesis (Biophysical Stem-Cell Differentiation & Nascent Filopodial Sprouting)
                 if neuro_domains_mask[d_idx] and stomach[0] > (max_stomach_val * 0.8) and domain_demand > p_neuro_demand:
                     if np.random.rand() < p_neuro_prob:
                         for i in range(start, end):
                             node_id = flat_domains[i]
-                            if neuron_health[node_id] <= 0 and allowed_node_mask[node_id]:
+                            if neuron_health[node_id] <= 0.0 and allowed_node_mask[node_id]:
+                                # 1. Reset newborn somatic & vesicular state (clear pre-apoptotic toxicity/fatigue)
                                 neuron_health[node_id] = 1.0
+                                metabolic_waste[node_id] = 0.0
+                                calcium[node_id] = 0.0
+                                neuron_fatigue[node_id] = 0.0
+                                refractory_timers[node_id] = 0.0
+                                activations[node_id] = 0.0
+                                next_activations[node_id] = 0.0
+                                signals[node_id] = 0.0
+                                node_traces[node_id] = 0.0
+                                vesicles[node_id] = max_vesicle_pool
+                                vesicular_zinc[node_id] = 1.0
+                                if nitric_oxide is not None and node_id < len(nitric_oxide):
+                                    nitric_oxide[node_id] = 0.0
+
+                                # 2. Nascent filopodial spine sprouting:
+                                # - Strictly non-negative conductances (w >= 0.0) so Dale's Principle is preserved
+                                #   via signals[src] * node_signs[src] without sign inversion.
+                                # - Strict grey-matter spatial radius (distance_buffer <= r_max for neuron_type == 0)
+                                #   and distance-guided axonal growth cone contact probability for white-matter tracts.
+                                # - Weak exploratory amplitudes [0.02, 0.12] onto living, unlocked partners only,
+                                #   requiring 2.2x is_abgc STDP/STC capture to mature into strong synapses.
+                                is_gm_newborn = (neuron_type[node_id] == 0)
                                 for j in range(num_neurons):
                                     out_idx = node_id * num_neurons + j
                                     in_idx = j * num_neurons + node_id
-                                    weights[out_idx] = np.random.uniform(-0.5, 0.5) * flat_anatomy_mask[out_idx] * flat_tier_mask[out_idx]
-                                    weights[in_idx] = np.random.uniform(-0.5, 0.5) * flat_anatomy_mask[in_idx] * flat_tier_mask[in_idx] 
-                                
-                                # FIX: Record resurrection regardless of fast_mode so sparse maps rebuild
+                                    weights[out_idx] = 0.0
+                                    weights[in_idx] = 0.0
+                                    synaptic_tags[out_idx] = 0.0
+                                    synaptic_tags[in_idx] = 0.0
+
+                                    if j == node_id or neuron_health[j] <= 0.0 or not allowed_node_mask[j]:
+                                        continue
+
+                                    # Efferent nascent spine (node_id -> j)
+                                    if flat_anatomy_mask[out_idx] > 0.0 and flat_tier_mask[out_idx] > 0.0:
+                                        dist_out = distance_buffer[out_idx]
+                                        if is_gm_newborn:
+                                            if dist_out <= r_max:
+                                                weights[out_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[out_idx] * flat_tier_mask[out_idx]
+                                        else:
+                                            p_grow_out = 1.0 / (1.0 + (0.12 * dist_out * dist_out))
+                                            if np.random.rand() < p_grow_out:
+                                                weights[out_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[out_idx] * flat_tier_mask[out_idx]
+
+                                    # Afferent nascent spine (j -> node_id)
+                                    if flat_anatomy_mask[in_idx] > 0.0 and flat_tier_mask[in_idx] > 0.0:
+                                        dist_in = distance_buffer[in_idx]
+                                        if neuron_type[j] == 0:
+                                            if dist_in <= r_max:
+                                                weights[in_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[in_idx] * flat_tier_mask[in_idx]
+                                        else:
+                                            p_grow_in = 1.0 / (1.0 + (0.12 * dist_in * dist_in))
+                                            if np.random.rand() < p_grow_in:
+                                                weights[in_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[in_idx] * flat_tier_mask[in_idx]
+
                                 resurrected_nodes[node_id] = True
-                                resurrected_domains[node_id] = d_idx
+                                if node_id < len(resurrected_domains):
+                                    resurrected_domains[node_id] = d_idx
+                                any_resurrected_this_step = True
                                 break
 
     # Somatic Retrograde Integration & Programmed Apoptosis:
@@ -1448,6 +1499,17 @@ def brain_step(
                     node_traces[i] = 0.0
                     weights[i * num_neurons : (i + 1) * num_neurons] = 0.0
                     weights[i :: num_neurons] = 0.0
+
+    # Rebuild CSR/CSC sparse adjacency immediately when adult neurogenesis sprouts
+    # nascent spines (works identically in headless amortized evolution and headed GUI)
+    if any_resurrected_this_step:
+        max_syn = num_neurons * num_neurons
+        if len(csr_indices) >= max_syn and len(csc_indices) >= max_syn:
+            compile_sparse_matrices_numba(
+                weights, num_neurons,
+                csr_indices, csr_indptr,
+                csc_indices, csc_indptr
+            )
 
     if stomach[0] > 0.0:
         base_drain = p_basal_metab * (living_cells / float(max(1, num_neurons)))

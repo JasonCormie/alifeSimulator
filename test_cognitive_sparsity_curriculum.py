@@ -361,10 +361,146 @@ def test_domain_local_pv_basket_shunting_invariants():
     )
     print("  ✅ Domain-local PV+ shunting, abGC novelty preservation, and zero phantom GABA leak verified.")
 
+def test_adult_neurogenesis_biophysics_and_sparse_rebuild():
+    print("\n" + "=" * 65)
+    print("🧪 6. ADULT NEUROGENESIS: DALE'S PRINCIPLE, R_MAX & SPARSE REBUILD")
+    print("=" * 65)
+    from systems.simulator import WormEnvironment
+
+    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    N = blueprint.num_neurons
+    b = make_test_buffers(blueprint)
+    # Allocate full-capacity CSR/CSC buffers to verify in-kernel sparse matrix rebuild
+    b["csr_indices"] = np.zeros(N * N, dtype=np.int32)
+    b["csc_indices"] = np.zeros(N * N, dtype=np.int32)
+
+    dg_doms = np.where(blueprint.dg_domains_mask)[0]
+    core1_dom = int(dg_doms[0])
+    core1_nodes = blueprint.astrocyte_domains[core1_dom]
+
+    # Pick one Grey-Matter (neuron_type == 0) and one White-Matter (neuron_type == 1) DG cell
+    gm_candidates = [n for n in core1_nodes if blueprint.node_biophysics_type[n] == 3 and blueprint.neuron_type[n] == 0]
+    wm_candidates = [n for n in core1_nodes if blueprint.node_biophysics_type[n] == 3 and blueprint.neuron_type[n] == 1]
+    assert len(gm_candidates) > 0 and len(wm_candidates) > 0
+    gm_node = gm_candidates[0]
+    wm_node = wm_candidates[0]
+
+    # Pick a valid local partner and kill it to verify newborn spines never wire to dead cells
+    dist_mat = blueprint.distance_buffer.reshape(N, N)
+    anat_mat = blueprint.flat_anatomy_mask.reshape(N, N)
+    valid_in_partners = [j for j in range(N) if j != gm_node and anat_mat[j, gm_node] > 0 and (blueprint.neuron_type[j] == 1 or dist_mat[j, gm_node] <= blueprint.r_max)]
+    dead_partner = valid_in_partners[0]
+    locked_partner = valid_in_partners[1]
+    b["neuron_health"][dead_partner] = 0.0
+    b["allowed_node_mask"][locked_partner] = False
+    b["flat_tier_mask"][locked_partner * N : (locked_partner + 1) * N] = 0.0
+    b["flat_tier_mask"][locked_partner :: N] = 0.0
+
+    # Kill gm_node with severe pre-death excitotoxic waste, calcium, fatigue, and stale tags
+    b["neuron_health"][gm_node] = 0.0
+    b["metabolic_waste"][gm_node] = 25.0  # > toxic_threshold (10.0)
+    b["calcium"][gm_node] = 1.4
+    b["neuron_fatigue"][gm_node] = 0.55
+    b["synaptic_tags"][gm_node * N : (gm_node + 1) * N] = 0.9
+
+    compile_sparse_matrices_numba(
+        b["weights"], N, b["csr_indices"], b["csr_indptr"], b["csc_indices"], b["csc_indptr"]
+    )
+    assert b["csr_indptr"][gm_node + 1] == b["csr_indptr"][gm_node]
+    assert b["csc_indptr"][gm_node + 1] == b["csc_indptr"][gm_node]
+
+    # Trigger deterministic Adult Neurogenesis in CORE1
+    b["stomach"][0] = blueprint.max_stomach * 0.95
+    for n in core1_nodes:
+        if n != gm_node and b["neuron_health"][n] > 0.0:
+            b["node_traces"][n] = 0.60
+    b["physio_dna"][14] = 1.0  # p_neuro_prob = 100%
+    b["physio_dna"][15] = 0.1  # p_neuro_demand
+
+    run_step(b, blueprint, frames_lived=350)
+
+    assert b["resurrected_nodes"][gm_node], "Expected Grey-Matter DG node to be resurrected"
+    assert b["neuron_health"][gm_node] == 1.0, (
+        f"Stale metabolic_waste re-damaged newborn cell! health={b['neuron_health'][gm_node]}"
+    )
+    assert b["metabolic_waste"][gm_node] < 0.1, f"Stale metabolic_waste not cleared: {b['metabolic_waste'][gm_node]}"
+
+    w_2d = b["weights"].reshape(N, N)
+    out_w = w_2d[gm_node, :]
+    in_w = w_2d[:, gm_node]
+    nz_out = np.where(out_w != 0.0)[0]
+    nz_in = np.where(in_w != 0.0)[0]
+
+    print(f"  Resurrected GM Node {gm_node}: {len(nz_out)} nascent efferents, {len(nz_in)} nascent afferents")
+
+    # 1. Dale's Principle & Nascent Exploratory Conductance Bounds [0.02, 0.12]
+    assert len(nz_out) > 0 and len(nz_in) > 0, "Newborn GM DG cell must sprout valid local nascent spines"
+    assert np.all(out_w >= 0.0) and np.all(in_w >= 0.0), "Negative weights sprouted! Violates unsigned Dale conductance!"
+    assert np.all((out_w[nz_out] >= 0.02) & (out_w[nz_out] <= 0.12)), f"Out weights outside [0.02, 0.12]: {out_w[nz_out]}"
+    assert np.all((in_w[nz_in] >= 0.02) & (in_w[nz_in] <= 0.12)), f"In weights outside [0.02, 0.12]: {in_w[nz_in]}"
+
+    # 2. Strict Grey-Matter Spatial Cutoff (distance_buffer <= r_max)
+    assert np.all(dist_mat[gm_node, nz_out] <= blueprint.r_max + 1e-6), (
+        f"GM efferent violated r_max ({blueprint.r_max}): max dist = {np.max(dist_mat[gm_node, nz_out])}"
+    )
+    gm_in_sources = [j for j in nz_in if blueprint.neuron_type[j] == 0]
+    if len(gm_in_sources) > 0:
+        assert np.all(dist_mat[gm_in_sources, gm_node] <= blueprint.r_max + 1e-6), (
+            f"GM afferent violated r_max ({blueprint.r_max}): max dist = {np.max(dist_mat[gm_in_sources, gm_node])}"
+        )
+
+    # 3. Zero Wiring to Dead or Locked Partners & Cleared Stale Tags
+    assert w_2d[dead_partner, gm_node] == 0.0 and w_2d[gm_node, dead_partner] == 0.0, "Wired to dead partner!"
+    assert w_2d[locked_partner, gm_node] == 0.0 and w_2d[gm_node, locked_partner] == 0.0, "Wired to locked partner!"
+    assert np.all(b["synaptic_tags"][gm_node * N : (gm_node + 1) * N] == 0.0), "Stale synaptic tags not cleared!"
+
+    # 4. In-Kernel CSR/CSC Sparse Adjacency Rebuild (Zero Ghost Synapses)
+    csr_deg = int(b["csr_indptr"][gm_node + 1] - b["csr_indptr"][gm_node])
+    csc_deg = int(b["csc_indptr"][gm_node + 1] - b["csc_indptr"][gm_node])
+    print(f"  In-Kernel Rebuilt Sparse Adjacency: CSR out-deg={csr_deg}, CSC in-deg={csc_deg}")
+    assert csr_deg == len(nz_out) and csc_deg == len(nz_in), (
+        f"Ghost synapses! CSR/CSC ({csr_deg}/{csc_deg}) != weights ({len(nz_out)}/{len(nz_in)})"
+    )
+
+    # 5. White-Matter Distance-Guided Sparsity & Headed WormEnvironment Event Tuple Verification (v10)
+    bp10 = OrganismBlueprint("species_org_v10.json")
+    cur10 = Curriculum(blueprint=bp10)
+    dna10 = np.concatenate([np.full(bp10.synapse_count, 0.05), bp10.physio_start.copy()])
+    env10 = WormEnvironment(dna10, bp10, cur10, curriculum_tier=5)
+    c1_v10 = int(np.where(bp10.dg_domains_mask)[0][0])
+    wm_v10 = [n for n in bp10.astrocyte_domains[c1_v10] if bp10.neuron_type[n] == 1][0]
+
+    env10.frames_lived = 1000
+    env10.neuron_health[wm_v10] = 0.0
+    env10.weights[wm_v10 * bp10.num_neurons : (wm_v10 + 1) * bp10.num_neurons] = 0.0
+    env10.weights[wm_v10 :: bp10.num_neurons] = 0.0
+    env10.compile_sparse_matrices()
+    env10.stomach[0] = env10.max_stomach * 0.98
+    for n in bp10.astrocyte_domains[c1_v10]:
+        if n != wm_v10:
+            env10.node_traces[n] = 0.80
+    env10.physio_dna[14] = 1.0  # 100% neurogenesis probability
+    env10.physio_dna[15] = 0.1
+
+    env10.step(fast_mode=False)
+    assert env10.resurrected_nodes[wm_v10], "Expected v10 WM DG node resurrection in WormEnvironment.step"
+    assert len(env10.neurogenesis_events) == 1, f"Expected 1 neurogenesis event on birth frame, got {len(env10.neurogenesis_events)}"
+    wm_out_nz = int(np.sum(env10.weights[wm_v10 * bp10.num_neurons : (wm_v10 + 1) * bp10.num_neurons] > 0.0))
+    wm_permitted = int(np.sum(bp10.flat_anatomy_mask[wm_v10 * bp10.num_neurons : (wm_v10 + 1) * bp10.num_neurons] > 0.0))
+    print(f"  v10 WM Node {wm_v10} Distance-Guided Sprouting: {wm_out_nz} / {wm_permitted} permitted targets, GUI event={list(env10.neurogenesis_events)}")
+    assert 0 < wm_out_nz < int(wm_permitted * 0.50), f"WM sprouting should be sparse distance-guided, got {wm_out_nz}/{wm_permitted}"
+
+    # Next frame with no new deaths must emit 0 duplicate events
+    env10.physio_dna[14] = 0.0
+    env10.step(fast_mode=False)
+    assert len(env10.neurogenesis_events) == 0, f"Duplicate neurogenesis events emitted on subsequent frame: {len(env10.neurogenesis_events)}"
+    print("  ✅ Dale's Principle, r_max cutoff, sparse nascent sprouting, and in-kernel CSR/CSC rebuild verified.")
+
 if __name__ == "__main__":
     test_tier0_sparse_unlocked_cohort()
     test_tier_scaling_sparsity_convergence()
     test_dg_and_mc_feedback_ambient_gaba()
     test_vesicular_zinc_postsynaptic_antagonism()
     test_domain_local_pv_basket_shunting_invariants()
+    test_adult_neurogenesis_biophysics_and_sparse_rebuild()
     print("\n🎉 ALL COGNITIVE SPARSITY & CURRICULUM INTEGRATION TESTS PASSED!")
