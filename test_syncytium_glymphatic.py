@@ -42,7 +42,7 @@ def test_volume_transmission_vs_fire_door():
     syncytium_step(
         num_domains, adj,
         dopamine, serotonin, norepinephrine, acetylcholine,
-        ambient_gaba, adenosine_pool,
+        adenosine_pool,
         stomach, 1000.0, vlpo_state,
         1,
         domain_calcium, 1.5,
@@ -96,7 +96,7 @@ def test_authentic_syncytial_substrates_open():
     syncytium_step(
         num_domains, adj,
         dopamine, serotonin, norepinephrine, acetylcholine,
-        ambient_gaba, adenosine_pool,
+        adenosine_pool,
         stomach, 1000.0, vlpo_state,
         1,
         domain_calcium, 1.5,
@@ -145,7 +145,7 @@ def test_biophysical_fire_door_calcium_check():
     syncytium_step(
         num_domains, adj,
         dopamine, serotonin, norepinephrine, acetylcholine,
-        ambient_gaba, adenosine_pool,
+        adenosine_pool,
         stomach, 1000.0, vlpo_state,
         1,
         domain_calcium, 1.5,

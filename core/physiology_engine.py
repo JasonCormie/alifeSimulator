@@ -181,7 +181,7 @@ def apply_the_harrowing(
 def syncytium_step(
     num_domains, syncytium_adjacency, 
     dopamine, serotonin, norepinephrine, acetylcholine, 
-    ambient_gaba, adenosine_pool, stomach, max_stomach_val, vlpo_state, 
+    adenosine_pool, stomach, max_stomach_val, vlpo_state, 
     ticks_to_simulate,
     domain_calcium=None, p_seiz_thresh=1.5,
     domain_potassium=None, domain_lactate=None, domain_ip3=None
@@ -190,7 +190,7 @@ def syncytium_step(
     SECONDARY ROUTER: Handles slow biochemical diffusion across:
     1. Extracellular Volume Transmission (diffuse monoamines: DA, 5-HT, NE, ACh).
     2. Astrocyte Gap Junction Connexin 43/30 Syncytium (K+ spatial buffering via Kir4.1, 
-       lactate shuttling via ANLS, IP3 second messengers, ambient GABA, and adenosine).
+       lactate shuttling via ANLS, IP3 second messengers, and adenosine).
     Decoupled from the high-speed SNN electrical loop to allow asynchronous batch processing.
     """
     for _ in range(ticks_to_simulate):

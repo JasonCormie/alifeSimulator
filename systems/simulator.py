@@ -546,7 +546,7 @@ def run_amortized_headless_kernel(
             syncytium_step(
                 num_domains, syncytium_adjacency,
                 dopamine, serotonin, norepinephrine, acetylcholine,
-                ambient_gaba, adenosine_pool,
+                adenosine_pool,
                 stomach, max_stomach, vlpo_state,
                 6,
                 domain_calcium, p_seiz_thresh,
@@ -1286,7 +1286,7 @@ class WormEnvironment:
             syncytium_step(
                 self.num_domains, self.blueprint.syncytium_adjacency,
                 self.dopamine, self.serotonin, self.norepinephrine, self.acetylcholine,
-                self.ambient_gaba, self.adenosine_pool,
+                self.adenosine_pool,
                 self.stomach, self.max_stomach, self.vlpo_state,
                 6,
                 self.domain_calcium, self.blueprint.seizure_threshold,

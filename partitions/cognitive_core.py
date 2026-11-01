@@ -404,7 +404,7 @@ def run_cognitive_core():
                     syncytium_step(
                         num_domains, blueprint.syncytium_adjacency,
                         dopamine, serotonin, norepinephrine, acetylcholine,
-                        ambient_gaba, adenosine_pool,
+                        adenosine_pool,
                         stomach, blueprint.max_stomach, vlpo_state,
                         6,
                         domain_calcium, blueprint.seizure_threshold,
