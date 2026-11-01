@@ -559,7 +559,7 @@ def run_amortized_headless_kernel(
 
         # Stage 1 Culmination: The Harrowing
         if current_frame == int(p_emb):
-            pruned_count, surviving_count = apply_the_harrowing(
+            pruned_count, _ = apply_the_harrowing(
                 num_neurons, weights, synaptic_tags, node_traces,
                 protected_nodes_mask, 0.05, 0.04
             )
@@ -943,7 +943,6 @@ class WormEnvironment:
         self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
 
         # Biochemical Astrocyte Domains
-        nd = self.num_domains
         self.astrocyte_gaba.fill(self.max_astrocyte_gaba)
         self.ambient_gaba.fill(0.0)
         self.adenosine_pool.fill(0.0)
@@ -1306,7 +1305,7 @@ class WormEnvironment:
         p_emb = self.physio_dna[18]
         p_juv = self.physio_dna[19]
         if self.frames_lived == int(p_emb):
-            pruned_count, surviving_count = apply_the_harrowing(
+            pruned_count, _ = apply_the_harrowing(
                 self.blueprint.num_neurons,
                 self.weights,
                 self.synaptic_tags,
