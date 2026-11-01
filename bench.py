@@ -125,11 +125,11 @@ def benchmark_subsystems(tier=0, iterations=3000):
     t0 = time.perf_counter()
     for _ in range(1000):
         # 1. Visual/Sensory Stage
-        env.step_visual(fast_mode=True)
+        env.step_visual()
         # 2. Cognitive Core Stage
-        env.step_cognitive(fast_mode=True)
+        env.step_cognitive()
         # 3. Motor Hub Stage
-        env.step_motor(fast_mode=True)
+        env.step_motor()
     t1 = time.perf_counter()
     inter_partition_latency_us = ((t1 - t0) / 1000) * 1e6
     inter_partition_latency_ms = inter_partition_latency_us / 1000.0

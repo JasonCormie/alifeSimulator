@@ -1185,17 +1185,17 @@ class WormEnvironment:
             return float(np.mean(self.neuron_health[self.allowed_node_mask]))
         return float(np.mean(self.neuron_health))
 
-    def step_visual(self, fast_mode=True):
+    def step_visual(self):
         """Sequential in-process pipeline: Step 1 - Visual & Sensory Processing."""
         eye_l = self.blueprint.idx_eye_l if hasattr(self.blueprint, 'idx_eye_l') else 0
         eye_r = self.blueprint.idx_eye_r if hasattr(self.blueprint, 'idx_eye_r') else eye_l + 1
         return self.inputs[eye_l:eye_r + 1]
 
-    def step_cognitive(self, fast_mode=True):
+    def step_cognitive(self):
         """Sequential in-process pipeline: Step 2 - Cognitive Core Processing."""
         return self.activations
 
-    def step_motor(self, fast_mode=True):
+    def step_motor(self):
         """Sequential in-process pipeline: Step 3 - Motor Hub & Actuator Processing."""
         return self.is_dead, self.death_reason, False, False
 
@@ -1206,9 +1206,9 @@ class WormEnvironment:
         Executes unified sequential evaluation in-process, eliminating
         multi-process OS scheduling bottlenecks during evolutionary training.
         """
-        self.step_visual(fast_mode=fast_mode)
-        self.step_cognitive(fast_mode=fast_mode)
-        self.step_motor(fast_mode=fast_mode)
+        self.step_visual()
+        self.step_cognitive()
+        self.step_motor()
         return self.step(fast_mode=fast_mode)
 
     def step(self, fast_mode=True):
