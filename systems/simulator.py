@@ -853,7 +853,7 @@ class WormEnvironment:
         self.initial_weights = self.weights.copy()
 
         # 1. Execute Embryonic Pcdh-gamma Homophilic Culling with Phylogenetic Protection
-        culled_nodes = apply_pcdh_culling(
+        self.embryonic_culled_count = apply_pcdh_culling(
             self.blueprint.num_neurons,
             self.weights,
             self.neuron_health,
@@ -907,7 +907,7 @@ class WormEnvironment:
         # 1. Execute Embryonic Pcdh-gamma Homophilic Culling with Phylogenetic Protection
         self.neuron_health.fill(1.0)
         self.neuron_health[~self.allowed_node_mask] = 0.0
-        apply_pcdh_culling(
+        self.embryonic_culled_count = apply_pcdh_culling(
             self.blueprint.num_neurons,
             self.weights,
             self.neuron_health,

@@ -87,6 +87,7 @@ def test_worm_environment_full_reset():
     # Weights and culling
     assert np.allclose(env.weights, fresh_env.weights)
     assert np.allclose(env.neuron_health, fresh_env.neuron_health)
+    assert env.embryonic_culled_count == fresh_env.embryonic_culled_count
     assert np.all(env.csr_indptr == fresh_env.csr_indptr)
     assert np.all(env.csc_indptr == fresh_env.csc_indptr)
 
