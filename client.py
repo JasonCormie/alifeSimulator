@@ -221,11 +221,11 @@ def main():
         opcode = struct.unpack('<B', data[:1])[0]
 
         if opcode == OP_ACK:
-            _, recv_id, token = struct.unpack('<B I I', data[:9])
+            _, _, token = struct.unpack('<B I I', data[:9])
             session_token = token
             print(f"✅ Handshake Accepted. Token: {session_token}. Entering World.")
         elif opcode == OP_ADOPT_EGG:
-            _, recv_id, token, spawn_x, spawn_y, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
+            _, _, token, spawn_x, spawn_y, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
             session_token = token
             dna_bytes = data[SZ_ADOPT_EGG_HDR:SZ_ADOPT_EGG_HDR + (dna_len * 4)]
             adopted_dna = np.frombuffer(dna_bytes, dtype=np.float32).astype(np.float64)
@@ -267,7 +267,7 @@ def main():
                             continue
 
                         (
-                            _, wid,
+                            _, _,
                             w_x, w_y, w_angle,
                             w_stomach, w_health,
                             sun_intensity, sun_x, sun_y, ambient_temp,
@@ -503,7 +503,7 @@ def main():
                             print(f"🚀 Streaming dynamic motor intents ({motor_names}): {motor_intents}")
 
                     elif opcode == OP_ADOPT_EGG:
-                        _, recv_id, token, spawn_x, spawn_y, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
+                        _, _, token, spawn_x, spawn_y, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
                         session_token = token
                         dna_bytes = data[SZ_ADOPT_EGG_HDR:SZ_ADOPT_EGG_HDR + (dna_len * 4)]
                         adopted_dna = np.frombuffer(dna_bytes, dtype=np.float32).astype(np.float64)
@@ -512,7 +512,7 @@ def main():
                         print(f"🐣 [EGG ADOPTED ON DEATH] Reincarnated into offspring at nest ({spawn_x:.1f}, {spawn_y:.1f})!")
 
                     elif opcode == OP_ACK:
-                        _, recv_id, token = struct.unpack('<B I I', data[:9])
+                        _, _, token = struct.unpack('<B I I', data[:9])
                         session_token = token
                         reinitialize_biology(current_dna)
                         is_perished = False

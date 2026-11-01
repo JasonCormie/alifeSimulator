@@ -75,7 +75,7 @@ def run_gateway():
                 handshake_confirmed = True
                 print(f"✅ Handshake accepted by server. Session token: {session_token}")
             elif opcode == OP_ADOPT_EGG:
-                _, _, token, sx, sy, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
+                _, _, token, sx, sy, _ = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
                 session_token = token
                 handshake_confirmed = True
                 print(f"🐣 Egg adopted at spawn ({sx:.1f}, {sy:.1f}). Token: {session_token}")
