@@ -1478,7 +1478,7 @@ def draw_dg_raster(surface, cells, x, y):
         pygame.draw.circle(surface, fill_color, (nx, ny), node_rad)
         pygame.draw.circle(surface, (255, 255, 255) if is_spiking else base_color, (nx, ny), node_rad, width=2 if is_abgc else 1)
 
-def draw_oscilloscope(surface, x, y, w, h, history, current_val):
+def draw_oscilloscope(surface, x, y, w, h, history):
     rect = pygame.Rect(x, y, w, h)
     pygame.draw.rect(surface, (12, 17, 24), rect, border_radius=4)
     pygame.draw.rect(surface, (35, 48, 68), rect, width=1, border_radius=4)
@@ -1536,7 +1536,7 @@ def draw_pill(surface, x, y, w, h, text, border_col):
     t_surf = f_pill.render(text, True, border_col)
     surface.blit(t_surf, (x + (w - t_surf.get_width()) // 2, y + (h - t_surf.get_height()) // 2))
 
-def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, height, shm_ctx=None, shm_slot=0, cpg_history=None):
+def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm_ctx=None, shm_slot=0, cpg_history=None):
     dash_surface.fill((14, 18, 25))
     
     if shm_ctx is not None:
@@ -1754,7 +1754,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
     p3_rect = pygame.Rect(10, 674, width - 20, 296)
     draw_card_frame(dash_surface, p3_rect, "🦾 PANEL 3: MOTOR HUB (CPG OSCILLATOR, SPINAL REFLEXES & ACTUATORS)", "PORT 5558 | CPG PACEMAKER SINE WAVE | OLIGOSYNAPTIC REFLEX BYPASS")
     dash_surface.blit(sub_font.render("CPG PACEMAKER (LOCOMOTION OSCILLATOR)", True, (180, 215, 255)), (28, 712))
-    draw_oscilloscope(dash_surface, 28, 734, 260, 85, cpg_history, cpg_osc)
+    draw_oscilloscope(dash_surface, 28, 734, 260, 85, cpg_history)
     dash_surface.blit(small_font.render(f"Period: {cpg_period} Ticks | Phase: {cpg_phase % (2*math.pi):.2f} rad", True, (140, 180, 220)), (28, 826))
     draw_metric_bar(dash_surface, 28, 848, 125, 14, cpg_drive_l, 0.25, (0, 240, 220), f"CPG L: {cpg_drive_l:.2f}")
     draw_metric_bar(dash_surface, 163, 848, 125, 14, cpg_drive_r, 0.25, (0, 240, 220), f"CPG R: {cpg_drive_r:.2f}")
@@ -1780,7 +1780,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
     # Footer Hotkeys
     dash_surface.blit(small_font.render("Hotkeys:  [3 / P] Toggle 3-Panel vs Network  |  [V] Retinotopic Mode  |  [F] Fast Sim  |  [ESC] Exit", True, (130, 150, 180)), (20, 978))
 
-def render_shm_arena(sim_surface, shm_ctx, slot, env_blueprint, blueprint):
+def render_shm_arena(sim_surface, shm_ctx, slot, env_blueprint):
     sim_surface.fill((20, 24, 32))
     arena_rect = pygame.Rect(10, 10, int(env_blueprint.width - 20), int(env_blueprint.height - 20))
     pygame.draw.rect(sim_surface, (60, 70, 90), arena_rect, 4, border_radius=10)
@@ -1827,7 +1827,7 @@ def render_shm_arena(sim_surface, shm_ctx, slot, env_blueprint, blueprint):
         night_surf.fill((0, 0, 20, darkness))
         sim_surface.blit(night_surf, (0, 0))
 
-def render_shm_fallback_dashboard(dash_surface, shm_ctx, slot, env_blueprint, blueprint):
+def render_shm_fallback_dashboard(dash_surface, shm_ctx, slot):
     dash_surface.fill((16, 20, 28))
     f_title = get_cached_font(20, bold=True)
     f_sub = get_cached_font(14)
@@ -1836,7 +1836,7 @@ def render_shm_fallback_dashboard(dash_surface, shm_ctx, slot, env_blueprint, bl
     dash_surface.blit(f_sub.render(f"Tick: {int(sensory[0])} | Health: {sensory[6]:.1f}% | Stomach: {sensory[5]:.1f}", True, (200, 220, 255)), (20, 55))
     dash_surface.blit(f_sub.render("Press [3] or [P] to view Three-Panel Anatomical Display", True, (100, 255, 180)), (20, 90))
 
-def run_shm_monitor(client_id, blueprint, env_blueprint, args, screen, sim_surface, dash_surface, clock):
+def run_shm_monitor(client_id, blueprint, env_blueprint, screen, sim_surface, dash_surface, clock):
     print("=========================================================")
     print(f"🛰️ ATTACHING ZERO-COPY SHM FORENSIC MONITOR [ID #{client_id}]")
     print("=========================================================")
@@ -1878,17 +1878,17 @@ def run_shm_monitor(client_id, blueprint, env_blueprint, args, screen, sim_surfa
                     best_tick = t
                     best_slot = s
 
-            render_shm_arena(sim_surface, shm_ctx, best_slot, env_blueprint, blueprint)
+            render_shm_arena(sim_surface, shm_ctx, best_slot, env_blueprint)
 
             if show_three_panel:
                 draw_three_panel_anatomical_display(
                     dash_surface, env=None, blueprint=blueprint,
-                    width=int(env_blueprint.width), height=int(env_blueprint.height),
+                    width=int(env_blueprint.width),
                     shm_ctx=shm_ctx, shm_slot=best_slot,
                     cpg_history=cpg_wave_history
                 )
             else:
-                render_shm_fallback_dashboard(dash_surface, shm_ctx, best_slot, env_blueprint, blueprint)
+                render_shm_fallback_dashboard(dash_surface, shm_ctx, best_slot)
 
             screen.blit(sim_surface, (0, 0))
             screen.blit(dash_surface, (int(env_blueprint.width), 0))
@@ -2226,7 +2226,7 @@ def run_main_visualizer():
             if SHOW_THREE_PANEL:
                 draw_three_panel_anatomical_display(
                     dash_surface, env=env, blueprint=blueprint,
-                    width=int(env_blueprint.width), height=int(env_blueprint.height),
+                    width=int(env_blueprint.width),
                     cpg_history=cpg_wave_history
                 )
             else:
@@ -2304,7 +2304,7 @@ def run_main_visualizer():
 if __name__ == "__main__":
     if args.shm_monitor is not None:
         run_shm_monitor(
-            client_id=args.shm_monitor, blueprint=blueprint, env_blueprint=env_blueprint, args=args,
+            client_id=args.shm_monitor, blueprint=blueprint, env_blueprint=env_blueprint,
             screen=screen, sim_surface=sim_surface, dash_surface=dash_surface, clock=clock
         )
         sys.exit(0)

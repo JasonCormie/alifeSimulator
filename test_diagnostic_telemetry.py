@@ -151,7 +151,7 @@ def test_three_panel_display_rendering():
     # 1. Render in-process mode
     draw_three_panel_anatomical_display(
         dash_surface, env=env, blueprint=bp,
-        width=int(env_bp.width), height=int(env_bp.height),
+        width=int(env_bp.width),
         cpg_history=cpg_history
     )
     print("   ✅ In-process Three-Panel display rendered with 0 errors.")
@@ -173,7 +173,7 @@ def test_three_panel_display_rendering():
 
         draw_three_panel_anatomical_display(
             dash_surface, env=None, blueprint=bp,
-            width=int(env_bp.width), height=int(env_bp.height),
+            width=int(env_bp.width),
             shm_ctx=shm_ctx, shm_slot=0,
             cpg_history=cpg_history
         )
