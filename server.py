@@ -98,7 +98,6 @@ def multiplayer_physics_step(
     sun_y = map_center_y + (math.sin(time_of_day) * orbit_radius)
     sun_intensity = max(0.0, math.sin(time_of_day))
 
-    p_smell_falloff = env_params[0]
     p_eat_dist = env_params[1]
     p_bird_kill = env_params[2]
     p_bird_aware = env_params[3]
