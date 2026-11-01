@@ -4,7 +4,6 @@
 import numpy as np
 import math
 import json
-import os
 
 # =====================================================================
 # 20-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)

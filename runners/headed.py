@@ -8,14 +8,13 @@ import pygame
 import numpy as np
 import math
 import argparse
-import colorsys
 import pickle
 import time
 
-from systems.state_manager import save_and_log_state, load_or_initialize_state, resolve_lineage_seed
+from systems.state_manager import resolve_lineage_seed
 from systems.simulator import WormEnvironment
-from core.genetics import generate_dna, mutate_dna
-from models.organism import *
+from core.genetics import generate_dna
+from models.organism import OrganismBlueprint
 from core.curriculum import Curriculum
 from models.environment import EnvironmentBlueprint
 from systems.telemetry import TelemetryLogger
@@ -23,11 +22,7 @@ from systems.ipc_shm import (
     OrganismSharedMemory,
     RING_BUFFER_DEPTH,
     MAX_FOODS,
-    MAX_BIRDS,
-    MAX_OTHER_WORMS,
-    MAX_MOTORS,
-    MAX_AXON_VIS,
-    MAX_AXON_COG
+    MAX_BIRDS
 )
 
 CHAMPIONS_DIR = "champions"

@@ -1,7 +1,6 @@
 import numpy as np
 import math
 from numba import njit
-from numba.typed import List
 
 @njit(fastmath=True, nogil=True)
 def compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr):

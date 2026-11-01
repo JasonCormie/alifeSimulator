@@ -4,7 +4,6 @@ import time
 import sys
 import numpy as np
 
-from models.environment import EnvironmentBlueprint
 from core.vision_engine import calculate_retinotopic_vision
 from systems.ipc_shm import (
     OrganismSharedMemory,

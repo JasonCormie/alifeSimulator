@@ -5,7 +5,7 @@ import sys
 import numpy as np
 
 from models.organism import OrganismBlueprint
-from systems.ipc_shm import OrganismSharedMemory, RING_BUFFER_DEPTH, MAX_MOTORS
+from systems.ipc_shm import OrganismSharedMemory, RING_BUFFER_DEPTH
 
 def attach_to_gateway(client_id: int, timeout: float = 10.0) -> OrganismSharedMemory:
     start = time.time()

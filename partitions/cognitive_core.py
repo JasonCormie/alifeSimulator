@@ -4,7 +4,6 @@ import time
 import sys
 import math
 import numpy as np
-from numba.typed import List
 
 from models.organism import OrganismBlueprint
 from core.curriculum import Curriculum
@@ -22,7 +21,6 @@ from systems.ipc_shm import (
     RING_BUFFER_DEPTH,
     MAX_FOODS,
     MAX_BIRDS,
-    MAX_OTHER_WORMS,
     MAX_AXON_VIS,
     MAX_AXON_COG
 )

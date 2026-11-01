@@ -7,12 +7,8 @@ import socket
 import struct
 import argparse
 import numpy as np
-import json
-import secrets
 import traceback
 import math
-from numba import njit
-from numba.typed import List
 
 from core.physiology_engine import (
     brain_step,
@@ -29,10 +25,10 @@ from models.organism import OrganismBlueprint
 from systems.mmo_protocol import (
     SERVER_IP, SERVER_PORT,
     OP_HANDSHAKE, OP_TICK, OP_ACK, OP_ERROR, OP_DISCONNECT,
-    OP_EGG_LAY, OP_EGG_HATCH, OP_ADOPT_EGG,
+    OP_EGG_LAY, OP_ADOPT_EGG,
     FMT_SERVER_TICK_HDR, SZ_SERVER_TICK_HDR,
-    FMT_CLIENT_TICK_HDR, SZ_CLIENT_TICK_HDR,
-    FMT_EGG_LAY_HDR, SZ_EGG_LAY_HDR,
+    FMT_CLIENT_TICK_HDR,
+    FMT_EGG_LAY_HDR,
     FMT_ADOPT_EGG_HDR, SZ_ADOPT_EGG_HDR
 )
 

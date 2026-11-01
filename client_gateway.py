@@ -1,12 +1,10 @@
 # client_gateway.py
 import argparse
-import math
 import select
 import socket
 import struct
 import sys
 import time
-import numpy as np
 
 from systems.ipc_shm import (
     OrganismSharedMemory,
@@ -20,10 +18,9 @@ from systems.ipc_shm import (
 from systems.mmo_protocol import (
     SERVER_IP, SERVER_PORT,
     OP_HANDSHAKE, OP_TICK, OP_ACK, OP_ERROR, OP_DISCONNECT,
-    OP_EGG_LAY, OP_ADOPT_EGG,
+    OP_ADOPT_EGG,
     FMT_SERVER_TICK_HDR, SZ_SERVER_TICK_HDR,
-    FMT_CLIENT_TICK_HDR, SZ_CLIENT_TICK_HDR,
-    FMT_EGG_LAY_HDR, SZ_EGG_LAY_HDR,
+    FMT_CLIENT_TICK_HDR,
     FMT_ADOPT_EGG_HDR, SZ_ADOPT_EGG_HDR
 )
 

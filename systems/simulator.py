@@ -1,7 +1,6 @@
 import numpy as np
 import random
 import math
-import os
 from numba import njit
 from numba.typed import List
 
@@ -11,8 +10,7 @@ from core.physics_engine import (
     physics_step, 
     step_predators, 
     step_bots, 
-    calculate_ambient_temp, 
-    calculate_thermal_sensors
+    calculate_ambient_temp
 )
 from core.physiology_engine import (
     brain_step, 

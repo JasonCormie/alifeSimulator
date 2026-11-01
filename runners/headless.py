@@ -9,7 +9,6 @@ import statistics
 import numpy as np
 import multiprocessing as mp
 import fcntl
-import math
 
 from systems.evolution_engine import UniversalEvolutionEngine
 from systems.state_manager import save_and_log_state, load_or_initialize_state, resolve_lineage_seed
