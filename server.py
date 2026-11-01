@@ -9,7 +9,6 @@ import random
 import secrets
 import math
 import os
-import inspect
 import json
 
 from numba import njit
@@ -40,37 +39,6 @@ TIMEOUT_SECONDS = 15.0
 
 EGG_INCUBATION_FRAMES = 250
 EGG_MAX_HEALTH = 50.0
-
-_step_pred_fn = getattr(step_predators, 'py_func', step_predators)
-_PRED_ARG_COUNT = len(inspect.signature(_step_pred_fn).parameters)
-
-if _PRED_ARG_COUNT >= 25:
-    @njit(fastmath=True)
-    def call_step_predators(
-        birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
-        worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
-        bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
-        env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity
-    ):
-        return step_predators(
-            birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
-            worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
-            bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
-            env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity
-        )
-else:
-    @njit(fastmath=True)
-    def call_step_predators(
-        birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
-        worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
-        bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
-        env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity
-    ):
-        return step_predators(
-            birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
-            worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
-            env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity
-        )
 
 @njit(fastmath=True)
 def multiplayer_physics_step(
@@ -109,7 +77,7 @@ def multiplayer_physics_step(
     # SUB-FRAME TEMPORAL INTEGRATION: Executes at 60 Hz identical to simulator.py
     for sub in range(frames):
         # 1. Step Autonomous Avian Predators
-        _ = call_step_predators(
+        _ = step_predators(
             birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
             worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
             dummy_bots_active, dummy_bots_x, dummy_bots_y, dummy_bots_health, dummy_bots_speed, dummy_bots_state,
