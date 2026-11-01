@@ -106,14 +106,11 @@ class TelemetryLogger:
             living_count = int(np.sum(node_health > 0.0))
 
             # Excitotoxicity Early-Warning Risk Flag
-            is_risk = False
             risk_level = "NORMAL"
             if max_ca >= (p_apoptosis * 0.85):
-                is_risk = True
                 risk_level = "CRITICAL_CALCIUM"
                 self.excitotoxicity_warnings.append((d, d_name, max_ca, ei_ratio, "RUNAWAY_CALCIUM"))
             elif ei_ratio > 10.0 and max_ca > 0.80:
-                is_risk = True
                 risk_level = "HIGH_EI_IMBALANCE"
                 self.excitotoxicity_warnings.append((d, d_name, max_ca, ei_ratio, "HIGH_EI_IMBALANCE"))
 
@@ -275,6 +272,7 @@ class TelemetryLogger:
 
         return {
             "ei_metrics": ei_metrics,
+            "global_max_ca": global_max_ca,
             "gradient_metrics": grad_metrics,
             "atp_metrics": atp_metrics,
             "excitotoxicity_warnings": list(self.excitotoxicity_warnings),
