@@ -514,8 +514,6 @@ def physics_step(
 ):
     p_smell_falloff = env_params[0]
     p_eat_dist      = env_params[1]
-    p_bird_kill     = env_params[2]
-    p_bird_aware    = env_params[3]
     base_temp       = env_params[6]
     temp_amplitude  = env_params[7]
 
