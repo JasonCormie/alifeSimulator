@@ -273,7 +273,7 @@ def syncytium_step(
 @njit(fastmath=True, nogil=True)
 def brain_step(
     # --- CONTEXT ---
-    fast_mode, frames_lived,
+    frames_lived,
     
     # --- DYNAMIC STATE ---
     activations, weights, inputs, neuron_health,
@@ -316,9 +316,9 @@ def brain_step(
 
     # --- DYNAMIC BIOLOGY MASKS ---
     protected_nodes_mask, neuro_domains_mask,
-    idx_hunger_hypothalamus, idx_amygdala_bla, idx_amygdala_cea, idx_sated, idx_eye_l, idx_eye_r,
+    idx_hunger_hypothalamus, idx_amygdala_cea, idx_sated, idx_eye_l, idx_eye_r,
     vlpo_state, idx_pain_l, idx_pain_r, idx_pain_int, motor_domain_mask,
-    p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
+    p_coma_thresh, p_toxic_thresh, p_sleep_thresh, circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
     rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
     fear_domains_mask=None,
     nitric_oxide=None,

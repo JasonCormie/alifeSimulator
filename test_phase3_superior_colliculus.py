@@ -189,7 +189,7 @@ def test_phase3_sc():
                     node_to_domain[n] = d
 
         _ = brain_step(
-            True, 500,
+            500,
             activations, weights, inputs, neuron_health,
             calcium, vesicles, node_traces,
             astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -211,11 +211,11 @@ def test_phase3_sc():
             physio_dna,
             bp_sc.flat_anatomy_mask, np.ones(num_neurons * num_neurons, dtype=np.float64),
             np.zeros(num_neurons, dtype=np.bool_), np.zeros(num_domains, dtype=np.bool_),
-            bp_sc.idx_hunger_hypothalamus, bp_sc.idx_amygdala_bla, bp_sc.idx_amygdala_cea, bp_sc.idx_sated,
+            bp_sc.idx_hunger_hypothalamus, bp_sc.idx_amygdala_cea, bp_sc.idx_sated,
             bp_sc.idx_eye_l, bp_sc.idx_eye_r,
             vlpo_state, bp_sc.idx_pain_l, bp_sc.idx_pain_r, bp_sc.idx_pain_int,
             bp_sc.motor_domain_mask,
-            bp_sc.coma_threshold, bp_sc.seizure_threshold, bp_sc.toxic_threshold, bp_sc.sleep_threshold,
+            bp_sc.coma_threshold, bp_sc.toxic_threshold, bp_sc.sleep_threshold,
             circadian_phase, bp_sc.idx_scn, bp_sc.hot_sensor_indices, bp_sc.cold_sensor_indices,
             None, None, None, None, None,
             bp_sc.fear_domains_mask

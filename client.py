@@ -136,7 +136,7 @@ def main():
     # Pre-Warm Local Numba C-Engine
     print("⚙️ Warming up Numba C-Engine locally (eliminates network lag spike)...")
     _ = brain_step(
-        False, 0,
+        0,
         activations, weights, inputs, neuron_health,
         calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -158,11 +158,11 @@ def main():
         physio_dna,
         blueprint.flat_anatomy_mask, flat_tier_mask,
         blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_bla, blueprint.idx_amygdala_cea, blueprint.idx_sated,
+        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
         blueprint.idx_eye_l, blueprint.idx_eye_r,
         vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
         blueprint.motor_domain_mask,
-        blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
+        blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
         circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
         nitric_oxide,
@@ -385,7 +385,7 @@ def main():
                                 inputs[blueprint.idx_cpg_pacemaker] = math.sin(frames_lived * (2.0 * math.pi / float(worm_cpg)))
 
                             brain_dead = brain_step(
-                                False, frames_lived,
+                                frames_lived,
                                 activations, weights, inputs, neuron_health,
                                 calcium, vesicles, node_traces,
                                 astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -407,11 +407,11 @@ def main():
                                 physio_dna,
                                 blueprint.flat_anatomy_mask, flat_tier_mask,
                                 blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-                                blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_bla, blueprint.idx_amygdala_cea, blueprint.idx_sated,
+                                blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
                                 blueprint.idx_eye_l, blueprint.idx_eye_r,
                                 vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
                                 blueprint.motor_domain_mask,
-                                blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
+                                blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
                                 circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
                                 rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
                                 nitric_oxide,

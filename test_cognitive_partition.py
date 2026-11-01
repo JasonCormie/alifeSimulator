@@ -98,7 +98,7 @@ def test_cognitive_partition():
 
     # Run brain step (Stage 3 Adult Lifecycle: frames_lived = 350)
     brain_step(
-        False, 350,
+        350,
         activations, weights, inputs, neuron_health,
         calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -118,11 +118,11 @@ def test_cognitive_partition():
         blueprint.flat_domains, blueprint.domain_offsets, blueprint.max_vesicle_pool,
         physio_dna, blueprint.flat_anatomy_mask, flat_tier_mask,
         blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_bla, blueprint.idx_amygdala_cea, blueprint.idx_sated,
+        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
         blueprint.idx_eye_l, blueprint.idx_eye_r,
         vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
         blueprint.motor_domain_mask,
-        blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
+        blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
         circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices
     )
 
@@ -158,7 +158,7 @@ def test_cognitive_partition():
     inputs[mc_test_node] = 0.50
 
     brain_step(
-        False, 350,
+        350,
         activations, weights, inputs, neuron_health,
         calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -178,11 +178,11 @@ def test_cognitive_partition():
         blueprint.flat_domains, blueprint.domain_offsets, blueprint.max_vesicle_pool,
         physio_dna, blueprint.flat_anatomy_mask, flat_tier_mask,
         blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_bla, blueprint.idx_amygdala_cea, blueprint.idx_sated,
+        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
         blueprint.idx_eye_l, blueprint.idx_eye_r,
         vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
         blueprint.motor_domain_mask,
-        blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
+        blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
         circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices
     )
 
@@ -234,7 +234,7 @@ def test_cognitive_partition():
     vesicular_zinc[test_dg] = 1.0
 
     brain_step(
-        False, 350, # Adult stage: GluN2A fully sensitive to zinc clamp
+        350, # Adult stage: GluN2A fully sensitive to zinc clamp
         activations, weights, inputs, neuron_health,
         calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -254,11 +254,11 @@ def test_cognitive_partition():
         blueprint.flat_domains, blueprint.domain_offsets, blueprint.max_vesicle_pool,
         physio_dna, blueprint.flat_anatomy_mask, flat_tier_mask,
         blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_bla, blueprint.idx_amygdala_cea, blueprint.idx_sated,
+        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
         blueprint.idx_eye_l, blueprint.idx_eye_r,
         vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
         blueprint.motor_domain_mask,
-        blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
+        blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
         circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices
     )
 

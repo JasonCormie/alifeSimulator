@@ -79,7 +79,7 @@ def make_test_buffers(blueprint):
 
 def run_step(b, blueprint, frames_lived=350):
     brain_step(
-        False, frames_lived,
+        frames_lived,
         b["activations"], b["weights"], b["inputs"], b["neuron_health"],
         b["calcium"], b["vesicles"], b["node_traces"],
         b["astrocyte_gaba"], b["ambient_gaba"], b["dopamine"], b["serotonin"],
@@ -100,11 +100,11 @@ def run_step(b, blueprint, frames_lived=350):
         blueprint.flat_domains, blueprint.domain_offsets, blueprint.max_vesicle_pool,
         b["physio_dna"], blueprint.flat_anatomy_mask, b["flat_tier_mask"],
         blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_bla, blueprint.idx_amygdala_cea, blueprint.idx_sated,
+        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
         blueprint.idx_eye_l, blueprint.idx_eye_r,
         b["vlpo_state"], blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
         blueprint.motor_domain_mask,
-        blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
+        blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
         b["circadian_phase"], blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
         b["rem_ach"], b["satiety_cck"], b["satiety_leptin"], b["satiety_ghrelin"], b["a1_receptors"]
     )

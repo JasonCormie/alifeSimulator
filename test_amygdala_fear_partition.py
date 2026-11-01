@@ -135,7 +135,7 @@ def test_amygdala_fear_partition():
 
     # Step the brain
     _ = brain_step(
-        False, 200,
+        200,
         activations, weights, inputs, neuron_health,
         calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -157,11 +157,11 @@ def test_amygdala_fear_partition():
         physio_dna,
         bp.flat_anatomy_mask, flat_tier_mask,
         bp.protected_nodes_mask, bp.neuro_domains_mask,
-        bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+        bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
         bp.idx_eye_l, bp.idx_eye_r,
         vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
         bp.motor_domain_mask,
-        bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, bp.sleep_threshold,
+        bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold,
         circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
         None, None, None, None, None,
         bp.fear_domains_mask

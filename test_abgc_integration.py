@@ -121,7 +121,7 @@ def get_physio_dna(blueprint):
 
 def run_step(b, bp, frames_lived, physio_dna):
     brain_step(
-        False, frames_lived,
+        frames_lived,
         b["activations"], b["weights"], b["inputs"], b["neuron_health"],
         b["calcium"], b["vesicles"], b["node_traces"],
         b["astrocyte_gaba"], b["ambient_gaba"], b["dopamine"], b["serotonin"],
@@ -143,11 +143,11 @@ def run_step(b, bp, frames_lived, physio_dna):
         physio_dna,
         bp.flat_anatomy_mask, np.ones(b["num_neurons"] * b["num_neurons"], dtype=np.float64),
         bp.protected_nodes_mask, bp.neuro_domains_mask,
-        bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+        bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
         bp.idx_eye_l, bp.idx_eye_r,
         b["vlpo_state"], bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
         bp.motor_domain_mask,
-        bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, bp.sleep_threshold,
+        bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold,
         b["circadian_phase"], bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
         b["rem_ach"], b["satiety_cck"], b["satiety_leptin"], b["satiety_ghrelin"], b["a1_receptors"]
     )

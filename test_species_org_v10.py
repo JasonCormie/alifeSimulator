@@ -291,7 +291,7 @@ def test_v10_dynamic_domain_masks_and_no_gaba_leak():
     env.inputs[mc_node] = 3.0  # Suprathreshold drive to CORE3 Hilar Mossy Cell
 
     brain_step(
-        False, 350,
+        350,
         env.activations, env.weights, env.inputs, env.neuron_health,
         env.calcium, env.vesicles, env.node_traces,
         env.astrocyte_gaba, env.ambient_gaba, env.dopamine, env.serotonin,
@@ -312,11 +312,11 @@ def test_v10_dynamic_domain_masks_and_no_gaba_leak():
         bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
         env.physio_dna, bp.flat_anatomy_mask, env.flat_tier_mask,
         bp.protected_nodes_mask, bp.neuro_domains_mask,
-        bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+        bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
         bp.idx_eye_l, bp.idx_eye_r,
         env.vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
         bp.motor_domain_mask,
-        bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, bp.sleep_threshold,
+        bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold,
         env.circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
         env.rem_ach, env.satiety_cck, env.satiety_leptin, env.satiety_ghrelin, env.a1_receptors,
         bp.fear_domains_mask, env.nitric_oxide, bp.idx_stomach_cramp,
@@ -354,7 +354,7 @@ def test_v10_dynamic_domain_masks_and_no_gaba_leak():
         e.signals[pr_r] = 0.0
         e.ambient_gaba[ret_r_idx] = retina_r_gaba
         brain_step(
-            False, 350,
+            350,
             e.activations, e.weights, e.inputs, e.neuron_health,
             e.calcium, e.vesicles, e.node_traces,
             e.astrocyte_gaba, e.ambient_gaba, e.dopamine, e.serotonin,
@@ -375,11 +375,11 @@ def test_v10_dynamic_domain_masks_and_no_gaba_leak():
             bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
             e.physio_dna, bp.flat_anatomy_mask, e.flat_tier_mask,
             bp.protected_nodes_mask, bp.neuro_domains_mask,
-            bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+            bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
             bp.idx_eye_l, bp.idx_eye_r,
             e.vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
             bp.motor_domain_mask,
-            bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, bp.sleep_threshold,
+            bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold,
             e.circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
             e.rem_ach, e.satiety_cck, e.satiety_leptin, e.satiety_ghrelin, e.a1_receptors,
             bp.fear_domains_mask, e.nitric_oxide, bp.idx_stomach_cramp,
@@ -421,7 +421,7 @@ def test_v10_dynamic_domain_masks_and_no_gaba_leak():
     e9.inputs[abgc_dg_v9] = p_act_v9 * 0.92
 
     brain_step(
-        False, emb_v9,
+        emb_v9,
         e9.activations, e9.weights, e9.inputs, e9.neuron_health,
         e9.calcium, e9.vesicles, e9.node_traces,
         e9.astrocyte_gaba, e9.ambient_gaba, e9.dopamine, e9.serotonin,
@@ -442,11 +442,11 @@ def test_v10_dynamic_domain_masks_and_no_gaba_leak():
         bp9.flat_domains, bp9.domain_offsets, bp9.max_vesicle_pool,
         e9.physio_dna, bp9.flat_anatomy_mask, e9.flat_tier_mask,
         bp9.protected_nodes_mask, bp9.neuro_domains_mask,
-        bp9.idx_hunger_hypothalamus, bp9.idx_amygdala_bla, bp9.idx_amygdala_cea, bp9.idx_sated,
+        bp9.idx_hunger_hypothalamus, bp9.idx_amygdala_cea, bp9.idx_sated,
         bp9.idx_eye_l, bp9.idx_eye_r,
         e9.vlpo_state, bp9.idx_pain_l, bp9.idx_pain_r, bp9.idx_pain_int,
         bp9.motor_domain_mask,
-        bp9.coma_threshold, bp9.seizure_threshold, bp9.toxic_threshold, bp9.sleep_threshold,
+        bp9.coma_threshold, bp9.toxic_threshold, bp9.sleep_threshold,
         e9.circadian_phase, bp9.idx_scn, bp9.hot_sensor_indices, bp9.cold_sensor_indices,
         e9.rem_ach, e9.satiety_cck, e9.satiety_leptin, e9.satiety_ghrelin, e9.a1_receptors,
         bp9.fear_domains_mask, e9.nitric_oxide, bp9.idx_stomach_cramp,

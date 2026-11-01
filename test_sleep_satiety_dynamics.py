@@ -172,7 +172,7 @@ def test_a2a_somnogenic_vlpo_drive():
 
     # Step with low adenosine: should remain awake (vlpo_state == 0)
     brain_step(
-        False, 0,
+        0,
         activations, weights, inputs, neuron_health,
         calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -192,11 +192,11 @@ def test_a2a_somnogenic_vlpo_drive():
         bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
         physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
         bp.protected_nodes_mask, bp.neuro_domains_mask,
-        bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+        bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
         bp.idx_eye_l, bp.idx_eye_r,
         vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
         bp.motor_domain_mask,
-        bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 40.0,
+        bp.coma_threshold, bp.toxic_threshold, 40.0,
         circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
     )
@@ -207,7 +207,7 @@ def test_a2a_somnogenic_vlpo_drive():
     adenosine_pool[:] = 90.0  # a2a_drive = 90 / (90 + 60) * 100 = 60.0 > dynamic_sleep_thresh
     melatonin[0] = 0.5  # Circadian night
     brain_step(
-        False, 1,
+        1,
         activations, weights, inputs, neuron_health,
         calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -227,11 +227,11 @@ def test_a2a_somnogenic_vlpo_drive():
         bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
         physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
         bp.protected_nodes_mask, bp.neuro_domains_mask,
-        bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+        bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
         bp.idx_eye_l, bp.idx_eye_r,
         vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
         bp.motor_domain_mask,
-        bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 40.0,
+        bp.coma_threshold, bp.toxic_threshold, 40.0,
         circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
     )
@@ -305,7 +305,7 @@ def test_emergent_rem_limit_cycle():
     # Simulate 80 frames of sleep
     for step_i in range(80):
         brain_step(
-            False, step_i,
+            step_i,
             activations, weights, inputs, neuron_health,
             calcium, vesicles, node_traces,
             astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -325,11 +325,11 @@ def test_emergent_rem_limit_cycle():
             bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
             physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
             bp.protected_nodes_mask, bp.neuro_domains_mask,
-            bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+            bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
             bp.idx_eye_l, bp.idx_eye_r,
             vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
             bp.motor_domain_mask,
-            bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 40.0,
+            bp.coma_threshold, bp.toxic_threshold, 40.0,
             circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
             rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
         )
@@ -470,7 +470,7 @@ def test_sleep_hysteresis_and_partial_stomach_maintenance():
     inputs[bp.idx_hunger_hypothalamus] = min(1.0, (0.45 - 0.225) / 0.30)
     for frame in range(15):
         brain_step(
-            False, frame,
+            frame,
             activations, weights, inputs, neuron_health,
             calcium, vesicles, node_traces,
             astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -490,11 +490,11 @@ def test_sleep_hysteresis_and_partial_stomach_maintenance():
             bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
             physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
             bp.protected_nodes_mask, bp.neuro_domains_mask,
-            bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+            bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
             bp.idx_eye_l, bp.idx_eye_r,
             vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
             bp.motor_domain_mask,
-            bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 50.0,
+            bp.coma_threshold, bp.toxic_threshold, 50.0,
             circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
             rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
             None, None, bp.idx_stomach_cramp
@@ -576,7 +576,7 @@ def test_biophysical_interoceptive_rate_coding_and_lesion_realism():
             inputs[bp.idx_hunger_hypothalamus] = hunger_input
             inputs[bp.idx_stomach_cramp] = cramp_input
             brain_step(
-                False, step_i,
+                step_i,
                 activations, weights, inputs, neuron_health,
                 calcium, vesicles, node_traces,
                 astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -596,11 +596,11 @@ def test_biophysical_interoceptive_rate_coding_and_lesion_realism():
                 bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
                 physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
                 bp.protected_nodes_mask, bp.neuro_domains_mask,
-                bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+                bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
                 bp.idx_eye_l, bp.idx_eye_r,
                 vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
                 bp.motor_domain_mask,
-                bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 40.0,
+                bp.coma_threshold, bp.toxic_threshold, 40.0,
                 circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
                 rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
                 None, None, bp.idx_stomach_cramp
@@ -710,7 +710,7 @@ def test_exteroceptive_and_interoceptive_sensory_rate_coding():
             for idx_s, val_s in sensor_drives.items():
                 inputs[idx_s] = val_s
             brain_step(
-                False, step_i,
+                step_i,
                 activations, weights, inputs, neuron_health,
                 calcium, vesicles, node_traces,
                 astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -730,11 +730,11 @@ def test_exteroceptive_and_interoceptive_sensory_rate_coding():
                 bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
                 physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
                 bp.protected_nodes_mask, bp.neuro_domains_mask,
-                bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+                bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
                 bp.idx_eye_l, bp.idx_eye_r,
                 vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
                 bp.motor_domain_mask,
-                bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 100.0,
+                bp.coma_threshold, bp.toxic_threshold, 100.0,
                 circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
                 rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
             )
@@ -837,7 +837,7 @@ def test_neuromuscular_rate_coding_and_calcium_tension():
             inputs.fill(0.0)
             inputs[8] = motor_drive
             brain_step(
-                False, step_i,
+                step_i,
                 activations, weights, inputs, neuron_health,
                 calcium, vesicles, node_traces,
                 astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
@@ -857,11 +857,11 @@ def test_neuromuscular_rate_coding_and_calcium_tension():
                 bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
                 physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
                 bp.protected_nodes_mask, bp.neuro_domains_mask,
-                bp.idx_hunger_hypothalamus, bp.idx_amygdala_bla, bp.idx_amygdala_cea, bp.idx_sated,
+                bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
                 bp.idx_eye_l, bp.idx_eye_r,
                 vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
                 bp.motor_domain_mask,
-                bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, 100.0,
+                bp.coma_threshold, bp.toxic_threshold, 100.0,
                 circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
                 rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors
             )

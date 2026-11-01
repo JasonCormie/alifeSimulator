@@ -133,7 +133,7 @@ def call_step(blueprint, state, frames_lived=200, fast_mode=True, use_no=True):
     )
     no_arg = state["nitric_oxide"] if use_no else None
     return brain_step(
-        fast_mode, frames_lived,
+        frames_lived,
         state["activations"], state["weights"], state["inputs"], state["neuron_health"],
         state["calcium"], state["vesicles"], state["node_traces"],
         state["astrocyte_gaba"], state["ambient_gaba"], state["dopamine"], state["serotonin"],
@@ -156,11 +156,11 @@ def call_step(blueprint, state, frames_lived=200, fast_mode=True, use_no=True):
         state["physio_dna"],
         blueprint.flat_anatomy_mask, state["flat_tier_mask"],
         blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_bla, blueprint.idx_amygdala_cea,
+        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea,
         blueprint.idx_sated, blueprint.idx_eye_l, blueprint.idx_eye_r,
         state["vlpo_state"], blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
         blueprint.motor_domain_mask,
-        blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold,
+        blueprint.coma_threshold, blueprint.toxic_threshold,
         blueprint.sleep_threshold, state["circadian_phase"], blueprint.idx_scn,
         blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
         state["rem_ach"], state["satiety_cck"], state["satiety_leptin"],

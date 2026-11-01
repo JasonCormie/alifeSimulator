@@ -245,7 +245,7 @@ def fast_physics_step(
         dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
 
     brain_dead = brain_step(
-        fast_mode, frames_lived,
+        frames_lived,
         activations, weights, inputs, neuron_health,
         calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin, 
@@ -268,11 +268,11 @@ def fast_physics_step(
         physio_dna, 
         flat_anatomy_mask, flat_tier_mask,
         protected_nodes_mask, neuro_domains_mask,
-        idx_hunger_hypothalamus, idx_amygdala_bla, idx_amygdala_cea, idx_sated, 
+        idx_hunger_hypothalamus, idx_amygdala_cea, idx_sated, 
         idx_eye_l, idx_eye_r,
         vlpo_state, idx_pain_l, idx_pain_r, idx_pain_int, 
         motor_domain_mask,
-        p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, 
+        p_coma_thresh, p_toxic_thresh, p_sleep_thresh, 
         circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
         fear_domains_mask,
