@@ -970,8 +970,6 @@ class OrganismBlueprint:
         id_hilar = PROFILE_MAP.get("HILAR_MOSSY_CELL", 4)
         id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
         id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
-        id_sc_premotor = PROFILE_MAP.get("SC_PREMOTOR_VECTOR", 7)
-        id_sc_opn = PROFILE_MAP.get("SC_FIXATION_OPN", 8)
 
         motor_bounds = self.raw_json.get("microservice_partitions", {}).get("MOTOR_HUB", {}).get("nodes", None)
         if motor_bounds is not None and len(motor_bounds) >= 2:

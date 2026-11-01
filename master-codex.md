@@ -49,6 +49,18 @@ This engine intentionally violates standard Machine Learning practices to achiev
 * **No Backpropagation:** The engine does not use gradients, loss functions, or backpropagation. All learning is achieved locally via Hebbian STDP (Spike-Timing-Dependent Plasticity) and global Dopamine/GABA washes. Do not introduce PyTorch/TensorFlow concepts.
 * **Smell Falloff:** smell_falloff (50.0) acts as a Sensory Signal Amplifier, NOT a percentage decay rate. It scales the inverse distance calculation up to a value that can pierce the hidden layer's activation thresholds.
 
+### 3.3 The 9-Type Biophysics Profile Taxonomy (`PROFILE_MAP`)
+Neurons are categorized under 9 specialized biophysical profiles in `models/organism.py`:
+* **Type 0 (`CANONICAL_LIF`):** Leaky Integrate-and-Fire with standard $V_{\text{thresh}}$, exponential decay, and refractory lockout.
+* **Type 1 (`ANALOG_PHOTORECEPTOR`):** Graded analog retinal photoreceptors with inward dark-current dynamics and photic hyperpolarization (non-spiking).
+* **Type 2 (`SAC_DUAL_TRANSMITTER`):** Starburst Amacrine Cells co-releasing ACh and GABA for directional optical flow.
+* **Type 3 (`DG_GRANULE_CELL`):** Dentate Gyrus Granule Cells with hyperpolarized thresholds for 1–10% sparse pattern separation, vesicular zinc, and abGC juvenile plasticity.
+* **Type 4 (`HILAR_MOSSY_CELL`):** Hippocampal Hilar Mossy Cells with Exponential Integrate-and-Fire (EIF) adaptive spike fatigue, driving basket-cell lateral inhibition.
+* **Type 5 (`CPG_BURST_OSCILLATOR`):** Locomotor Central Pattern Generator burst pacemakers providing rhythmic propulsion.
+* **Type 6 (`SC_WFV_LOOMING`):** Superior Colliculus Wide-Field Vertical looming detectors for predator silhouettes. Motor driving blocked.
+* **Type 7 (`SC_PREMOTOR_VECTOR`):** Superior Colliculus intermediate/deep burst generator driving motor actuators (`OUT_*`) with corollary discharge to visual layers.
+* **Type 8 (`SC_FIXATION_OPN`):** Superior Colliculus Omnipause Neurons providing tonic fixation pacemaking (1.0), mutually inhibiting premotor burst neurons.
+
 ### 3.7 Risk-Sensitive Foraging (The Amygdala Split)
 The engine models biologically accurate decision-making by forcing a conflict between interoceptive hunger and exteroceptive fear:
 * **The Sensors:** Threat Detection (Basolateral Amygdala - BLA, Node 12) vs. Hunger (Hypothalamus, Node 2).
