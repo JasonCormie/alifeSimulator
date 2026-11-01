@@ -15,7 +15,6 @@ def make_test_buffers(blueprint):
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     calcium = np.zeros(num_neurons, dtype=np.float64)
     vesicles = np.full(num_neurons, blueprint.max_vesicle_pool, dtype=np.float64)
-    traces = np.zeros(num_neurons, dtype=np.float64)
     node_traces = np.zeros(num_neurons, dtype=np.float64)
     astrocyte_gaba = np.full(num_domains, blueprint.max_astrocyte_gaba, dtype=np.float64)
     ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -47,7 +46,6 @@ def make_test_buffers(blueprint):
     vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
-    neurogenesis_events = np.zeros(1, dtype=np.int64)
     physio_dna = np.full(30, 0.5, dtype=np.float64)
     physio_dna[10] = 0.40 # p_act_thresh
     physio_dna[11] = 0.0  # p_global_inhib (zero in isolated unit tests)
@@ -71,7 +69,6 @@ def make_test_buffers(blueprint):
         "neuron_health": neuron_health,
         "calcium": calcium,
         "vesicles": vesicles,
-        "traces": traces,
         "node_traces": node_traces,
         "astrocyte_gaba": astrocyte_gaba,
         "ambient_gaba": ambient_gaba,
@@ -99,7 +96,6 @@ def make_test_buffers(blueprint):
         "vesicular_zinc": vesicular_zinc,
         "sac_ach": sac_ach,
         "sac_gaba": sac_gaba,
-        "neurogenesis_events": neurogenesis_events,
         "physio_dna": physio_dna,
         "flat_tier_mask": flat_tier_mask,
         "vlpo_state": vlpo_state,
@@ -115,7 +111,7 @@ def run_step(b, bp, frames_lived=250):
     brain_step(
         False, frames_lived,
         b["activations"], b["weights"], b["inputs"], b["neuron_health"],
-        b["calcium"], b["vesicles"], b["traces"], b["node_traces"],
+        b["calcium"], b["vesicles"], b["node_traces"],
         b["astrocyte_gaba"], b["ambient_gaba"], b["dopamine"], b["serotonin"],
         b["norepinephrine"], b["acetylcholine"], b["melatonin"],
         b["stomach"], bp.max_stomach,
@@ -127,7 +123,6 @@ def run_step(b, bp, frames_lived=250):
         b["csr_indices"], b["csr_indptr"], b["csc_indices"], b["csc_indptr"],
         bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
         b["vesicular_zinc"], b["sac_ach"], b["sac_gaba"],
-        b["neurogenesis_events"],
         b["num_neurons"], bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
         bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
         bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,

@@ -277,7 +277,7 @@ def brain_step(
     
     # --- DYNAMIC STATE ---
     activations, weights, inputs, neuron_health,
-    calcium, vesicles, traces, node_traces, 
+    calcium, vesicles, node_traces, 
     astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin, stomach, max_stomach,
     allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter, 
     refractory_timers, node_to_domain, 
@@ -300,9 +300,6 @@ def brain_step(
     node_biophysics_type, 
     vesicular_zinc,
     sac_ach, sac_gaba,
-
-    # --- LOGGING ---
-    neurogenesis_events,
 
     # --- BLUEPRINT CONSTANTS ---
     num_neurons, max_astrocyte_gaba, gaba_recovery_rate, 

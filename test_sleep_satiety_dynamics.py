@@ -133,7 +133,6 @@ def test_a2a_somnogenic_vlpo_drive():
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     calcium = np.zeros(num_neurons, dtype=np.float64)
     vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
-    traces = np.zeros(num_neurons, dtype=np.float64)
     node_traces = np.zeros(num_neurons, dtype=np.float64)
     astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
     ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -161,10 +160,6 @@ def test_a2a_somnogenic_vlpo_drive():
     vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
-    from numba.typed import List
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
     physio_dna = np.full(20, 1.0, dtype=np.float64)
     flat_tier_mask = np.ones(100, dtype=np.float64)
     vlpo_state = np.zeros(1, dtype=np.int32)
@@ -179,7 +174,7 @@ def test_a2a_somnogenic_vlpo_drive():
     brain_step(
         False, 0,
         activations, weights, inputs, neuron_health,
-        calcium, vesicles, traces, node_traces,
+        calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
         stomach, bp.max_stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -189,7 +184,7 @@ def test_a2a_somnogenic_vlpo_drive():
         neuron_fatigue, synaptic_tags,
         csr_indices, csr_indptr, csc_indices, csc_indptr,
         bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
-        vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+        vesicular_zinc, sac_ach, sac_gaba,
         num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
         bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
         bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
@@ -214,7 +209,7 @@ def test_a2a_somnogenic_vlpo_drive():
     brain_step(
         False, 1,
         activations, weights, inputs, neuron_health,
-        calcium, vesicles, traces, node_traces,
+        calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
         stomach, bp.max_stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -224,7 +219,7 @@ def test_a2a_somnogenic_vlpo_drive():
         neuron_fatigue, synaptic_tags,
         csr_indices, csr_indptr, csc_indices, csc_indptr,
         bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
-        vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+        vesicular_zinc, sac_ach, sac_gaba,
         num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
         bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
         bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
@@ -265,7 +260,6 @@ def test_emergent_rem_limit_cycle():
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     calcium = np.zeros(num_neurons, dtype=np.float64)
     vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
-    traces = np.zeros(num_neurons, dtype=np.float64)
     node_traces = np.zeros(num_neurons, dtype=np.float64)
     astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
     ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -294,10 +288,6 @@ def test_emergent_rem_limit_cycle():
     vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
-    from numba.typed import List
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
     physio_dna = np.full(20, 1.0, dtype=np.float64)
     flat_tier_mask = np.ones(100, dtype=np.float64)
     vlpo_state = np.array([1], dtype=np.int32)  # Asleep in NREM
@@ -317,7 +307,7 @@ def test_emergent_rem_limit_cycle():
         brain_step(
             False, step_i,
             activations, weights, inputs, neuron_health,
-            calcium, vesicles, traces, node_traces,
+            calcium, vesicles, node_traces,
             astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
             stomach, bp.max_stomach,
             allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -327,7 +317,7 @@ def test_emergent_rem_limit_cycle():
             neuron_fatigue, synaptic_tags,
             csr_indices, csr_indptr, csc_indices, csc_indptr,
             bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
-            vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+            vesicular_zinc, sac_ach, sac_gaba,
             num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
             bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
             bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
@@ -438,7 +428,6 @@ def test_sleep_hysteresis_and_partial_stomach_maintenance():
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     calcium = np.zeros(num_neurons, dtype=np.float64)
     vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
-    traces = np.zeros(num_neurons, dtype=np.float64)
     node_traces = np.zeros(num_neurons, dtype=np.float64)
     astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
     ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -466,10 +455,6 @@ def test_sleep_hysteresis_and_partial_stomach_maintenance():
     vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
-    from numba.typed import List
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
     physio_dna = np.full(20, 1.0, dtype=np.float64)
     flat_tier_mask = np.ones(100, dtype=np.float64)
     vlpo_state = np.zeros(1, dtype=np.int32)
@@ -487,7 +472,7 @@ def test_sleep_hysteresis_and_partial_stomach_maintenance():
         brain_step(
             False, frame,
             activations, weights, inputs, neuron_health,
-            calcium, vesicles, traces, node_traces,
+            calcium, vesicles, node_traces,
             astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
             stomach, bp.max_stomach,
             allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -497,7 +482,7 @@ def test_sleep_hysteresis_and_partial_stomach_maintenance():
             neuron_fatigue, synaptic_tags,
             csr_indices, csr_indptr, csc_indices, csc_indptr,
             bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
-            vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+            vesicular_zinc, sac_ach, sac_gaba,
             num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
             bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
             bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
@@ -536,10 +521,6 @@ def test_biophysical_interoceptive_rate_coding_and_lesion_realism():
     num_neurons = bp.num_neurons
     num_domains = bp.num_domains
 
-    from numba.typed import List
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
 
     def run_sim(hunger_input, cramp_input=0.0, unlocked=True, health=1.0, init_sleep=0, steps=24):
         activations = np.zeros(num_neurons, dtype=np.float64)
@@ -549,7 +530,6 @@ def test_biophysical_interoceptive_rate_coding_and_lesion_realism():
         neuron_health[bp.idx_hunger_hypothalamus] = health
         calcium = np.zeros(num_neurons, dtype=np.float64)
         vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
-        traces = np.zeros(num_neurons, dtype=np.float64)
         node_traces = np.zeros(num_neurons, dtype=np.float64)
         astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
         ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -598,7 +578,7 @@ def test_biophysical_interoceptive_rate_coding_and_lesion_realism():
             brain_step(
                 False, step_i,
                 activations, weights, inputs, neuron_health,
-                calcium, vesicles, traces, node_traces,
+                calcium, vesicles, node_traces,
                 astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
                 stomach, bp.max_stomach,
                 allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -608,7 +588,7 @@ def test_biophysical_interoceptive_rate_coding_and_lesion_realism():
                 neuron_fatigue, synaptic_tags,
                 csr_indices, csr_indptr, csc_indices, csc_indptr,
                 bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
-                vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+                vesicular_zinc, sac_ach, sac_gaba,
                 num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
                 bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
                 bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
@@ -678,10 +658,6 @@ def test_exteroceptive_and_interoceptive_sensory_rate_coding():
     bp.protected_nodes_mask[4] = True  # SCN_CLOCK
     bp.protected_nodes_mask[6] = True  # AMYGDALA_BLA
 
-    from numba.typed import List
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
 
     def run_sensor_probe(sensor_drives, scn_phase=0.0, steps=24):
         activations = np.zeros(num_neurons, dtype=np.float64)
@@ -690,7 +666,6 @@ def test_exteroceptive_and_interoceptive_sensory_rate_coding():
         neuron_health = np.ones(num_neurons, dtype=np.float64)
         calcium = np.zeros(num_neurons, dtype=np.float64)
         vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
-        traces = np.zeros(num_neurons, dtype=np.float64)
         node_traces = np.zeros(num_neurons, dtype=np.float64)
         astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
         ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -737,7 +712,7 @@ def test_exteroceptive_and_interoceptive_sensory_rate_coding():
             brain_step(
                 False, step_i,
                 activations, weights, inputs, neuron_health,
-                calcium, vesicles, traces, node_traces,
+                calcium, vesicles, node_traces,
                 astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
                 stomach, bp.max_stomach,
                 allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -747,7 +722,7 @@ def test_exteroceptive_and_interoceptive_sensory_rate_coding():
                 neuron_fatigue, synaptic_tags,
                 csr_indices, csr_indptr, csc_indices, csc_indptr,
                 bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
-                vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+                vesicular_zinc, sac_ach, sac_gaba,
                 num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
                 bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
                 bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
@@ -810,10 +785,6 @@ def test_neuromuscular_rate_coding_and_calcium_tension():
     num_neurons = bp.num_neurons
     num_domains = bp.num_domains
 
-    from numba.typed import List
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
 
     def run_motor_probe(motor_drive, init_sleep=0, steps=24):
         activations = np.zeros(num_neurons, dtype=np.float64)
@@ -822,7 +793,6 @@ def test_neuromuscular_rate_coding_and_calcium_tension():
         neuron_health = np.ones(num_neurons, dtype=np.float64)
         calcium = np.zeros(num_neurons, dtype=np.float64)
         vesicles = np.full(num_neurons, 1.0, dtype=np.float64)
-        traces = np.zeros(num_neurons, dtype=np.float64)
         node_traces = np.zeros(num_neurons, dtype=np.float64)
         astrocyte_gaba = np.ones(num_domains, dtype=np.float64)
         ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -869,7 +839,7 @@ def test_neuromuscular_rate_coding_and_calcium_tension():
             brain_step(
                 False, step_i,
                 activations, weights, inputs, neuron_health,
-                calcium, vesicles, traces, node_traces,
+                calcium, vesicles, node_traces,
                 astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
                 stomach, bp.max_stomach,
                 allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -879,7 +849,7 @@ def test_neuromuscular_rate_coding_and_calcium_tension():
                 neuron_fatigue, synaptic_tags,
                 csr_indices, csr_indptr, csc_indices, csc_indptr,
                 bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
-                vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+                vesicular_zinc, sac_ach, sac_gaba,
                 num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
                 bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
                 bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,

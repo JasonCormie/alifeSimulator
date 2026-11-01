@@ -235,7 +235,7 @@ class UniversalEvolutionEngine:
                 d_count = len(getattr(bp, 'astrocyte_domains', [])) or getattr(bp, 'num_domains', num_domains)
 
                 # Ensure neuron-sized arrays strictly match n_count (e.g. 1024)
-                for buf_name in ['activations', 'inputs', 'calcium', 'vesicles', 'traces', 'node_traces',
+                for buf_name in ['activations', 'inputs', 'calcium', 'vesicles', 'node_traces',
                                  'allowed_node_mask', 'resurrected_nodes', 'resurrected_domains',
                                  'refractory_timers', 'node_to_domain', 'signals', 'neuron_fatigue',
                                  'metabolic_waste', 'neuron_health']:

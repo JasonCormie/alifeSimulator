@@ -15,7 +15,6 @@ def make_test_buffers(blueprint):
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     calcium = np.zeros(num_neurons, dtype=np.float64)
     vesicles = np.full(num_neurons, blueprint.max_vesicle_pool, dtype=np.float64)
-    traces = np.zeros(num_neurons * num_neurons, dtype=np.float64)
     node_traces = np.zeros(num_neurons, dtype=np.float64)
     astrocyte_gaba = np.full(num_domains, blueprint.max_astrocyte_gaba, dtype=np.float64)
     ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -52,12 +51,13 @@ def make_test_buffers(blueprint):
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
 
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
-
     circadian_phase = np.zeros(1, dtype=np.float64)
     vlpo_state = np.zeros(1, dtype=np.int32)
+    rem_ach = np.zeros(1, dtype=np.float64)
+    satiety_cck = np.zeros(1, dtype=np.float64)
+    satiety_leptin = np.zeros(1, dtype=np.float64)
+    satiety_ghrelin = np.ones(1, dtype=np.float64)
+    a1_receptors = np.zeros(num_domains, dtype=np.float64)
 
     return {
         "num_neurons": num_neurons,
@@ -68,7 +68,6 @@ def make_test_buffers(blueprint):
         "neuron_health": neuron_health,
         "calcium": calcium,
         "vesicles": vesicles,
-        "traces": traces,
         "node_traces": node_traces,
         "astrocyte_gaba": astrocyte_gaba,
         "ambient_gaba": ambient_gaba,
@@ -96,9 +95,13 @@ def make_test_buffers(blueprint):
         "vesicular_zinc": vesicular_zinc,
         "sac_ach": sac_ach,
         "sac_gaba": sac_gaba,
-        "neurogenesis_events": neurogenesis_events,
         "circadian_phase": circadian_phase,
-        "vlpo_state": vlpo_state
+        "vlpo_state": vlpo_state,
+        "rem_ach": rem_ach,
+        "satiety_cck": satiety_cck,
+        "satiety_leptin": satiety_leptin,
+        "satiety_ghrelin": satiety_ghrelin,
+        "a1_receptors": a1_receptors
     }
 
 def get_physio_dna(blueprint):
@@ -106,7 +109,7 @@ def get_physio_dna(blueprint):
         data = np.load("champions/tier_0_best.npz")
         dna = data['weights'] if 'weights' in data else data['dna']
         physio = dna[blueprint.synapse_count:].copy()
-        if len(physio) > 19 and physio[18] < 50.0:
+        if len(physio) > 19:
             physio[18] = 150.0
             physio[19] = 150.0
         return physio
@@ -120,7 +123,7 @@ def run_step(b, bp, frames_lived, physio_dna):
     brain_step(
         False, frames_lived,
         b["activations"], b["weights"], b["inputs"], b["neuron_health"],
-        b["calcium"], b["vesicles"], b["traces"], b["node_traces"],
+        b["calcium"], b["vesicles"], b["node_traces"],
         b["astrocyte_gaba"], b["ambient_gaba"], b["dopamine"], b["serotonin"],
         b["norepinephrine"], b["acetylcholine"], b["melatonin"],
         b["stomach"], bp.max_stomach,
@@ -132,7 +135,6 @@ def run_step(b, bp, frames_lived, physio_dna):
         b["csr_indices"], b["csr_indptr"], b["csc_indices"], b["csc_indptr"],
         bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
         b["vesicular_zinc"], b["sac_ach"], b["sac_gaba"],
-        b["neurogenesis_events"],
         b["num_neurons"], bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
         bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
         bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
@@ -146,7 +148,8 @@ def run_step(b, bp, frames_lived, physio_dna):
         b["vlpo_state"], bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
         bp.motor_domain_mask,
         bp.coma_threshold, bp.seizure_threshold, bp.toxic_threshold, bp.sleep_threshold,
-        b["circadian_phase"], bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices
+        b["circadian_phase"], bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+        b["rem_ach"], b["satiety_cck"], b["satiety_leptin"], b["satiety_ghrelin"], b["a1_receptors"]
     )
 
 def test_abgc_hyper_excitability():
@@ -175,16 +178,16 @@ def test_abgc_hyper_excitability():
 
     # At Frame 150 (Stage 2 Critical Period start):
     # abGC threshold is 0.85 * p_act_thresh
-    # Mature GC threshold is 1.80 * p_act_thresh
+    # Mature GC threshold is 1.00 * p_act_thresh
     expected_abgc_thresh = p_act_thresh * 0.85
-    expected_mature_thresh = p_act_thresh * 1.80
+    expected_mature_thresh = p_act_thresh * 1.00
 
     print(f"  Basal Act Thresh : {p_act_thresh:.4f}")
     print(f"  abGC Thresh (0.85x): {expected_abgc_thresh:.4f}")
-    print(f"  Mature Thresh (1.80x): {expected_mature_thresh:.4f}")
+    print(f"  Mature Thresh (1.00x): {expected_mature_thresh:.4f}")
 
     # Inject intermediate sensory signal: above abGC threshold, below mature threshold
-    test_signal = p_act_thresh * 1.10
+    test_signal = p_act_thresh * 0.92
     b["inputs"][mature_node] = test_signal
     b["inputs"][abgc_node] = test_signal
 
@@ -303,14 +306,16 @@ def test_developmental_maturation_trajectory():
 
         # Test with signal just below expected threshold (should NOT fire)
         b_sub = make_test_buffers(bp)
-        b_sub["stomach"][0] = 0.0  # Zero noise multiplier for deterministic threshold probe
+        b_sub["satiety_ghrelin"][0] = 1.0 # Zero noise multiplier for deterministic threshold probe
+        b_sub["satiety_leptin"][0] = 0.0
         b_sub["inputs"][abgc_node] = expected_thresh - 0.02
         run_step(b_sub, bp, frame, physio_dna)
         act_sub = b_sub["activations"][abgc_node]
 
         # Test with signal just above expected threshold (should FIRE)
         b_supra = make_test_buffers(bp)
-        b_supra["stomach"][0] = 0.0 # Zero noise multiplier for deterministic threshold probe
+        b_supra["satiety_ghrelin"][0] = 1.0 # Zero noise multiplier for deterministic threshold probe
+        b_supra["satiety_leptin"][0] = 0.0
         b_supra["inputs"][abgc_node] = expected_thresh + 0.02
         run_step(b_supra, bp, frame, physio_dna)
         act_supra = b_supra["activations"][abgc_node]
@@ -372,7 +377,8 @@ def test_dynamic_adult_neurogenesis_resurrection():
     # Now verify the resurrected adult-born GC behaves as an immature hyper-excitable abGC
     # Its threshold must be 0.85x p_act_thresh, even though frames_lived is 350 (adult)!
     b_test = make_test_buffers(bp)
-    b_test["stomach"][0] = 0.0 # Zero noise for deterministic probe
+    b_test["satiety_ghrelin"][0] = 1.0 # Zero noise for deterministic probe
+    b_test["satiety_leptin"][0] = 0.0
     b_test["resurrected_nodes"][dg_node] = True
     test_sub_signal = p_act_thresh * 1.10 # > 0.85x, but < 1.80x
     b_test["inputs"][dg_node] = test_sub_signal

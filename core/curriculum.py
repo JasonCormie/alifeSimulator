@@ -1,5 +1,6 @@
 import random
 import zlib
+import numpy as np
 
 class CurriculumTier:
     """Defines the rules, unlocks, and difficulty for a specific evolutionary stage."""
@@ -45,6 +46,7 @@ class Curriculum:
         self.domain_hidden_pools = {}
         self._build_domain_hidden_pools()
         self._build_default_curriculum()
+        self._sanitize_nodes()
 
     def _resolve_nodes(self, node_names):
         """Converts string names into actual JSON node indices."""
@@ -139,25 +141,103 @@ class Curriculum:
             
         return selected     
         
-    def _resolve_domains(self, domain_names):
-        """Extracts all node indices from a list of named astrocyte domains."""
-        resolved = []
-        for name in domain_names:
-            resolved.extend(self.blueprint.get_domain_nodes(name))
-        return resolved  
+    def _sanitize_nodes(self, nodes=None, previously_unlocked=None):
+        """
+        Sanity checks the current blueprint/JSON layout for mistakes and
+        sanitizes / validates curriculum node index allocations.
 
-    def _sanitize_nodes(self, nodes, previously_unlocked):
+        When called with nodes (list):
+          - Filters out non-integer or out-of-bounds node indices (< 0 or >= num_neurons).
+          - Eliminates duplicates within the tier and cross-tier overlaps with previously_unlocked.
+        When called without arguments (e.g. automatically in __init__):
+          - Validates total neuron count and bounds.
+          - Audits astrocyte domains for invalid node indices, overlaps, and coverage.
+          - Validates microservice partition boundaries (VISUAL, COGNITIVE, MOTOR).
+          - Detects anatomy collisions (e.g. sensory node overlapping motor actuator).
+          - Sanity checks all curriculum tiers to guarantee phylogenetic freezing integrity.
         """
-        Filters out out-of-bounds node indices and eliminates cross-tier duplicates
-        to protect phylogenetic memories from being randomized during tier promotions.
-        """
-        max_neurons = getattr(self.blueprint, "num_neurons", 256)
-        clean = []
-        for n in nodes:
-            if isinstance(n, int) and 0 <= n < max_neurons:
-                if n not in previously_unlocked and n not in clean:
-                    clean.append(n)
-        return clean
+        max_neurons = getattr(self.blueprint, "num_neurons", 1024)
+
+        if nodes is not None:
+            prev = set(previously_unlocked) if previously_unlocked is not None else set()
+            clean = []
+            for n in nodes:
+                if isinstance(n, (int, np.integer)) and 0 <= int(n) < max_neurons:
+                    n_int = int(n)
+                    if n_int not in prev and n_int not in clean:
+                        clean.append(n_int)
+                else:
+                    print(f"⚠️ Layout Sanity Warning: Pruned invalid/out-of-bounds node {n} (num_neurons={max_neurons})")
+            return clean
+
+        # --- Comprehensive JSON Layout Sanity Audit ---
+        issues = []
+        raw = getattr(self.blueprint, "raw_json", {})
+
+        # 1. Astrocyte domain accounting & overlaps
+        if hasattr(self.blueprint, "astrocyte_domains"):
+            all_d_nodes = []
+            seen_nodes = set()
+            domain_dupes = set()
+            for d_idx, d_nodes in enumerate(self.blueprint.astrocyte_domains):
+                for n in d_nodes:
+                    if not (0 <= n < max_neurons):
+                        issues.append(f"Domain {d_idx} contains out-of-bounds node index {n} (num_neurons={max_neurons})")
+                    if n in seen_nodes:
+                        domain_dupes.add(n)
+                    seen_nodes.add(n)
+                    all_d_nodes.append(n)
+
+            if domain_dupes:
+                issues.append(f"Astrocyte domain node overlap detected across {len(domain_dupes)} nodes: {sorted(list(domain_dupes))[:10]}")
+
+        # 2. Microservice partition boundary checks
+        partitions = raw.get("microservice_partitions", {})
+        if partitions and hasattr(self.blueprint, "named_domains"):
+            for d_name, d_nodes in self.blueprint.named_domains.items():
+                if not d_nodes:
+                    continue
+                min_n, max_n = min(d_nodes), max(d_nodes)
+                matched = False
+                for p_name, p_info in partitions.items():
+                    p_min, p_max = p_info["nodes"]
+                    if p_min <= min_n and max_n <= p_max:
+                        matched = True
+                        break
+                if not matched:
+                    issues.append(f"Domain '{d_name}' nodes [{min_n}..{max_n}] span across microservice partition bounds")
+
+        # 3. Anatomy collisions (sensory vs motor)
+        anatomy = raw.get("anatomy", {})
+        sensory_nodes = set()
+        for s_name, s_idx in anatomy.get("sensory", {}).items():
+            resolved = self.blueprint.resolve_node_id(s_idx) if hasattr(self.blueprint, "resolve_node_id") else s_idx
+            if 0 <= resolved < max_neurons:
+                sensory_nodes.add(resolved)
+        for m_name, m_idx in anatomy.get("motors", {}).items():
+            resolved = self.blueprint.resolve_node_id(m_idx) if hasattr(self.blueprint, "resolve_node_id") else m_idx
+            if resolved in sensory_nodes:
+                issues.append(f"Anatomy collision: motor '{m_name}' (node {resolved}) is also registered as sensory")
+
+        # 4. Curriculum tier unlocks integrity & deduplication
+        if hasattr(self, "tiers"):
+            seen_unlocked = set()
+            for t_id, tier in sorted(self.tiers.items()):
+                clean_tier = []
+                for n in tier.unlocked_nodes:
+                    if 0 <= n < max_neurons:
+                        if n not in seen_unlocked:
+                            clean_tier.append(n)
+                            seen_unlocked.add(n)
+                    else:
+                        issues.append(f"Tier {t_id} unlocked node {n} is out of bounds (num_neurons={max_neurons})")
+                tier.unlocked_nodes = clean_tier
+
+        if issues:
+            for issue in issues:
+                print(f"⚠️ Layout Sanity Warning: {issue}")
+
+        return issues
 
     def _build_default_curriculum(self):
         """Constructs progression with dedicated sensory cortex reservation."""

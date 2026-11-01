@@ -58,7 +58,7 @@ class TelemetryLogger:
 
                 if len(domain_nodes) > 0:
                     avg_calc = float(np.mean(env.calcium[domain_nodes]))
-                    avg_trace = float(np.mean(env.traces[domain_nodes]))
+                    avg_trace = float(np.mean(env.node_traces[domain_nodes]))
                     avg_health = float(np.mean(env.neuron_health[domain_nodes]))
 
                     log_file.write(

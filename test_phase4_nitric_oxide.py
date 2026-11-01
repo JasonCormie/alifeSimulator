@@ -53,7 +53,6 @@ def setup_test_state(blueprint):
     neuron_health = np.ones(N, dtype=np.float64)
     calcium = np.zeros(N, dtype=np.float64)
     vesicles = np.full(N, blueprint.max_vesicle_pool, dtype=np.float64)
-    traces = np.zeros(N, dtype=np.float64)
     node_traces = np.zeros(N, dtype=np.float64)
 
     astrocyte_gaba = np.full(num_domains, blueprint.max_astrocyte_gaba, dtype=np.float64)
@@ -92,10 +91,6 @@ def setup_test_state(blueprint):
     sac_gaba = np.zeros(N, dtype=np.float64)
     circadian_phase = np.zeros(1, dtype=np.float64)
 
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
-
     flat_tier_mask = np.ones(N * N, dtype=np.float64)
     physio_dna = np.full(30, 0.5, dtype=np.float64)
     physio_dna[10] = 0.40  # p_act_thresh
@@ -113,7 +108,7 @@ def setup_test_state(blueprint):
 
     state = {
         "activations": activations, "weights": weights, "inputs": inputs, "neuron_health": neuron_health,
-        "calcium": calcium, "vesicles": vesicles, "traces": traces, "node_traces": node_traces,
+        "calcium": calcium, "vesicles": vesicles, "node_traces": node_traces,
         "astrocyte_gaba": astrocyte_gaba, "ambient_gaba": ambient_gaba, "dopamine": dopamine,
         "serotonin": serotonin, "norepinephrine": norepinephrine, "acetylcholine": acetylcholine,
         "melatonin": melatonin, "stomach": stomach, "allowed_node_mask": allowed_node_mask,
@@ -123,7 +118,7 @@ def setup_test_state(blueprint):
         "neuron_fatigue": neuron_fatigue, "synaptic_tags": synaptic_tags,
         "csr_indices": csr_indices, "csr_indptr": csr_indptr, "csc_indices": csc_indices, "csc_indptr": csc_indptr,
         "vesicular_zinc": vesicular_zinc, "sac_ach": sac_ach, "sac_gaba": sac_gaba,
-        "circadian_phase": circadian_phase, "neurogenesis_events": neurogenesis_events,
+        "circadian_phase": circadian_phase,
         "flat_tier_mask": flat_tier_mask, "physio_dna": physio_dna, "vlpo_state": vlpo_state,
         "rem_ach": rem_ach, "satiety_cck": satiety_cck, "satiety_leptin": satiety_leptin,
         "satiety_ghrelin": satiety_ghrelin, "a1_receptors": a1_receptors, "nitric_oxide": nitric_oxide
@@ -140,7 +135,7 @@ def call_step(blueprint, state, frames_lived=200, fast_mode=True, use_no=True):
     return brain_step(
         fast_mode, frames_lived,
         state["activations"], state["weights"], state["inputs"], state["neuron_health"],
-        state["calcium"], state["vesicles"], state["traces"], state["node_traces"],
+        state["calcium"], state["vesicles"], state["node_traces"],
         state["astrocyte_gaba"], state["ambient_gaba"], state["dopamine"], state["serotonin"],
         state["norepinephrine"], state["acetylcholine"], state["melatonin"],
         state["stomach"], blueprint.max_stomach,
@@ -153,7 +148,6 @@ def call_step(blueprint, state, frames_lived=200, fast_mode=True, use_no=True):
         blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max,
         blueprint.node_biophysics_type,
         state["vesicular_zinc"], state["sac_ach"], state["sac_gaba"],
-        state["neurogenesis_events"],
         blueprint.num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
         blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
         blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,

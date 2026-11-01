@@ -30,7 +30,6 @@ def test_cognitive_partition():
         neuron_health = np.ones(num_neurons, dtype=np.float64)
         calcium = np.zeros(num_neurons, dtype=np.float64)
         vesicles = np.full(num_neurons, blueprint.max_vesicle_pool, dtype=np.float64)
-        traces = np.zeros(num_neurons, dtype=np.float64)
         node_traces = np.zeros(num_neurons, dtype=np.float64)
         astrocyte_gaba = np.full(num_domains, blueprint.max_astrocyte_gaba, dtype=np.float64)
         ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -62,7 +61,6 @@ def test_cognitive_partition():
         vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
         sac_ach = np.zeros(num_neurons, dtype=np.float64)
         sac_gaba = np.zeros(num_neurons, dtype=np.float64)
-        neurogenesis_events = np.zeros(1, dtype=np.int64)
         physio_dna = np.full(30, 0.5, dtype=np.float64)
         physio_dna[10] = 0.40 # p_act_thresh
         flat_tier_mask = np.ones(num_neurons * num_neurons, dtype=np.float64)
@@ -70,12 +68,12 @@ def test_cognitive_partition():
         circadian_phase = np.zeros(1, dtype=np.float64)
         return (
             activations, weights, inputs, neuron_health, calcium, vesicles,
-            traces, node_traces, astrocyte_gaba, ambient_gaba, dopamine,
+            node_traces, astrocyte_gaba, ambient_gaba, dopamine,
             serotonin, norepinephrine, acetylcholine, melatonin, stomach,
             allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
             refractory_timers, node_to_domain, signals, adenosine_pool, metabolic_waste,
             neuron_fatigue, synaptic_tags, csr_indices, csr_indptr, csc_indices, csc_indptr,
-            vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events, physio_dna,
+            vesicular_zinc, sac_ach, sac_gaba, physio_dna,
             flat_tier_mask, vlpo_state, circadian_phase
         )
 
@@ -85,12 +83,12 @@ def test_cognitive_partition():
     print("\n--- Test 1: DG Sparse Principal Coding Ceiling (Pattern Separation) ---")
     (
         activations, weights, inputs, neuron_health, calcium, vesicles,
-        traces, node_traces, astrocyte_gaba, ambient_gaba, dopamine,
+        node_traces, astrocyte_gaba, ambient_gaba, dopamine,
         serotonin, norepinephrine, acetylcholine, melatonin, stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
         refractory_timers, node_to_domain, signals, adenosine_pool, metabolic_waste,
         neuron_fatigue, synaptic_tags, csr_indices, csr_indptr, csc_indices, csc_indptr,
-        vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events, physio_dna,
+        vesicular_zinc, sac_ach, sac_gaba, physio_dna,
         flat_tier_mask, vlpo_state, circadian_phase
     ) = make_buffers()
 
@@ -102,7 +100,7 @@ def test_cognitive_partition():
     brain_step(
         False, 350,
         activations, weights, inputs, neuron_health,
-        calcium, vesicles, traces, node_traces,
+        calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
         stomach, blueprint.max_stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -112,7 +110,7 @@ def test_cognitive_partition():
         neuron_fatigue, synaptic_tags,
         csr_indices, csr_indptr, csc_indices, csc_indptr,
         blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
-        vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+        vesicular_zinc, sac_ach, sac_gaba,
         num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
         blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
         blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,
@@ -143,12 +141,12 @@ def test_cognitive_partition():
     print("\n--- Test 2: Hilar Mossy Cells (EIF Dynamics & Basket Inhibition) ---")
     (
         activations, weights, inputs, neuron_health, calcium, vesicles,
-        traces, node_traces, astrocyte_gaba, ambient_gaba, dopamine,
+        node_traces, astrocyte_gaba, ambient_gaba, dopamine,
         serotonin, norepinephrine, acetylcholine, melatonin, stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
         refractory_timers, node_to_domain, signals, adenosine_pool, metabolic_waste,
         neuron_fatigue, synaptic_tags, csr_indices, csr_indptr, csc_indices, csc_indptr,
-        vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events, physio_dna,
+        vesicular_zinc, sac_ach, sac_gaba, physio_dna,
         flat_tier_mask, vlpo_state, circadian_phase
     ) = make_buffers()
 
@@ -162,7 +160,7 @@ def test_cognitive_partition():
     brain_step(
         False, 350,
         activations, weights, inputs, neuron_health,
-        calcium, vesicles, traces, node_traces,
+        calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
         stomach, blueprint.max_stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -172,7 +170,7 @@ def test_cognitive_partition():
         neuron_fatigue, synaptic_tags,
         csr_indices, csr_indptr, csc_indices, csc_indptr,
         blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
-        vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+        vesicular_zinc, sac_ach, sac_gaba,
         num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
         blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
         blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,
@@ -222,12 +220,12 @@ def test_cognitive_partition():
     print("\n--- Test 4: Vesicular Zinc (Zn2+) Gating ---")
     (
         activations, weights, inputs, neuron_health, calcium, vesicles,
-        traces, node_traces, astrocyte_gaba, ambient_gaba, dopamine,
+        node_traces, astrocyte_gaba, ambient_gaba, dopamine,
         serotonin, norepinephrine, acetylcholine, melatonin, stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
         refractory_timers, node_to_domain, signals, adenosine_pool, metabolic_waste,
         neuron_fatigue, synaptic_tags, csr_indices, csr_indptr, csc_indices, csc_indptr,
-        vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events, physio_dna,
+        vesicular_zinc, sac_ach, sac_gaba, physio_dna,
         flat_tier_mask, vlpo_state, circadian_phase
     ) = make_buffers()
 
@@ -238,7 +236,7 @@ def test_cognitive_partition():
     brain_step(
         False, 350, # Adult stage: GluN2A fully sensitive to zinc clamp
         activations, weights, inputs, neuron_health,
-        calcium, vesicles, traces, node_traces,
+        calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
         stomach, blueprint.max_stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -248,7 +246,7 @@ def test_cognitive_partition():
         neuron_fatigue, synaptic_tags,
         csr_indices, csr_indptr, csc_indices, csc_indptr,
         blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
-        vesicular_zinc, sac_ach, sac_gaba, neurogenesis_events,
+        vesicular_zinc, sac_ach, sac_gaba,
         num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
         blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
         blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,

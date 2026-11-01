@@ -85,7 +85,6 @@ def test_amygdala_fear_partition():
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     calcium = np.zeros(num_neurons, dtype=np.float64)
     vesicles = np.full(num_neurons, bp.max_vesicle_pool, dtype=np.float64)
-    traces = np.zeros(num_neurons, dtype=np.float64)
     node_traces = np.zeros(num_neurons, dtype=np.float64)
     astrocyte_gaba = np.full(num_domains, bp.max_astrocyte_gaba, dtype=np.float64)
     ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -120,7 +119,6 @@ def test_amygdala_fear_partition():
     vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
-    neurogenesis_events = np.zeros(1, dtype=np.int64)
     physio_dna = np.full(30, 0.5, dtype=np.float64)
     physio_dna[10] = 0.40 # p_act_thresh
     physio_dna[16] = 0.50 # fear_threshold
@@ -139,7 +137,7 @@ def test_amygdala_fear_partition():
     _ = brain_step(
         False, 200,
         activations, weights, inputs, neuron_health,
-        calcium, vesicles, traces, node_traces,
+        calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
         stomach, max_stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -151,7 +149,6 @@ def test_amygdala_fear_partition():
         bp.neuron_type, bp.distance_buffer, bp.r_max,
         bp.node_biophysics_type,
         vesicular_zinc, sac_ach, sac_gaba,
-        neurogenesis_events,
         num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
         bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
         bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,

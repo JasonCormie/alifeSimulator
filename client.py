@@ -77,7 +77,6 @@ def main():
     inputs = np.zeros(num_neurons, dtype=np.float64)
     calcium = np.zeros(num_neurons, dtype=np.float64)
     vesicles = np.full(num_neurons, blueprint.max_vesicle_pool, dtype=np.float64)
-    traces = np.zeros(num_neurons, dtype=np.float64)
     node_traces = np.zeros(num_neurons, dtype=np.float64)
     astrocyte_gaba = np.full(num_domains, blueprint.max_astrocyte_gaba, dtype=np.float64)
     ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -125,10 +124,6 @@ def main():
         for node in nodes:
             node_to_domain[node] = domain_idx
 
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
-
     max_synapses = num_neurons * num_neurons
     csr_indices = np.zeros(max_synapses, dtype=np.int32)
     csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
@@ -143,7 +138,7 @@ def main():
     _ = brain_step(
         False, 0,
         activations, weights, inputs, neuron_health,
-        calcium, vesicles, traces, node_traces,
+        calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
         stomach, blueprint.max_stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -155,7 +150,6 @@ def main():
         blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
         vesicular_zinc,
         sac_ach, sac_gaba,
-        neurogenesis_events,
         num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
         blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
         blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,
@@ -195,7 +189,6 @@ def main():
         activations.fill(0.0)
         calcium.fill(0.0)
         vesicles.fill(blueprint.max_vesicle_pool)
-        traces.fill(0.0)
         node_traces.fill(0.0)
         astrocyte_gaba.fill(blueprint.max_astrocyte_gaba)
         ambient_gaba.fill(0.0)
@@ -394,7 +387,7 @@ def main():
                             brain_dead = brain_step(
                                 False, frames_lived,
                                 activations, weights, inputs, neuron_health,
-                                calcium, vesicles, traces, node_traces,
+                                calcium, vesicles, node_traces,
                                 astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
                                 stomach, blueprint.max_stomach,
                                 allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -406,7 +399,6 @@ def main():
                                 blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
                                 vesicular_zinc,
                                 sac_ach, sac_gaba,
-                                neurogenesis_events,
                                 num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
                                 blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
                                 blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,

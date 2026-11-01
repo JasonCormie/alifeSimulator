@@ -84,7 +84,6 @@ def run_cognitive_core():
     inputs = np.zeros(num_neurons, dtype=np.float64)
     calcium = np.zeros(num_neurons, dtype=np.float64)
     vesicles = np.full(num_neurons, blueprint.max_vesicle_pool, dtype=np.float64)
-    traces = np.zeros(num_neurons, dtype=np.float64)
     node_traces = np.zeros(num_neurons, dtype=np.float64)
 
     astrocyte_gaba = np.full(num_domains, blueprint.max_astrocyte_gaba, dtype=np.float64)
@@ -139,10 +138,6 @@ def run_cognitive_core():
     for domain_idx, nodes in enumerate(blueprint.astrocyte_domains):
         for node in nodes:
             node_to_domain[node] = domain_idx
-
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
 
     # Compile Sparse CSR/CSC Matrices natively
     csr_indices = np.zeros(blueprint.synapse_count, dtype=np.int32)
@@ -346,7 +341,7 @@ def run_cognitive_core():
                         brain_step(
                             False, frames_lived,
                             activations, weights, inputs, neuron_health,
-                            calcium, vesicles, traces, node_traces,
+                            calcium, vesicles, node_traces,
                             astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
                             stomach, blueprint.max_stomach,
                             allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -358,7 +353,6 @@ def run_cognitive_core():
                             blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
                             vesicular_zinc,
                             sac_ach, sac_gaba,
-                            neurogenesis_events,
                             num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
                             blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
                             blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,

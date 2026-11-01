@@ -2053,7 +2053,7 @@ def run_main_visualizer():
       Vesicles     : Avg {np.mean(env.vesicles):.2f} / {env.max_vesicle_pool:.2f} / 1.00 | Min: {np.min(env.vesicles):.2f}
       Calcium (STP): Avg {np.mean(env.calcium):.3f} | Max: {np.max(env.calcium):.3f} | Max: {np.max(env.calcium):.3f}   <-- Working Memory
       Activations  : {np.sum(env.activations > 0.5)}/{blueprint.num_neurons} nodes firing | Max Signal: {np.max(env.activations):.4f}
-      Traces       : Mean: {np.mean(env.traces):.4f} | Max: {np.max(env.traces):.4f}
+      Traces       : Mean: {np.mean(env.node_traces):.4f} | Max: {np.max(env.node_traces):.4f}
       Sleep Tags   : Mean: {np.mean(env.synaptic_tags):.4f} | Max: {np.max(env.synaptic_tags):.4f}
       Health       : Min: {np.min(env.neuron_health):.4f} | Max: {np.max(env.neuron_health):.4f} | Dead: {np.sum(env.neuron_health <= 0)}/{blueprint.num_neurons}
       Astro Demands: [f"{astro_demands_str}" for dom in blueprint.astrocyte_domains]

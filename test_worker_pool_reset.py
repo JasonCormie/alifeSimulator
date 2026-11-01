@@ -62,7 +62,6 @@ def test_worm_environment_full_reset():
     assert np.allclose(env.inputs, 0.0)
     assert np.allclose(env.signals, 0.0)
     assert np.allclose(env.calcium, 0.0)
-    assert np.allclose(env.traces, 0.0)
     assert np.allclose(env.node_traces, 0.0)
     assert np.allclose(env.metabolic_waste, 0.0)
     assert np.allclose(env.neuron_fatigue, 0.0)

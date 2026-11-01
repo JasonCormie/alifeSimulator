@@ -73,14 +73,11 @@ def fast_physics_step(
     hot_sensor_indices, cold_sensor_indices,
 
     # --- 3. Brain Dynamic State ---
-    activations, weights, inputs, calcium, vesicles, traces, node_traces,
+    activations, weights, inputs, calcium, vesicles, node_traces,
     astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
     allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
     refractory_timers, node_to_domain, signals, node_signs, neuron_fatigue, synaptic_tags,
     csr_indices, csr_indptr, csc_indices, csc_indptr,
-
-    # --- 4. Logging ---
-    neurogenesis_events,
 
     # --- 5. Blueprint Constants ---
     num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
@@ -253,7 +250,7 @@ def fast_physics_step(
     brain_dead = brain_step(
         fast_mode, frames_lived,
         activations, weights, inputs, neuron_health,
-        calcium, vesicles, traces, node_traces,
+        calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin, 
         stomach, max_stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -266,7 +263,6 @@ def fast_physics_step(
         node_biophysics_type,
         vesicular_zinc,
         sac_ach, sac_gaba,
-        neurogenesis_events,
         num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
         gaba_atp_tax, calcium_spike, calcium_decay,
         vesicle_depletion_rate, vesicle_recovery_rate,
@@ -428,12 +424,11 @@ def run_amortized_headless_kernel(
     bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii,
     bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
     hot_sensor_indices, cold_sensor_indices,
-    activations, weights, inputs, calcium, vesicles, traces, node_traces,
+    activations, weights, inputs, calcium, vesicles, node_traces,
     astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
     allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
     refractory_timers, node_to_domain, signals, node_signs, neuron_fatigue, synaptic_tags,
     csr_indices, csr_indptr, csc_indices, csc_indptr,
-    neurogenesis_events,
     num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
     gaba_atp_tax, calcium_spike, calcium_decay,
     vesicle_depletion_rate, vesicle_recovery_rate,
@@ -498,13 +493,12 @@ def run_amortized_headless_kernel(
             bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
             hot_sensor_indices, cold_sensor_indices,
             activations, weights, inputs, calcium, vesicles,
-            traces, node_traces, astrocyte_gaba, ambient_gaba, dopamine,
+            node_traces, astrocyte_gaba, ambient_gaba, dopamine,
             serotonin, norepinephrine, acetylcholine, melatonin,
             allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
             refractory_timers, node_to_domain, signals, node_signs,
             neuron_fatigue, synaptic_tags,
             csr_indices, csr_indptr, csc_indices, csc_indptr,
-            neurogenesis_events,
             num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
             gaba_atp_tax, calcium_spike, calcium_decay,
             vesicle_depletion_rate, vesicle_recovery_rate,
@@ -666,6 +660,7 @@ class WormEnvironment:
         self.worm_decay = self.physio_dna[1]
         self.worm_cpg = max(1, int(self.physio_dna[2]))
         self.starting_yolk = starting_yolk
+        self.brain_damage_threshold = 0.20
         self.neuron_fatigue = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.synaptic_tags = np.zeros(self.blueprint.num_neurons * self.blueprint.num_neurons, dtype=np.float64)
         self.vesicular_zinc = np.ones(self.blueprint.num_neurons, dtype=np.float64)
@@ -763,7 +758,6 @@ class WormEnvironment:
         tier_mask_2d = np.outer(self.allowed_node_mask, self.allowed_node_mask)
         self.flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
 
-        self.traces = np.zeros(blueprint.num_neurons, dtype=np.float64)
         self.neuron_health = np.ones(self.blueprint.num_neurons, dtype=np.float64)
         for i in range(blueprint.num_neurons):
             if not self.allowed_node_mask[i]:
@@ -936,7 +930,6 @@ class WormEnvironment:
         self.signals.fill(0.0)
         self.raw_activation.fill(0.0)
         self.calcium.fill(0.0)
-        self.traces.fill(0.0)
         self.node_traces.fill(0.0)
         self.metabolic_waste.fill(0.0)
         self.neuron_fatigue.fill(0.0)
@@ -1069,7 +1062,7 @@ class WormEnvironment:
         matured_eggs_count = 0
         egg_cooldown = self.egg_cooldown
 
-        chunk_size = 20 if diag_logger is not None else max_frames
+        chunk_size = 20 if diag_logger is not None else 100
 
         while not self.is_dead and self.frames_lived < max_frames:
             steps_to_run = min(chunk_size, max_frames - self.frames_lived)
@@ -1094,13 +1087,12 @@ class WormEnvironment:
                 self.blueprint.bots_sensor_nodes, self.blueprint.bots_sensor_angles, self.blueprint.bots_sensor_radii,
                 self.blueprint.hot_sensor_indices, self.blueprint.cold_sensor_indices,
                 self.activations, self.weights, self.inputs, self.calcium, self.vesicles,
-                self.traces, self.node_traces, self.astrocyte_gaba, self.ambient_gaba, self.dopamine,
+                self.node_traces, self.astrocyte_gaba, self.ambient_gaba, self.dopamine,
                 self.serotonin, self.norepinephrine, self.acetylcholine, self.melatonin,
                 self.allowed_node_mask, self.resurrected_nodes, self.resurrected_domains, self.coma_counter,
                 self.refractory_timers, self.node_to_domain, self.signals, self.blueprint.node_signs,
                 self.neuron_fatigue, self.synaptic_tags,
                 self.csr_indices, self.csr_indptr, self.csc_indices, self.csc_indptr,
-                self.neurogenesis_events,
                 self.blueprint.num_neurons, self.max_astrocyte_gaba, self.blueprint.gaba_recovery_rate,
                 self.blueprint.gaba_atp_tax, self.blueprint.calcium_spike, self.blueprint.calcium_decay,
                 self.blueprint.vesicle_depletion_rate, self.blueprint.vesicle_recovery_rate,
@@ -1143,6 +1135,12 @@ class WormEnvironment:
             self.death_reason_code = death_code
             self.egg_cooldown = egg_cooldown
 
+            # Catastrophic neurodegeneration: terminate early if heavily brain damaged
+            if not self.is_dead and self.active_neuron_health_mean < self.brain_damage_threshold:
+                self.is_dead = True
+                self.death_reason_code = 7
+                break
+
             if diag_logger and self.frames_lived % 20 == 0:
                 diag_logger.log_diagnostic_frame(self, self.blueprint, self.frames_lived)
 
@@ -1154,6 +1152,7 @@ class WormEnvironment:
             elif self.death_reason_code == 4: self.death_reason = "Brain Dead"
             elif self.death_reason_code == 5: self.death_reason = "The mind was strong, but the body was weak"
             elif self.death_reason_code == 6: self.death_reason = "Catatonic Stupor"
+            elif self.death_reason_code == 7: self.death_reason = "Heavily Brain Damaged"
             else: self.death_reason = "Unknown Matrix Glitch"
 
         # Harmonic Diminishing Returns for Food
@@ -1247,13 +1246,12 @@ class WormEnvironment:
             self.blueprint.bots_sensor_nodes, self.blueprint.bots_sensor_angles, self.blueprint.bots_sensor_radii,
             self.blueprint.hot_sensor_indices, self.blueprint.cold_sensor_indices,
             self.activations, self.weights, self.inputs, self.calcium, self.vesicles, 
-            self.traces, self.node_traces, self.astrocyte_gaba, self.ambient_gaba, self.dopamine, 
+            self.node_traces, self.astrocyte_gaba, self.ambient_gaba, self.dopamine, 
             self.serotonin, self.norepinephrine, self.acetylcholine, self.melatonin,
             self.allowed_node_mask, self.resurrected_nodes, self.resurrected_domains, self.coma_counter, 
             self.refractory_timers, self.node_to_domain, self.signals, self.blueprint.node_signs, 
             self.neuron_fatigue, self.synaptic_tags,
             self.csr_indices, self.csr_indptr, self.csc_indices, self.csc_indptr,
-            self.neurogenesis_events,
             self.blueprint.num_neurons, self.max_astrocyte_gaba, self.blueprint.gaba_recovery_rate, 
             self.blueprint.gaba_atp_tax, self.blueprint.calcium_spike, self.blueprint.calcium_decay, 
             self.blueprint.vesicle_depletion_rate, self.blueprint.vesicle_recovery_rate, 
@@ -1384,6 +1382,10 @@ class WormEnvironment:
         else:
             self.inputs[self.blueprint.idx_pain_int] = 0.0
 
+        if not self.is_dead and self.active_neuron_health_mean < self.brain_damage_threshold:
+            self.is_dead = True
+            self.death_reason_code = 7
+
         if self.is_dead:
             if self.death_reason_code == 0: self.death_reason = "Immortality Achieved"
             elif self.death_reason_code == 1: self.death_reason = "Paralyzed"
@@ -1392,6 +1394,7 @@ class WormEnvironment:
             elif self.death_reason_code == 4: self.death_reason = "Brain Dead"
             elif self.death_reason_code == 5: self.death_reason = "The mind was strong, but the body was weak"
             elif self.death_reason_code == 6: self.death_reason = "Catatonic Stupor"
+            elif self.death_reason_code == 7: self.death_reason = "Heavily Brain Damaged"
             else: self.death_reason = "Unknown Matrix Glitch"
 
         self.neurogenesis_events.clear()

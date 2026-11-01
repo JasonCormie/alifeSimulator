@@ -518,7 +518,6 @@ def physics_step(
     p_bird_aware    = env_params[3]
     base_temp       = env_params[6]
     temp_amplitude  = env_params[7]
-    p_embryo        = physio_dna[18]
 
     is_dead = False
     death_reason_code = -1
