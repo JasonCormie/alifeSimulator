@@ -111,7 +111,7 @@ class UniversalEvolutionEngine:
             raw_domains = getattr(bp, 'astrocyte_domains', [])
             flat_nodes = []
             new_offsets = [0]
-            for d_idx, d_nodes in enumerate(raw_domains):
+            for d_nodes in raw_domains:
                 valid_nodes = [int(n) for n in d_nodes if 0 <= int(n) < n_count]
                 flat_nodes.extend(valid_nodes)
                 new_offsets.append(len(flat_nodes))
@@ -199,7 +199,7 @@ class UniversalEvolutionEngine:
         sanitize_blueprint_buffers(blueprint)
 
         if curriculum and hasattr(curriculum, 'tiers'):
-            for t_id, tier_obj in curriculum.tiers.items():
+            for tier_obj in curriculum.tiers.values():
                 if hasattr(tier_obj, 'unlocked_nodes'):
                     tier_obj.unlocked_nodes = [n for n in tier_obj.unlocked_nodes if 0 <= n < num_neurons]
                 if hasattr(tier_obj, 'tier_mask'):
