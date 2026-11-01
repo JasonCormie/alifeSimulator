@@ -342,7 +342,7 @@ def draw_vision_heatmap(surface, activations, calcium, start_x, start_y):
 
     grid_y_offset = start_y + 10
 
-    for eye_name, start_idx, origin_x in eye_configs:
+    for _, start_idx, origin_x in eye_configs:
         for row in range(grid_dim):
             for col in range(grid_dim):
                 node_idx = start_idx + (row * grid_dim + col)
@@ -1040,12 +1040,6 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     f_dom_tag = get_cached_font(8, bold=True, mono=True)
     f_node_lbl = get_cached_font(8, bold=False, mono=True)
 
-    topo_2_5d = blueprint.raw_json.get("topology_2_5d", {}) if hasattr(blueprint, "raw_json") else {}
-    mb_cfg = topo_2_5d.get("motherboard", {}) if topo_2_5d else {}
-    mb_grid = mb_cfg.get("grid_size", [16, 16])
-    mb_w = int(mb_grid[0])
-    mb_h = int(mb_grid[1])
-
     # Board configurations and bounding boxes (420 x 396 px each)
     board_configs = {
         "CARD_VIS_L": {
@@ -1089,7 +1083,6 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     step_x = 22.0
     step_y = 21.0
     grid_w = 15 * step_x
-    grid_h = 15 * step_y
     off_x = (420 - grid_w) / 2.0  # 45 px
     off_y = 34.0                  # below 26px header
 
@@ -1986,7 +1979,7 @@ def run_main_visualizer():
                 elif event.key == pygame.K_e:
                     ISO_ORBIT_ANGLE = (ISO_ORBIT_ANGLE + 90) % 360
                     print(f"🔄 Isometric Orbit -> {ISO_ORBIT_ANGLE}°")
-        is_dead, death_reason, meal_triggered, bird_attacking = env.step(fast_mode=fast_mode)
+        is_dead, death_reason, meal_triggered, _ = env.step(fast_mode=fast_mode)
         dyn_mutation = curriculum.get_active_mutation_rate(TARGET_TIER) 
 
         cpg_period = getattr(env, 'cpg_period', 16)
@@ -2020,8 +2013,7 @@ def run_main_visualizer():
                 if env.frames_lived % 10 == 0:
                     f.write(f"[Gen {generation} | Frame {env.frames_lived:04d}] --- DEEP STATE DUMP ---\n")
 
-                    active_inputs = np.where(env.inputs > 0)[0]               
-                    foods_str = ", ".join([f"{fx:.1f}" for fx in env.foods_x])
+                    active_inputs = np.where(env.inputs > 0)[0]
 
 
                     # ---> NEW: Extract Chemical States <---
