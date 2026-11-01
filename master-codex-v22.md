@@ -148,26 +148,26 @@ graph TD
 ### **2.1 The 20-Gene Unified Physiology Genome**
 Instead of evolving discrete threshold variables individually, the engine packs all physiological, metabolic, and ontogenetic constants into a single `physio_dna` array. This array is subjected to mutation pressure alongside the synaptic weights:
 
-1. **Hebbian Learning Rate:** Rate at which STDP updates synaptic weights.
-2. **Dopamine Decay Tax:** The Astrocyte penalty applied to unused weights.
-3. **CPG Pacemaker:** Basal firing rhythm of the Central Pattern Generator.
-4. **Basal Metabolism:** Baseline ATP drain per frame.
-5. **Astrocyte Refill Cost:** ATP charged by astrocytes to clear waste and refill vesicles.
-6. **Heal Multiplier:** Efficiency of cellular repair during sleep or rest.
-7. **Excitotox Damage:** Damage taken when calcium exceeds the apoptosis threshold.
-8. **GABA Start Threshold:** Activation requirement for inhibitory neurons.
-9. **GABA Action Multiplier:** Suppressive power of GABA spikes.
-10. **Apoptosis Threshold:** Intracellular calcium limit before programmed cell death.
-11. **Activation Threshold:** Universal voltage required for excitatory neurons to spike.
-12. **Global Inhibition (GABA):** Baseline noise suppression across the network.
-13. **Gasp Fuel Cost:** ATP cost for emergency "gasping" locomotion.
-14. **Gasp Action Cost:** Fatigue penalty for emergency behaviors.
-15. **Neurogenesis Prob:** Probability of regenerating a dead node during deep rest.
-16. **Neurogenesis Demand:** Trophic demand required to trigger cell birth.
-17. **GABA Fear Threshold:** Amygdalar sensitivity to triggering a freeze/flee response.
-18. **Hunger Fear Override:** Starvation level required to mute the amygdala and force foraging.
-19. **Embryonic Stage Duration (`gene_embryonic_duration` = `physio_dna[18]`):** Evolvable length of Stage 1 embryonic development.
-20. **Juvenile Stage Duration (`gene_juvenile_duration` = `physio_dna[19]`):** Evolvable length of Stage 2 juvenile adolescence.
+1. **Hebbian Learning Rate (`physio_dna[0]`):** Rate at which STDP updates synaptic weights ($dw$).
+2. **Dopamine Decay Tax (`physio_dna[1]`):** Astrocyte-mediated synaptic pruning tax on unreinforced weights.
+3. **CPG Pacemaker (`physio_dna[2]`):** Basal period/frequency of central pattern generator sinusoidal oscillations.
+4. **Basal Metabolism (`physio_dna[3]`):** Baseline somatic ATP drain consumed per frame of life.
+5. **Astrocyte Refill Cost (`physio_dna[4]`):** Caloric tax deducted from stomach reserves to synthesize vesicular GABA.
+6. **Heal Multiplier (`physio_dna[5]`):** Efficiency of cellular repair and health restoration during rest and sleep.
+7. **Excitotox Damage (`physio_dna[6]`):** Damage penalty inflicted when intracellular calcium exceeds the apoptosis threshold.
+8. **GABA Start Threshold (`physio_dna[7]`):** Intracellular calcium threshold triggering active astrocytic GABA release.
+9. **GABA Action Multiplier (`physio_dna[8]`):** Inhibitory shunting potency of ambient GABA on post-synaptic current.
+10. **Apoptosis Threshold (`physio_dna[9]`):** Critical calcium concentration initiating programmed cell death.
+11. **Activation Threshold (`physio_dna[10]`):** Universal voltage threshold required for excitatory neurons to spike ($V_{\text{thresh}}$).
+12. **Global Inhibition (GABA) (`physio_dna[11]`):** Baseline lateral feedback inhibition from central interneurons.
+13. **Gasp Fuel Cost (`physio_dna[12]`):** Minimum vesicle threshold required for emergency gasping locomotion.
+14. **Gasp Action Cost (`physio_dna[13]`):** Minimum neural activity threshold required for emergency gasping locomotion.
+15. **Neurogenesis Prob (`physio_dna[14]`):** Basal probability of nascent adult neurogenesis sprouting during deep sleep.
+16. **Neurogenesis Demand (`physio_dna[15]`):** Trophic astrocytic demand required to trigger cell division.
+17. **GABA Fear Threshold (`physio_dna[16]`):** CeA amygdalar sensitivity threshold triggering pan-cortical ambient GABA freezing.
+18. **Hunger Fear Override (`physio_dna[17]`):** Starvation/hunger level required to mute the amygdala and force risk-seeking foraging.
+19. **Embryonic Stage Duration (`gene_embryonic_duration` = `physio_dna[18]`):** Evolvable frame duration of Stage 1 embryonic development (Pcdh culling & Harrowing audit).
+20. **Juvenile Stage Duration (`gene_juvenile_duration` = `physio_dna[19]`):** Evolvable frame duration of Stage 2 juvenile critical period (NR2B $\rightarrow$ NR2A maturation).
 
 * **Genomic Purity Enforcement:** Developmental milestones and all other physiological constants must be indexed directly from `physio_dna`. Hardcoded fallbacks (`150.0`, `300.0`, `800.0`, `min_maturation_age=300.0`) are strictly banned across all simulation kernels, visualizers, and analysis scripts.
 * **Boundary Enforcement:** Any mutation to `physio_dna` is immediately clamped using `np.clip(..., PHYSIO_MIN, PHYSIO_MAX)` before execution to prevent NaN explosions.

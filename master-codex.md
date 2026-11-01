@@ -26,11 +26,11 @@
 
 ---
 
-## Part 2: Genomic Architecture (The 18-Gene Unified Genome)
-* **Biological Truth in Config:** All physiological traits (learning rates, apoptosis thresholds, astrocyte sensitivities, fear vetoes) are defined strictly in `models/organism.py` (formerly `config.py`) using parallel NumPy arrays: `PHYSIO_MIN`, `PHYSIO_MAX`, and `PHYSIO_START`.
-* **Global Drift vs. Tiered Locks:** During reproduction (`mutate_dna`), neural weight mutations are strictly locked by the current `TARGET_TIER` (Phylogenetic Curriculum). However, the 18 physiological genes are **never** tier-locked; they undergo continuous global drift.
-* **Biological Boundary Enforcement:** Any mutations to physiological genes MUST be instantly bounded using `np.clip(..., PHYSIO_MIN, PHYSIO_MAX)` before the child DNA is passed to the simulation. This prevents NaN explosions in the Numba loop.
-* **Legacy Upgrades (Rollback Protection):** The engine natively detects out-of-date genomes (e.g., length < DNA_LENGTH) and automatically pads the tail with `PHYSIO_START` defaults. Do not write external surgery scripts.
+## Part 2: Genomic Architecture (The 20-Gene Unified Genome)
+* **Biological Truth in Config:** All physiological traits (learning rates, apoptosis thresholds, astrocyte sensitivities, fear vetoes, ontogenetic durations) are defined strictly in `models/organism.py` using parallel NumPy arrays: `physio_min`, `physio_max`, and `physio_start` (indices 0..19).
+* **Global Drift vs. Tiered Locks:** During reproduction (`mutate_dna`), neural weight mutations are strictly locked by the current `TARGET_TIER` (Phylogenetic Curriculum). However, the 20 physiological genes are **never** tier-locked; they undergo continuous global drift.
+* **Biological Boundary Enforcement:** Any mutations to physiological genes MUST be instantly bounded using `np.clip(..., physio_min, physio_max)` before the child DNA is passed to the simulation. This prevents NaN explosions in the Numba loop.
+* **Legacy Upgrades (Rollback Protection):** The engine natively detects out-of-date genomes (e.g., length < DNA_LENGTH) and automatically pads the tail with `physio_start` defaults. Do not write external surgery scripts.
 
 ---
 

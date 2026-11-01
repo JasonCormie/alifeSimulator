@@ -331,22 +331,22 @@ def brain_step(
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
     """
-    worm_lr              = physio_dna[0]  
-    p_basal_metab        = physio_dna[3]
-    p_astro_cost         = physio_dna[4]
-    p_heal_mult          = physio_dna[5]
-    p_excitotox_dmg      = physio_dna[6]
-    p_gaba_start         = physio_dna[7]
-    p_gaba_mult          = physio_dna[8]
-    p_apoptosis_calc     = physio_dna[9]
-    p_act_thresh         = physio_dna[10]
-    p_global_inhib       = physio_dna[11]
-    p_neuro_prob         = physio_dna[14]
-    p_neuro_demand       = physio_dna[15]
-    fear_threshold       = physio_dna[16]
-    hunger_veto_strength = float(physio_dna[17])
-    p_embryonic_dur      = physio_dna[18]
-    p_juvenile_dur       = physio_dna[19]
+    worm_lr              = physio_dna[0]   # Gene 0: Hebbian Learning Rate
+    p_basal_metab        = physio_dna[3]   # Gene 3: Basal Metabolism
+    p_astro_cost         = physio_dna[4]   # Gene 4: Astrocyte Refill Cost
+    p_heal_mult          = physio_dna[5]   # Gene 5: Cellular Heal Multiplier
+    p_excitotox_dmg      = physio_dna[6]   # Gene 6: Excitotoxic Damage Rate
+    p_gaba_start         = physio_dna[7]   # Gene 7: GABA Start Threshold
+    p_gaba_mult          = physio_dna[8]   # Gene 8: GABA Action Multiplier
+    p_apoptosis_calc     = physio_dna[9]   # Gene 9: Apoptosis Calcium Threshold
+    p_act_thresh         = physio_dna[10]  # Gene 10: Action Potential Activation Threshold
+    p_global_inhib       = physio_dna[11]  # Gene 11: Global Feedback Inhibition
+    p_neuro_prob         = physio_dna[14]  # Gene 14: Adult Neurogenesis Probability
+    p_neuro_demand       = physio_dna[15]  # Gene 15: Adult Neurogenesis Trophic Demand
+    fear_threshold       = physio_dna[16]  # Gene 16: Amygdala GABA Fear Threshold
+    hunger_veto_strength = float(physio_dna[17]) # Gene 17: Hunger Fear Override
+    p_embryonic_dur      = physio_dna[18]  # Gene 18: Embryonic Duration (Frames)
+    p_juvenile_dur       = physio_dna[19]  # Gene 19: Juvenile Duration (Frames)
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur

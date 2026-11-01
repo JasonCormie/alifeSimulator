@@ -199,7 +199,7 @@ This glossary documents the biological and neurological systems that have been a
 
 **Ontogenetic "Stages of Life" & Evolvable Adolescence (Neoteny)**
 * **Biological Function:** The temporal progression of an organism through distinct developmental phases: Stage 1 (Embryonic/Fetal development: morphogenesis, dense initial connectivity, apoptosis), Stage 2 (Juvenile Critical Period: heightened synaptic plasticity, malleable NMDA kinetics, sensorimotor tuning), and Stage 3 (Mature Adulthood: stabilized circuits, active feeding, reproduction). Evolutionary variation in the duration of adolescence (**neoteny**) allows prolonged behavioral plasticity at the cost of delayed reproductive maturity.
-* **Engine Implementation:** Governed by evolvable genes `IDX_EMBRYONIC_DUR` (Gene 18) and `IDX_JUVENILE_DUR` (Gene 19) in `physio_dna`. All ontogenetic transition curves (GABA polarity, NMDA subunit composition, neurosteroid tone, jaw feeding mechanics, oviposition readiness) are dynamically normalized by individual progress $\tau$, enabling natural selection to discover lineages with either prolonged juvenile learning or precocious adult reproduction.
+* **Engine Implementation:** Governed by evolvable genes `physio_dna[18]` (Gene 18: Embryonic Duration) and `physio_dna[19]` (Gene 19: Juvenile Duration). All ontogenetic transition curves (GABA polarity, NMDA subunit composition, neurosteroid tone, jaw feeding mechanics, oviposition readiness) are dynamically normalized by individual progress $\tau$, enabling natural selection to discover lineages with either prolonged juvenile learning or precocious adult reproduction.
 
 **Pcdhγ Homophilic Apoptotic Culling (Density-Dependent Apoptosis)**
 * **Biological Function:** Clustered Gamma-Protocadherins ($\text{Pcdh}\gamma$) mediate homophilic cell-to-cell adhesion. When identical isoforms bind between neighboring neurons, they trigger intracellular signaling cascades (Akt phosphorylation) that inhibit the pro-apoptotic protein Bax. Neurons in overly dense clusters lacking functional synaptic innervation fail to receive sufficient survival signals and undergo programmed cell death (apoptosis), eliminating structural crowding.
@@ -236,3 +236,27 @@ This glossary documents the biological and neurological systems that have been a
 **Ghost Slots (Subcortical Bus & Connector Pin Forensics)**
 * **Biological / Neuromorphic Function:** In modular systems, isolating or uncoupling a specialized peripheral board allows engineers to observe the baseline throughput, timing, and calcium dynamics of the underlying subcortical bus without cortical feedback noise.
 * **Engine Implementation:** Real-time visual toggling (`[1]`, `[2]`, `[3]`, `[0]`) in [runners/headed.py](file:///home/jason/projects/alife/runners/headed.py). Toggling off a daughterboard hides all vertical nodes ($Z > 0$) while illuminating the 16 base connector pins in gold along the motherboard edge alongside a floating callout badge, indicating live slot bus traffic and intracellular calcium dynamics.
+
+**The 20-Gene Unified Physiology Genome (`physio_dna`)**
+* **Biological Function:** In addition to structural synaptic connectivity (the connectome), neurobiological function is governed by an organism's endocrine, metabolic, and biophysical profile (the genome). Evolving these continuous physiological traits alongside synaptic weights allows natural selection to tune learning rates, stress responses, developmental timing, and metabolic trade-offs to ecological niches.
+* **Engine Implementation:** Encoded as a contiguous 1D `float64` array (`physio_dna`) of length 20, appended directly to the synaptic weight matrix in the organism's DNA vector. Every allele is subjected to continuous mutation (`mutate_dna`) clamped within `[physio_min, physio_max]`:
+  * **Gene 0 (`physio_dna[0]` - Hebbian Learning Rate):** Neo-Hebbian STDP potentiation update multiplier ($\eta$).
+  * **Gene 1 (`physio_dna[1]` - Dopamine Decay Tax):** Astrocyte synaptic maintenance decay rate on unreinforced weights.
+  * **Gene 2 (`physio_dna[2]` - CPG Pacemaker):** Basal period of sinusoidal central pattern generator locomotion.
+  * **Gene 3 (`physio_dna[3]` - Basal Metabolism):** Baseline somatic ATP drain consumed per frame of life.
+  * **Gene 4 (`physio_dna[4]` - Astrocyte Refill Cost):** Caloric tax deducted from stomach reserves to synthesize vesicular GABA.
+  * **Gene 5 (`physio_dna[5]` - Cellular Heal Multiplier):** Cellular somatic repair rate during sleep and recovery phases.
+  * **Gene 6 (`physio_dna[6]` - Excitotoxic Damage Rate):** Somatic health penalty inflicted when intracellular calcium exceeds apoptosis thresholds.
+  * **Gene 7 (`physio_dna[7]` - GABA Start Threshold):** Intracellular calcium threshold triggering active astrocytic GABA exocytosis.
+  * **Gene 8 (`physio_dna[8]` - GABA Action Multiplier):** Suppressive shunting factor of ambient GABA on postsynaptic currents.
+  * **Gene 9 (`physio_dna[9]` - Apoptosis Calcium Threshold):** Lethal intracellular calcium concentration initiating caspase-dependent cell death.
+  * **Gene 10 (`physio_dna[10]` - Activation Threshold):** Depolarization threshold required for excitatory nodes to fire action potentials ($V_{\text{thresh}}$).
+  * **Gene 11 (`physio_dna[11]` - Global Feedback Inhibition):** Scaling coefficient for central interneuron lateral feedback inhibition.
+  * **Gene 12 (`physio_dna[12]` - Gasp Locomotor Fuel Cost):** Minimum remaining vesicle threshold permitting emergency gasping locomotion under exhaustion.
+  * **Gene 13 (`physio_dna[13]` - Gasp Locomotor Action Cost):** Minimum neural trace activity threshold permitting emergency gasping locomotion.
+  * **Gene 14 (`physio_dna[14]` - Adult Neurogenesis Probability):** Basal probability of nascent granule cell sprouting during NREM deep sleep.
+  * **Gene 15 (`physio_dna[15]` - Adult Neurogenesis Trophic Demand):** Local astrocytic metabolic demand required to trigger neurogenic division.
+  * **Gene 16 (`physio_dna[16]` - GABA Fear Threshold):** Amygdalar CeA activation threshold triggering pan-cortical ambient GABA freezing.
+  * **Gene 17 (`physio_dna[17]` - Hunger Fear Override):** Hypothalamic hunger drive strength required to disinhibit the amygdala and force risk-seeking foraging.
+  * **Gene 18 (`physio_dna[18]` - Embryonic Stage Duration):** Total frame duration of Stage 1 embryonic morphogenesis (Pcdh culling & Harrowing audit).
+  * **Gene 19 (`physio_dna[19]` - Juvenile Stage Duration):** Total frame duration of Stage 2 juvenile critical period (NR2B $\rightarrow$ NR2A maturation).

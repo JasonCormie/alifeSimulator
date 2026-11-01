@@ -2083,8 +2083,8 @@ def run_main_visualizer():
                     f.write("-" * 50 + "\n")
 
                 if meal_triggered:
-                    decay_val = env.physio_dna[IDX_DECAY]
-                    lr_val = env.physio_dna[IDX_LEARN_RATE]
+                    decay_val = env.physio_dna[1]  # Dopamine Decay Tax
+                    lr_val = env.physio_dna[0]     # Hebbian Learning Rate
                     f.write(f"[Frame {env.frames_lived}] 🟢 MEAL TRIGGERED! Stomach -> {env.max_stomach:.1f} | Applied Tax: {decay_val:.4f} | LR: {lr_val:.4f}\n")
 
                 if len(env.neurogenesis_events) > 0:

@@ -6,27 +6,36 @@ import math
 import json
 import os
 
-# Gene Indices Mapping
-IDX_LEARN_RATE = 0
-IDX_DECAY      = 1
-IDX_CPG        = 2
-IDX_BASAL_METAB= 3
-IDX_ASTRO_COST = 4
-IDX_HEAL_MULT  = 5
-IDX_EXCITOTOX  = 6
-IDX_GABA_START = 7
-IDX_GABA_MULTI = 8
-IDX_APOPTOSIS  = 9
-IDX_ACT_THRESH = 10
-IDX_GLBL_INHIB = 11
-IDX_LAST_GASP1 = 12
-IDX_LAST_GASP2 = 13
-IDX_NEURO_PROB = 14
-IDX_NEURO_DEMD = 15
-IDX_FEAR_GABA  = 16
-IDX_HUNGERVETO = 17
-IDX_EMBRYONIC_DUR = 18
-IDX_JUVENILE_DUR = 19
+# =====================================================================
+# 20-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
+# =====================================================================
+# All physiological, metabolic, and ontogenetic parameters are packed into
+# a 1D float64 array (self.physio_dna) appended to the synaptic weights in DNA.
+# Simulation engines index these alleles directly:
+#
+#   Index | Allele Name              | Description
+#   ------|--------------------------|----------------------------------------------------------
+#     0   | Hebbian Learning Rate    | Rate of Neo-Hebbian STDP weight updates (dw)
+#     1   | Dopamine Decay Tax       | Astrocyte-mediated synaptic pruning tax on unreinforced weights
+#     2   | CPG Pacemaker            | Basal period/frequency of central pattern generator oscillations
+#     3   | Basal Metabolism         | Baseline metabolic ATP/stomach drain per frame
+#     4   | Astrocyte Refill Cost    | Metabolic tax paid to astrocytes for vesicle recycling & GABA synthesis
+#     5   | Heal Multiplier          | Somatic health restoration rate during rest and sleep
+#     6   | Excitotox Damage         | Damage penalty when intracellular calcium exceeds apoptosis threshold
+#     7   | GABA Start Threshold     | Calcium threshold triggering active astrocytic GABA release
+#     8   | GABA Action Multiplier   | Inhibitory shunting potency of ambient GABA on post-synaptic current
+#     9   | Apoptosis Threshold      | Critical calcium concentration initiating programmed cell death
+#    10   | Activation Threshold     | Voltage threshold required for excitatory neuron spike initiation
+#    11   | Global Inhibition (GABA) | Baseline lateral feedback inhibition from central interneurons
+#    12   | Gasp Fuel Cost           | Minimum vesicle threshold required for emergency gasping locomotion
+#    13   | Gasp Action Cost         | Minimum activity threshold required for emergency gasping locomotion
+#    14   | Neurogenesis Prob        | Basal probability of adult neurogenesis sprouting during deep sleep
+#    15   | Neurogenesis Demand      | Trophic astrocytic demand required to trigger neurogenesis
+#    16   | GABA Fear Threshold      | CeA amygdalar sensitivity threshold triggering pan-cortical GABA freeze
+#    17   | Hunger Fear Override     | Hypothalamic hunger drive strength required to veto fear paralysis
+#    18   | Embryonic Stage Duration | Frame duration of Stage 1 embryonic development (PCDH & Harrowing)
+#    19   | Juvenile Stage Duration  | Frame duration of Stage 2 juvenile critical period (NMDA maturation)
+# =====================================================================
 
 PROFILE_MAP = {
     "CANONICAL_LIF": 0,
@@ -585,7 +594,14 @@ class OrganismBlueprint:
         return []
 
     def _build_genome_bounds(self):
-        """Defines the 20-gene Unified Genome boundaries."""
+        """
+        Defines the 20-gene Unified Genome boundaries.
+        Indices 0..19:
+          0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
+          5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
+         10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
+         15: Neuro Demand   16: GABA Fear      17: Hunger Veto    18: Embryonic Dur  19: Juvenile Dur
+        """
         self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0], dtype=np.float64)
         self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0], dtype=np.float64)
         self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0], dtype=np.float64)
