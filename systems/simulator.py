@@ -149,7 +149,6 @@ def fast_physics_step(
     )
 
     p_embryo = physio_dna[18]
-    p_juv = physio_dna[19]
 
     (
         is_dead, death_reason_code, meal_triggered,
