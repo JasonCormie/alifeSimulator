@@ -20,7 +20,6 @@ def test_feeding_ontogenetic_stages():
         20.0,   # 6: base_temp
         10.0    # 7: temp_amplitude
     ], dtype=np.float64)
-    speed_array = np.zeros(2, dtype=np.float64)
     sun_intensity = 0.5
     
     # Empty / Dummy Arrays for morphology and sensors
@@ -47,10 +46,6 @@ def test_feeding_ontogenetic_stages():
     birds_active = np.zeros(0, dtype=np.bool_)
     birds_x = np.zeros(0, dtype=np.float64)
     birds_y = np.zeros(0, dtype=np.float64)
-    birds_vx = np.zeros(0, dtype=np.float64)
-    birds_vy = np.zeros(0, dtype=np.float64)
-    birds_state = np.zeros(0, dtype=np.int32)
-    birds_timer = np.zeros(0, dtype=np.int32)
 
     bots_active = np.zeros(0, dtype=np.bool_)
     bots_x = np.zeros(0, dtype=np.float64)
@@ -85,15 +80,14 @@ def test_feeding_ontogenetic_stages():
             touch_l, touch_r, pain_l, pain_r, bird_attacking,
             eye_l_activation, eye_r_activation, sun_x, sun_y, sun_intensity_out, inputs_out
         ) = physics_step(
-            True, frames_lived,
+            frames_lived,
             motor_l, motor_r,
             worm_x, worm_y, worm_angle, stomach, max_stomach, worm_health,
             foods_x, foods_y, foods_active,
             birds_active, birds_x, birds_y,
-            birds_vx, birds_vy, birds_state, birds_timer,
             bots_active, bots_x, bots_y,
             env_width, env_height, max_life_frames,
-            env_params, speed_array, sun_intensity,
+            env_params, sun_intensity,
             inputs,
             head_radius,
             food_sensor_nodes, food_sensor_angles, food_sensor_radii,

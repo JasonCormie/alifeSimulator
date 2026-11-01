@@ -470,15 +470,14 @@ def calculate_olfactory_signals(
 # =======================================================
 @njit(fastmath=True, nogil=True)
 def physics_step(
-    fast_mode, frames_lived, 
+    frames_lived, 
     motor_l, motor_r,
     worm_x, worm_y, worm_angle, stomach, max_stomach, worm_health,
     foods_x, foods_y, foods_active,
     birds_active, birds_x, birds_y,
-    birds_vx, birds_vy, birds_state, birds_timer,
     bots_active, bots_x, bots_y,
     env_width, env_height, max_life_frames,
-    env_params, speed_array, sun_intensity,
+    env_params, sun_intensity,
     inputs,
     head_radius,
         
