@@ -10,7 +10,7 @@ from core.vision_engine import calculate_retinotopic_vision
 # =======================================================
 @njit(fastmath=True, nogil=True)
 def step_bots(
-    bots_active, bots_x, bots_y, bots_vx, bots_vy, bots_state, bots_timer, bots_health, bots_speed,
+    bots_active, bots_x, bots_y, bots_vx, bots_vy, bots_state, bots_timer, bots_speed,
     foods_x, foods_y, foods_active, birds_x, birds_y, birds_active,
     env_width, env_height, ambient_temp, p_eat_dist
 ):

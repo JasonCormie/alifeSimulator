@@ -141,7 +141,7 @@ def fast_physics_step(
     
     step_bots(
         bots_active, bots_x, bots_y, bots_vx, bots_vy, 
-        bots_state, bots_timer, bots_health, bots_speed,
+        bots_state, bots_timer, bots_speed,
         foods_x, foods_y, foods_active, 
         birds_x, birds_y, birds_active,
         env_width, env_height, ambient_temp, env_params[1]
