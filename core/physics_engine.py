@@ -474,7 +474,7 @@ def physics_step(
     motor_l, motor_r,
     worm_x, worm_y, worm_angle, stomach, max_stomach, worm_health,
     foods_x, foods_y, foods_active,
-    birds_active, birds_x, birds_y,
+    birds_active, birds_x, birds_y, birds_state,
     bots_active, bots_x, bots_y,
     env_width, env_height, max_life_frames,
     env_params, sun_intensity,
@@ -708,11 +708,26 @@ def physics_step(
     calculate_thermal_sensors(ambient_temp, inputs, hot_sensor_indices, cold_sensor_indices) 
 
     # Left Eye (64 nodes starting at index 0, looking 30 degrees left)
-    calculate_retinotopic_vision(worm_x[0], worm_y[0], worm_angle[0], -30.0, 60.0, 8, 8, 0, foods_x, foods_y, foods_active, 5.0, birds_x, birds_y, birds_active, 8.0, env_width, env_height, inputs)
+    calculate_retinotopic_vision(
+        worm_x[0], worm_y[0], worm_angle[0], -30.0, 60.0, 8, 8, 0,
+        foods_x, foods_y, foods_active, 5.0,
+        birds_x, birds_y, birds_active, 8.0,
+        env_width, env_height, inputs,
+        sun_x, sun_y, sun_intensity,
+        birds_state,
+        bots_x, bots_y, bots_active, 8.0
+    )
 
     # Right Eye (64 nodes starting at index 256, looking 30 degrees right)
-    calculate_retinotopic_vision(worm_x[0], worm_y[0], worm_angle[0], 30.0, 60.0, 8, 8, 256, foods_x, foods_y, foods_active, 5.0, birds_x, birds_y, birds_active, 8.0, env_width, env_height, inputs
-)
+    calculate_retinotopic_vision(
+        worm_x[0], worm_y[0], worm_angle[0], 30.0, 60.0, 8, 8, 256,
+        foods_x, foods_y, foods_active, 5.0,
+        birds_x, birds_y, birds_active, 8.0,
+        env_width, env_height, inputs,
+        sun_x, sun_y, sun_intensity,
+        birds_state,
+        bots_x, bots_y, bots_active, 8.0
+    )
 
 
     return (

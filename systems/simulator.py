@@ -156,7 +156,7 @@ def fast_physics_step(
         motor_l, motor_r,
         worm_x, worm_y, worm_angle, stomach, max_stomach, worm_health,
         foods_x, foods_y, foods_active,
-        birds_active, birds_x, birds_y,
+        birds_active, birds_x, birds_y, birds_state,
         bots_active, bots_x, bots_y,
         env_width, env_height, max_life_frames,
         env_params, sun_intensity,

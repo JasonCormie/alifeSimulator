@@ -46,6 +46,7 @@ def test_feeding_ontogenetic_stages():
     birds_active = np.zeros(0, dtype=np.bool_)
     birds_x = np.zeros(0, dtype=np.float64)
     birds_y = np.zeros(0, dtype=np.float64)
+    birds_state = np.zeros(0, dtype=np.uint32)
 
     bots_active = np.zeros(0, dtype=np.bool_)
     bots_x = np.zeros(0, dtype=np.float64)
@@ -84,7 +85,7 @@ def test_feeding_ontogenetic_stages():
             motor_l, motor_r,
             worm_x, worm_y, worm_angle, stomach, max_stomach, worm_health,
             foods_x, foods_y, foods_active,
-            birds_active, birds_x, birds_y,
+            birds_active, birds_x, birds_y, birds_state,
             bots_active, bots_x, bots_y,
             env_width, env_height, max_life_frames,
             env_params, sun_intensity,
