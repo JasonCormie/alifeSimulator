@@ -350,7 +350,10 @@ def fast_physics_step(
     is_cognitively_dead = (cog_active_count <= 1)
 
     if len(coma_counter) > 1:
-        if not is_asleep and is_motionless and is_cognitively_dead:
+        if frames_lived < int(p_embryo):
+            # Embryonic grace period: incubating egg is exempt from catatonic coma
+            coma_counter[1] = 0
+        elif not is_asleep and is_motionless and is_cognitively_dead:
             coma_counter[1] += 1
             if coma_counter[1] > (p_coma_thresh * 2):
                 is_dead = True
@@ -359,7 +362,11 @@ def fast_physics_step(
             if speed_array[0] >= 0.1 or cog_active_count > 1 or is_asleep:
                 coma_counter[1] = 0
 
-    if frames_lived == int(p_embryo):
+    # Stage 2 Motility Audit (The Sin of Sloth):
+    # Evaluated 150 frames post-hatching to allow the newly hatched juvenile
+    # to crawl off the spawn site and explore the arena floor.
+    motility_eval_frame = int(p_embryo) + 150
+    if frames_lived == motility_eval_frame:
         dist_from_spawn = math.sqrt((worm_x[0] - spawn_x[0])**2 + (worm_y[0] - spawn_y[0])**2)
         if dist_from_spawn < 5.0:
             is_dead = True
@@ -382,6 +389,19 @@ def fast_physics_step(
         else:
             m_tension = 0.0
         next_motor_r += m_tension
+
+    # Intrinsic CPG Undulatory Locomotion (Exploratory Foraging Drive)
+    # When awake post-hatching, the Central Pattern Generator pacemaker drives alternating
+    # left-right undulatory thrust, enabling exploratory foraging across the matte arena floor.
+    if is_awake_motor and frames_lived >= int(p_embryo) and idx_cpg_pacemaker >= 0:
+        if allowed_node_mask[idx_cpg_pacemaker] and neuron_health[idx_cpg_pacemaker] > 0.0:
+            cpg_act = activations[idx_cpg_pacemaker]
+            if cpg_act > 0.01:
+                p_period = float(max(2, p_cpg_period))
+                cpg_phase = math.sin(frames_lived * (2.0 * math.pi / p_period))
+                cpg_undulation = cpg_act * 0.28
+                next_motor_l += max(0.0, cpg_undulation * (0.5 + 0.5 * cpg_phase))
+                next_motor_r += max(0.0, cpg_undulation * (0.5 - 0.5 * cpg_phase))
 
     next_bite_power = 0.0
     if has_bite_actuator:
