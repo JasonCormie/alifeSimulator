@@ -387,7 +387,8 @@ def run_cognitive_core():
                     if frames_lived >= 150 and not getattr(args, '_harrowed', False):
                         args._harrowed = True
                         harrow_pruned, harrow_surv = apply_the_harrowing(
-                            num_neurons, weights, synaptic_tags, node_traces, blueprint.protected_nodes_mask
+                            num_neurons, weights, synaptic_tags, node_traces, blueprint.protected_nodes_mask,
+                            phylogenetic_mask=phylogenetic_mask
                         )
                         if harrow_pruned > 0:
                             compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr)

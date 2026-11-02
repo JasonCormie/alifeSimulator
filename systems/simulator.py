@@ -114,7 +114,8 @@ def fast_physics_step(
     nitric_oxide=None,
     visual_domains_mask=None,
     abgc_domains_mask=None,
-    dg_domains_mask=None
+    dg_domains_mask=None,
+    phylogenetic_mask=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -453,7 +454,8 @@ def run_amortized_headless_kernel(
     nitric_oxide=None,
     visual_domains_mask=None,
     abgc_domains_mask=None,
-    dg_domains_mask=None
+    dg_domains_mask=None,
+    phylogenetic_mask=None
 ):
     steps_executed = 0
     is_dead = False
@@ -555,7 +557,8 @@ def run_amortized_headless_kernel(
         if current_frame == int(p_emb):
             pruned_count, _ = apply_the_harrowing(
                 num_neurons, weights, synaptic_tags, node_traces,
-                protected_nodes_mask, 0.05, 0.04
+                protected_nodes_mask, 0.05, 0.04,
+                phylogenetic_mask=phylogenetic_mask
             )
             if pruned_count > 0:
                 compile_sparse_matrices_numba(
@@ -1118,7 +1121,8 @@ class WormEnvironment:
                 self.nitric_oxide,
                 getattr(self.blueprint, 'visual_domains_mask', None),
                 getattr(self.blueprint, 'abgc_domains_mask', None),
-                getattr(self.blueprint, 'dg_domains_mask', None)
+                getattr(self.blueprint, 'dg_domains_mask', None),
+                self.phylogenetic_mask
             )
 
             self.frames_lived += steps_done
@@ -1304,7 +1308,8 @@ class WormEnvironment:
                 self.node_traces,
                 self.blueprint.protected_nodes_mask,
                 eligibility_threshold=0.05,
-                min_coordination=0.04
+                min_coordination=0.04,
+                phylogenetic_mask=self.phylogenetic_mask
             )
             if pruned_count > 0:
                 self.compile_sparse_matrices()

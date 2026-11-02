@@ -260,6 +260,15 @@ def test_the_harrowing_continuous_pruning():
         
         run_step(b, blueprint, frames_lived=f)
 
+    # Culmination of Stage 1: Astrocytic audit (The Harrowing)
+    apply_the_harrowing(
+        b["num_neurons"],
+        b["weights"],
+        b["synaptic_tags"],
+        b["node_traces"],
+        blueprint.protected_nodes_mask
+    )
+
     w_final_coord = b["weights"][w_idx_coord]
     w_final_uncoord = b["weights"][w_idx_uncoord]
     tag_coord = b["synaptic_tags"][w_idx_coord]

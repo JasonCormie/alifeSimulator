@@ -111,16 +111,18 @@ def apply_the_harrowing(
     node_traces,
     protected_nodes_mask,
     eligibility_threshold=0.05,
-    min_coordination=0.04
+    min_coordination=0.04,
+    phylogenetic_mask=None
 ):
     """
     STAGE 1: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
     Systematic astrocyte eligibility audit applied during Stage 1 and at the Stage 2 boundary.
     Evaluates tripartite synaptic eligibility across all non-zero connections.
-    Synapses lacking coordinated pre-post activation (synaptic_tags < eligibility_threshold
-    and coordinated traces < min_coordination) and not belonging to protected hardwired
-    pathways (sensory/motor/reflex spark plugs) are aggressively engulfed and pruned by astrocytes (w = 0.0).
-    Enforces >80-90% elimination of chaotic embryonic overproduction prior to Stage 2 Critical Period.
+    - Preserves phylogenetic ancestor circuits inherited from prior tiers.
+    - Preserves hardwired reflex arcs between protected nodes.
+    - Preserves synapses with demonstrated embryonic coordination (synaptic_tags >= eligibility_threshold
+      or synchronous pre-post co-activation node_traces >= min_coordination).
+    - Culls exuberant, uncoordinated embryonic synaptogenesis (>80-90% chaotic noise).
     Returns: (pruned_count, surviving_count)
     """
     pruned_count = 0
@@ -150,12 +152,18 @@ def apply_the_harrowing(
                 pruned_count += 1
                 continue
 
-            # Protected direct pathway between protected nodes (e.g. reflex arcs)
-            is_protected = protected_nodes_mask[i] and protected_nodes_mask[j]
+            # 1. Phylogenetic Protection: Preserved inherited circuits from earlier tiers
+            is_ancestral = False
+            if phylogenetic_mask is not None:
+                is_ancestral = phylogenetic_mask[i] and phylogenetic_mask[j]
+
+            # 2. Hardwired Circuit Protection: Direct pathways between protected spark plugs (e.g. reflex arcs)
+            is_reflex = protected_nodes_mask[i] and protected_nodes_mask[j]
+            is_protected = is_ancestral or is_reflex
 
             if has_activity:
                 # Dynamic Astrocyte Eligibility Audit:
-                # Synapses survive if they possess sufficient astrocyte eligibility tags OR
+                # Synapses survive if protected, possessing sufficient astrocyte eligibility tags OR
                 # demonstrated synchronous pre-post co-activation above coordination threshold.
                 is_coordinated = (synaptic_tags[w_idx] >= eligibility_threshold) or \
                                  (node_traces[i] >= min_coordination and node_traces[j] >= min_coordination)
@@ -1300,13 +1308,8 @@ def brain_step(
                         else: w -= rem_ltp
                         synaptic_tags[w_idx] *= 0.9
 
-                # THE HARROWING: Accelerated embryonic astrocyte pruning of uncoordinated synapses
-                elif is_embryonic:
-                    if synaptic_tags[w_idx] < 0.05 and (node_traces[i] < 0.02 or node_traces[j] < 0.02):
-                        w *= 0.95  # Aggressively strip uncoordinated embryonic connections
-                        if abs(w) < 0.03:
-                            w = 0.0
-
+                # THE HARROWING: Preserved for discrete Stage 1 culmination audit (apply_the_harrowing).
+                # Continuous STDP and heterosynaptic depression govern active plasticity.
                 elif frames_lived > 100 and node_traces[i] > 0.1 and node_traces[j] < 0.01:
                     penalty = 0.0005 * dopamine[d]
                     if w > 0.0: w = max(0.0, w - penalty)
