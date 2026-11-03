@@ -36,15 +36,18 @@
 
 ## Part 3: Neuro-Glial & Homeostatic Logic
 
-### 3.1 Lineage Viability Culling (The Adam Filters)
+### 3.1 Lineage Viability Culling (The Adam Filters & Motility Audit)
 To ensure the engine does not waste compute cycles on mathematically doomed "Adam" seeds (the starting Genesis DNA), the engine implements strict viability filters during Tier 0.
 * **Early Cull (Failure to Thrive):** Triggered at `lineage_age == 25`. If an organism cannot break basic score thresholds, the seed is deemed mathematically brain-dead and is immediately purged and rerolled.
 * **Late Cull (The Zoolander Trap):** Triggered at `lineage_age == 1500`. If a lineage fails to achieve bilateral locomotion and is trapped in a local minimum (e.g., spinning in circles), it is purged.
+* **Embryonic Coma Immunity:** Incubating eggs (`frames_lived < int(p_embryo)`) are strictly exempt from catatonic coma (`coma_counter[1] = 0`).
+* **Stage 2 Motility Audit ("The Sin of Sloth"):** Evaluated 150 frames post-hatching (`motility_eval_frame = int(p_embryo) + 150`). If a newly hatched juvenile has not crawled at least $5.0\text{ px}$ from its egg spawn coordinates, it is executed immediately ("Executed for the sin of sloth").
 
 *(Note: Ensure any legacy Part 3 rules regarding Synaptic Overproduction and the Reflex Arc remain here)*
 ### 3.2 Biological Justifications (DO NOT OPTIMIZE)
 This engine intentionally violates standard Machine Learning practices to achieve biological realism. An AI must NEVER "optimize," "clean up," or refactor the following mechanics:
 * **Synaptic Overproduction & Astrocyte Capitalism:** Do not initialize organisms with sparse, efficient brains. Organisms MUST spawn with 100% dense, chaotic synapses. It is the explicit job of the Astrocytes to evaluate `eligibility_traces` and simulate "Trophic Starvation" by starving inactive neurons until they undergo apoptosis.
+* **The Harrowing with Phylogenetic Ancestor Protection:** Newborns face an astrocyte eligibility audit at Stage 1 culmination (`apply_the_harrowing`). Crucially, synapses between ancestral nodes unlocked in earlier curriculum tiers, as well as hardwired reflex arcs, are strictly protected (`phylogenetic_mask` / `protected_nodes_mask`). Non-protected chaotic connections are pruned (>80–90%).
 * **The Spinal Reflex Arc (Nociception):** The `ANATOMY_MASK` strictly enforces a 3-tier flow (Sensory ➔ Hidden ➔ Motor) to prevent "cheat" paths. However, there is ONE intentional violation: `ANATOMY_MASK[np.ix_(MOTOR_NODES, REFLEX_SENSORS)] = 1.0`. This bypasses the brain entirely so pain sensors can trigger a 1-frame motor flinch. Do NOT "fix" this mask to make it perfectly uniform.
 * **No Backpropagation:** The engine does not use gradients, loss functions, or backpropagation. All learning is achieved locally via Hebbian STDP (Spike-Timing-Dependent Plasticity) and global Dopamine/GABA washes. Do not introduce PyTorch/TensorFlow concepts.
 * **Smell Falloff:** smell_falloff (50.0) acts as a Sensory Signal Amplifier, NOT a percentage decay rate. It scales the inverse distance calculation up to a value that can pierce the hidden layer's activation thresholds.
@@ -65,7 +68,8 @@ Neurons are categorized under 9 specialized biophysical profiles in `models/orga
 The engine models biologically accurate decision-making by forcing a conflict between interoceptive hunger and exteroceptive fear:
 * **The Sensors:** Threat Detection (Basolateral Amygdala - BLA, Node 12) vs. Hunger (Hypothalamus, Node 2).
 * **The Physiological Reaction:** Triggering the freeze/flinch response is handled entirely by the Central Nucleus (CeA, Node 20).
-* **The Hypothalamic Veto:** Hunger actively suppresses the CeA. A starving organism will suppress its fear response to forage, while a sated organism will cower.
+* **The Hypothalamic Veto & Threat Spiking:** Threat evaluation computes `base_threat = max(cea_activity, pain_signal)` reading actual post-synaptic action potentials from the Central Amygdala (`activations[idx_amygdala_cea]`) and nociceptive pain signals. Transient wakeup reflex pulses are cleared immediately to avoid multi-step latching. Orexin/hunger actively suppresses the CeA. A starving organism will suppress its fear response to forage, while a sated organism will cower.
+* **Physiological Feeding Suppression:** Fear suppresses feeding through physiological ambient GABA in hypothalamic domains and direct interoceptive inhibition, strictly forbidding direct mutation or zeroing of raw sensory `inputs` buffers.
 * **Structural Enforcement:** The `ANATOMY_MASK` explicitly zeroes out direct synapses from the BLA (Node 12) to the Motor Nodes. The AI/Evolution must route threats through the CeA (Node 20).
 
 ### 3.8 Systemic Inhibition (Ambient GABA)
@@ -83,6 +87,10 @@ When a neuron undergoes apoptosis and later resurrects (neurogenesis) during a s
 * 1. `FLAT_ANATOMY_MASK`: Enforces the structural Blood-Brain Barrier (prevents sensory-to-motor leaks).
 * 2. `flat_tier_mask`: Enforces the Phylogenetic Curriculum (prevents early-tier organisms from wiring into future-tier nodes).
 * **Implementation:** The Numba loop must accept `flat_tier_mask` as a pre-allocated 1D buffer and apply it mathematically: `new_weight * mask_2d[i, j] * tier_mask_2d[i, j]`.
+
+### 3.11 Thalamic Gating & Sensory Curriculum Integrity
+* **Full Retinotopic Blindfold:** During sleep (`is_asleep`), thalamic sensory gating zeroes both 64-node compound retinas (`EYE_L`: 0..63 and `EYE_R`: 256..319) and nociceptors, preventing waking photon influx across the visual field from destabilizing sleep states or corrupting circadian phase.
+* **Photic SCN & Thermoregulatory Integrity:** SCN circadian phase entrainment and thermoregulatory sleep modulation (`avg_hot`, `avg_cold`) strictly require living, curriculum-unlocked sensors (`allowed_node_mask[idx]` and `neuron_health[idx] > 0.0`), preventing locked or dead sensors from steering physiology.
 
 ---
 

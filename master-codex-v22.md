@@ -187,12 +187,14 @@ Instead of evolving discrete threshold variables individually, the engine packs 
 ### **2.2 Fetal Development & The Harrowing**
 * **Static Initialization:** A newly birthed matrix is initialized with static weights ($-0.25$ to $0.25$).
 * **Pcdh$\gamma$ Homophilic Culling (`apply_pcdh_culling`):** Stage 1 embryonic development models density-dependent competition. Clustered Gamma-Protocadherin homophilic binding stimulates survival signaling; crowded neurons lacking homophilic matching contacts undergo Bax-mediated apoptosis prior to behavioral testing.
-* **The Harrowing (`apply_the_harrowing`):** Newborns face an immediate Astrocyte eligibility audit. Chaotic, uncoordinated connections are stripped away, yielding a lean, highly sparse neural matrix (>80–90% pruned) before evaluation.
+* **The Harrowing (`apply_the_harrowing`):** Newborns face an immediate Astrocyte eligibility audit at the culmination of Stage 1 (`frames_lived == int(gene_embryonic_dur)`). Astrocytes audit all non-protected synapses. Crucially, the harrowing enforces **Phylogenetic Ancestor Protection** (`phylogenetic_mask` / `protected_nodes_mask`), strictly safeguarding inherited circuits from earlier curriculum tiers and hardwired reflex arcs from apoptotic culling. Non-protected chaotic, uncoordinated connections are stripped away, yielding a lean, highly sparse neural matrix (>80–90% pruned) before evaluation.
+* **Embryonic Coma Immunity:** Developing embryos inside incubating eggs (`frames_lived < int(gene_embryonic_dur)`) are strictly exempt from catatonic coma culling (`coma_counter[1] = 0`), permitting necessary embryonic stillness.
 
 ### **2.3 Evolutionary Filtering & Branch Pruning**
 The `headless.py` trainer utilizes aggressive Branch-and-Bound search mechanics:
 * **The Triathlon (Median Filter):** To eliminate lucky RNG, every genome is evaluated across 3 distinct lives. The final fitness score is the **Median** of these 3 runs. Only stable phenotypes survive.
-* **Anti-Potato Gating:** A hard spatial gate exists at Frame 150 (or normalized embryonic boundary). If the organism has not traveled at least 20 pixels from spawn (indicating paralysis or spinning), it is executed immediately (Fail Fast).
+* **Stage 2 Motility Audit ("The Sin of Sloth"):** Evaluated 150 frames post-hatching (`motility_eval_frame = int(gene_embryonic_dur) + 150`). If the newly hatched juvenile has not crawled at least $5.0\text{ px}$ from its egg spawn coordinates (indicating severe locomotor paralysis or unresponsive circuitry), it is executed immediately ("Executed for the sin of sloth").
+* **Intrinsic CPG Foraging Undulation:** When awake post-hatching, the Central Pattern Generator (`idx_cpg_pacemaker`) drives alternating sinusoidal left-right thrust, ensuring exploratory motility across the arena.
 * **Ancestral Fatigue (Double Rollback):** If a lineage stagnates, it rolls back to the previous save point. Each reversion to the exact same ancestor halves the lineage patience exponentially.
 * **Branch Severing:** If a lineage hits the same save point 3 times or patience drops below 100 frames, the branch is permanently severed. The engine pops multiple ancestors off the `ancestry_stack` to explore an alternate genetic pathway.
 * **Catastrophic Strike System:** If a mutation causes a child to score <25% of the target, an accelerated stagnation penalty is applied.
@@ -243,13 +245,16 @@ The brain relies on global neuromodulation broadcast across the grid:
 The Lateral Hypothalamus acts as the master wakefulness and focus orchestrator:
 * **Scalar Derivation:** $\text{orexin\_level} = \max(0.0, \min(1.0, 1.0 - (\text{stomach}[0] / \text{max\_stomach})))$.
 * **Synaptic Noise Modulation:** Background synaptic noise is scaled by $\text{noise\_multiplier} = 1.0 - \text{orexin\_level}$. Starving organisms experience zero noise (pure instinct), while full organisms experience high noise (exploratory drift).
-* **The Hypothalamic Veto:** Orexin suppresses the Central Amygdala (`effective_threat = base_threat - (hunger * hunger_veto)`). Starving organisms override their fear of predators to forage.
+* **The Hypothalamic Veto & Threat Spiking:** Threat evaluation computes $\text{base\_threat} = \max(\text{cea\_activity}, \text{pain\_signal})$, reading actual action potentials from the Central Amygdala (`activations[idx_amygdala_cea]`) and nociceptive pain signals. Orexin suppresses the Central Amygdala (`effective_threat = max(0.0, base_threat - (hunger * hunger_veto))`). Starving organisms override their fear of predators to forage.
+* **Physiological Feeding Suppression:** When effective threat exceeds threshold, panic triggers ambient GABA release in hypothalamic domains and directly inhibits interoceptive feeding neurons (`idx_hunger_hypothalamus`, `idx_sated`). Mutating or zeroing raw sensory `inputs` buffers is strictly forbidden.
 * **Sated Sensor:** Node 10 (`SATED`) remains an active explicit sensory channel, allowing associative networks to evolve deliberate behavioral routines (nesting, sleeping) when full.
 
-### **4.3 Sleep Architecture & Circadian Entrainment**
+### **4.3 Sleep Architecture, Circadian Entrainment & Thermoregulation**
 Sleep is a dynamic 3-phase cycle governed by the Suprachiasmatic Nucleus (SCN), VLPO, and Adenosine:
 * **Adenosine Accumulation:** Wakeful ATP burn accumulates `adenosine_pool`. Crossing `dynamic_sleep_thresh` flips `vlpo_state[0] = 1`.
-* **Thalamic Gating:** Sleep disconnects sensory inputs (`idx_eye_l`, `idx_eye_r`, `idx_pain_l`, `idx_pain_r` are zeroed).
+* **Full Retinotopic Thalamic Blindfold:** During sleep, thalamocortical gating systematically zeroes nociceptive pain inputs (`idx_pain_l`, `idx_pain_r`) and all 64 photoreceptors of both compound retinas (nodes `0..63` for `EYE_L`, nodes `256..319` for `EYE_R`). Blinding all 128 photoreceptors prevents photon flux across the visual field from destabilizing sleep states or corrupting circadian rhythms.
+* **Curriculum-Gated Photic SCN Entrainment:** In Section 2.8, photic drive for circadian phase entrainment and tonic serotonin synthesis strictly averages photon flux across living, curriculum-unlocked photoreceptors (`allowed_node_mask[n] and neuron_health[n] > 0.0`), preventing locked or dead visual sensors from driving circadian rhythms.
+* **Thermoregulatory Sleep Gating:** Ambient temperature sensors calculate `avg_hot` and `avg_cold`, shifting the VLPO sleep threshold (`dynamic_sleep_thresh += (avg_cold * 100.0) - (avg_hot * 30.0)`). Severe freezing (`avg_cold > 0.75`) triggers an emergency hypothermia wakeup. Thermal drives are strictly gated by curriculum unlocks and cellular viability (`allowed_node_mask[idx]` and `neuron_health[idx] > 0.0`), utilizing continuous graded receptor potentials scaled by `neuron_health[idx]`.
 * **Motor Atonia:** During sleep, motor outputs are locked to zero, preventing movement.
 * **NREM Sleep:** Deep restorative phase; global GABA flood; glymphatic clearance.
 * **REM Sleep:** Norepinephrine and Serotonin drop to 0.0 while Acetylcholine rebounds to 1.0, enabling high-plasticity memory replay without threat interference.
@@ -259,7 +264,7 @@ Sleep is a dynamic 3-phase cycle governed by the Suprachiasmatic Nucleus (SCN), 
 * **Perimeter Spawning:** Predators spawn exclusively on the arena perimeter, providing a warning window for worms to detect threat scents and react.
 * **Digest & Flee State:** After striking, birds enter state 3, reversing velocity and ignoring targets to simulate feeding time and allow prey escape.
 * **Delta-Trauma Sensor (Nociception):** Damage deltas (`previous_hp - current_hp`) are mapped to `idx_pain_int`.
-* **The Subcortical Wakeup Reflex:** High nociceptive pain (`inputs[idx_pain] > 0.5`) while asleep violently shatters sleep: adenosine is purged, ambient GABA cleared, and NE/Amygdala spiked to 1.0.
+* **The Subcortical Wakeup Reflex:** High nociceptive pain (`inputs[idx_pain] > 0.5`) while asleep violently shatters sleep: adenosine is purged, ambient GABA cleared, and NE/CeA spiked (`activations[idx_amygdala_cea] = 1.0`). Transient input pulses clear immediately across substeps to prevent permanent latching.
 
 ---
 
@@ -369,8 +374,11 @@ Organisms with an `OUT_BITE` actuator (Type 1) cannot feed via passive contact c
 
 ## **Part 10: Retinotopic Vision & Spatial Senses**
 
-### **10.1 3D Analytical Raycasting (Zero-Allocation)**
-`calculate_retinotopic_vision()` casts 3D analytical rays from the organism's viewpoint to render ground planes, arena walls, food spheres, and predators directly into 1D neural input slices without external graphics engines or GIL lockups.
+### **10.1 3D Analytical Raycasting (Zero-Allocation & Physical Optics)**
+`calculate_retinotopic_vision()` in `core/vision_engine.py` casts 3D analytical rays from the organism's viewpoint to render ground planes, arena walls, food spheres, and predators directly into 1D neural input slices without external graphics engines or GIL lockups:
+* **Solar Elevation & Celestial Geometry:** Computes dynamic solar elevation angle ($\theta_{sun}$) and azimuthal sun vectors across diurnal cycles.
+* **Lambertian Physical Albedo Shading:** Applies physically grounded diffuse albedo coefficients and surface normals across terrain, boundary boundaries, and food spheres.
+* **Analytical Shadow Raycasting:** Employs secondary analytical occlusion raycasts from ray collision hit points back toward the sun, projecting geometrically accurate shadows across the arena floor to drive visual predator detection and phototaxis.
 
 ### **10.2 Microservice Anatomical Partitions**
 Large brains (1024+ nodes) are partitioned into isolated processes (Visual Cortex, Cognitive Core, Motor Hub) on dedicated CPU cores, communicating across lock-free shared memory ring buffers representing axonal white-matter tracts.
