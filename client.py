@@ -331,8 +331,16 @@ def main():
                         if light_power > 0.0:
                             angle_to_sun = math.atan2(dy, dx)
                             rel_angle = (angle_to_sun - w_angle + math.pi) % (2.0 * math.pi) - math.pi
-                            inputs[blueprint.idx_eye_l] = light_power * max(0.0, math.cos(rel_angle - (math.pi / 4.0)))
-                            inputs[blueprint.idx_eye_r] = light_power * max(0.0, math.cos(rel_angle + (math.pi / 4.0)))
+                            l_val = light_power * max(0.0, math.cos(rel_angle - (math.pi / 4.0)))
+                            r_val = light_power * max(0.0, math.cos(rel_angle + (math.pi / 4.0)))
+                            if blueprint.node_biophysics_type[blueprint.idx_eye_l] == 1:
+                                inputs[blueprint.idx_eye_l:blueprint.idx_eye_l + 64] = l_val
+                            else:
+                                inputs[blueprint.idx_eye_l] = l_val
+                            if blueprint.node_biophysics_type[blueprint.idx_eye_r] == 1:
+                                inputs[blueprint.idx_eye_r:blueprint.idx_eye_r + 64] = r_val
+                            else:
+                                inputs[blueprint.idx_eye_r] = r_val
 
                         inputs[blueprint.idx_touch_l] = 1.0 if touch_l_b else 0.0
                         inputs[blueprint.idx_touch_r] = 1.0 if touch_r_b else 0.0

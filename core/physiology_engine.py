@@ -775,17 +775,63 @@ def brain_step(
     # 8.5 THALAMIC GATING (Sensory Disconnect During Sleep)
     # ====================================================================
     if is_asleep:
-        inputs[idx_eye_l] = 0.0
-        inputs[idx_eye_r] = 0.0
-        inputs[idx_pain_l] = 0.0
-        inputs[idx_pain_r] = 0.0
+        # Full Retinotopic Blindfold: Gate all photoreceptor channels (left and right retinas)
+        if idx_eye_l >= 0 and idx_eye_l < num_neurons:
+            if node_biophysics_type[idx_eye_l] == 1:
+                for k in range(64):
+                    n_idx = idx_eye_l + k
+                    if n_idx < num_neurons:
+                        inputs[n_idx] = 0.0
+            else:
+                inputs[idx_eye_l] = 0.0
+
+        if idx_eye_r >= 0 and idx_eye_r < num_neurons:
+            if node_biophysics_type[idx_eye_r] == 1:
+                for k in range(64):
+                    n_idx = idx_eye_r + k
+                    if n_idx < num_neurons:
+                        inputs[n_idx] = 0.0
+            else:
+                inputs[idx_eye_r] = 0.0
+
+        if idx_pain_l >= 0 and idx_pain_l < num_neurons:
+            inputs[idx_pain_l] = 0.0
+        if idx_pain_r >= 0 and idx_pain_r < num_neurons:
+            inputs[idx_pain_r] = 0.0
 
     # ====================================================================
     # 2.8 RETINOHYPOTHALAMIC TRACT & SCN CIRCADIAN TRANSDUCTION
     # ====================================================================
     # Update circadian phase from photic input and drive SCN_CLOCK (idx_scn)
     # prior to Section 3 so the circadian transducer spikes during the forward pass.
-    current_light = (inputs[idx_eye_l] + inputs[idx_eye_r]) / 2.0
+    # Integrated photic flux across living, curriculum-unlocked photoreceptors:
+    sum_light = 0.0
+    valid_eyes = 0
+    if idx_eye_l >= 0 and idx_eye_l < num_neurons:
+        if node_biophysics_type[idx_eye_l] == 1:
+            for k in range(64):
+                n_idx = idx_eye_l + k
+                if n_idx < num_neurons and allowed_node_mask[n_idx] and neuron_health[n_idx] > 0.0:
+                    sum_light += inputs[n_idx] * neuron_health[n_idx]
+                    valid_eyes += 1
+        else:
+            if allowed_node_mask[idx_eye_l] and neuron_health[idx_eye_l] > 0.0:
+                sum_light += inputs[idx_eye_l] * neuron_health[idx_eye_l]
+                valid_eyes += 1
+
+    if idx_eye_r >= 0 and idx_eye_r < num_neurons:
+        if node_biophysics_type[idx_eye_r] == 1:
+            for k in range(64):
+                n_idx = idx_eye_r + k
+                if n_idx < num_neurons and allowed_node_mask[n_idx] and neuron_health[n_idx] > 0.0:
+                    sum_light += inputs[n_idx] * neuron_health[n_idx]
+                    valid_eyes += 1
+        else:
+            if allowed_node_mask[idx_eye_r] and neuron_health[idx_eye_r] > 0.0:
+                sum_light += inputs[idx_eye_r] * neuron_health[idx_eye_r]
+                valid_eyes += 1
+
+    current_light = (sum_light / valid_eyes) if valid_eyes > 0 else 0.0
     tonic_serotonin = current_light * 0.3
     if current_light > 0.5:
         target_phase = math.pi / 2.0
@@ -1573,19 +1619,22 @@ def brain_step(
     # ====================================================================
     # 7. METABOLISM & CIRCADIAN RHYTHM (SCN & VLPO Sleep Latch)
     # ====================================================================
+    # Physiological Thermoregulation: Filter strictly through living, curriculum-unlocked thermal sensors
     sum_hot, valid_hot = 0.0, 0
     for idx in hot_sensor_indices:
         if 0 <= idx < len(inputs):
-            sum_hot += inputs[idx]
-            valid_hot += 1
-    avg_hot = sum_hot / max(1, valid_hot)
+            if allowed_node_mask[idx] and neuron_health[idx] > 0.0:
+                sum_hot += inputs[idx] * neuron_health[idx]
+                valid_hot += 1
+    avg_hot = (sum_hot / valid_hot) if valid_hot > 0 else 0.0
 
     sum_cold, valid_cold = 0.0, 0
     for idx in cold_sensor_indices:
         if 0 <= idx < len(inputs):
-            sum_cold += inputs[idx]
-            valid_cold += 1
-    avg_cold = sum_cold / max(1, valid_cold)
+            if allowed_node_mask[idx] and neuron_health[idx] > 0.0:
+                sum_cold += inputs[idx] * neuron_health[idx]
+                valid_cold += 1
+    avg_cold = (sum_cold / valid_cold) if valid_cold > 0 else 0.0
 
     active_domain_ado = 0.0
     active_domains_count = 0
