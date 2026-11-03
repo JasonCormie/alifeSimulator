@@ -294,11 +294,10 @@ def run_cognitive_core():
                         inputs[blueprint.idx_pain_l] if blueprint.idx_pain_l >= 0 else 0.0,
                         inputs[blueprint.idx_pain_r] if blueprint.idx_pain_r >= 0 else 0.0
                     )
-                    if spinothalamic_pain > 0.0:
-                        if blueprint.idx_amygdala_cea >= 0:
-                            inputs[blueprint.idx_amygdala_cea] = max(inputs[blueprint.idx_amygdala_cea], spinothalamic_pain)
-                        if blueprint.idx_amygdala_bla >= 0:
-                            inputs[blueprint.idx_amygdala_bla] = min(1.0, inputs[blueprint.idx_amygdala_bla] + 0.5 * spinothalamic_pain)
+                    if blueprint.idx_amygdala_cea >= 0:
+                        inputs[blueprint.idx_amygdala_cea] = spinothalamic_pain
+                    if blueprint.idx_amygdala_bla >= 0:
+                        inputs[blueprint.idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
 
                     # Interoception
                     stomach_ratio = max(0.0, min(1.0, stomach[0] / blueprint.max_stomach))

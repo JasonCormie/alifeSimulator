@@ -225,11 +225,10 @@ def fast_physics_step(
 
     # Ascending Spinothalamic Tract (Bifurcated Nociceptive Routing Branch 2: Amygdala Trauma Encoding)
     spinothalamic_pain = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
-    if spinothalamic_pain > 0.0:
-        if idx_amygdala_cea >= 0:
-            inputs[idx_amygdala_cea] = max(inputs[idx_amygdala_cea], spinothalamic_pain)
-        if idx_amygdala_bla >= 0:
-            inputs[idx_amygdala_bla] = min(1.0, inputs[idx_amygdala_bla] + (0.5 * spinothalamic_pain))
+    if idx_amygdala_cea >= 0:
+        inputs[idx_amygdala_cea] = spinothalamic_pain
+    if idx_amygdala_bla >= 0:
+        inputs[idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
 
     if meal_triggered:
         if satiety_cck is not None:

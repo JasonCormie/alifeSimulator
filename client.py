@@ -340,6 +340,13 @@ def main():
                         inputs[blueprint.idx_pain_r] = 1.0 if pain_r_b else 0.0
                         inputs[blueprint.idx_pain_int] = 1.0 if bird_attacking_b else 0.0
 
+                        # Ascending Spinothalamic Tract: Amygdala Trauma Encoding
+                        spinothalamic_pain = max(inputs[blueprint.idx_pain_int], inputs[blueprint.idx_pain_l], inputs[blueprint.idx_pain_r])
+                        if blueprint.idx_amygdala_cea >= 0:
+                            inputs[blueprint.idx_amygdala_cea] = spinothalamic_pain
+                        if blueprint.idx_amygdala_bla >= 0:
+                            inputs[blueprint.idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
+
                         stomach_ratio = max(0.0, min(1.0, stomach[0] / blueprint.max_stomach))
 
                         # 1. Gastric Ghrelin / Vagal Empty-Signal (ramps up below 45% stomach, saturates at <= 15%)

@@ -591,7 +591,8 @@ def brain_step(
             acetylcholine[d] = 0.2
             norepinephrine[d] = 1.0
             ambient_gaba[d] = 0.0
-        inputs[idx_amygdala_cea] = 1.0
+        if idx_amygdala_cea >= 0:
+            activations[idx_amygdala_cea] = 1.0
 
 # ====================================================================
     # 2. SHORT-TERM PLASTICITY & POTENTIATION (STP/STD)
@@ -731,8 +732,14 @@ def brain_step(
     # ====================================================================
     # 2.5 THE AMYGDALA CONFLICT (Norepinephrine vs. Serotonin)
     # ====================================================================
-    base_threat = max(inputs[idx_amygdala_cea], pain_signal)
-    hunger_level = float(activations[idx_hunger_hypothalamus])
+    cea_activity = 0.0
+    if idx_amygdala_cea >= 0:
+        cea_activity = max(activations[idx_amygdala_cea], inputs[idx_amygdala_cea])
+        # Clear transient sensory inputs to prevent permanent latching across substeps
+        inputs[idx_amygdala_cea] = 0.0
+
+    base_threat = max(cea_activity, pain_signal)
+    hunger_level = float(activations[idx_hunger_hypothalamus]) if idx_hunger_hypothalamus >= 0 else 0.0
     hunger_inhibition = float(hunger_level * hunger_veto_strength)
     effective_threat = max(0.0, base_threat - hunger_inhibition)
 
@@ -761,11 +768,6 @@ def brain_step(
 
                 if is_fear_target:
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.5)
-
-        if idx_hunger_hypothalamus >= 0:
-            inputs[idx_hunger_hypothalamus] = max(0.0, inputs[idx_hunger_hypothalamus] - 1.0)
-        if idx_sated >= 0:
-            inputs[idx_sated] = max(0.0, inputs[idx_sated] - 1.0)
 
     noise_multiplier = 1.0 - orexin_level
 
@@ -946,7 +948,8 @@ def brain_step(
         else:
             # Stage 2 Juvenile Critical Period & Stage 3 Adult Lifecycle: canonical hyperpolarizing brake
             # 5a,3a-THPROG allosterically modulates GABA_A channels to amplify juvenile inhibitory charge:
-            if b_type != 1 and not is_sensory and not is_motor:
+            # Interoceptive hypothalamic centers (hunger & satiety) receive physiological GABAergic inhibition under fear
+            if b_type != 1 and (not is_sensory or i == idx_hunger_hypothalamus or i == idx_sated) and not is_motor:
                 signal_in -= tot_gaba * gaba_allosteric_mult
         
         # Basal wear & excitotoxicity
