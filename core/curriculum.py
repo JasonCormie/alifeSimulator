@@ -275,7 +275,7 @@ class Curriculum:
             num_birds=0,
             stagnation_patience=18000,
             base_patience=400,
-            hero_threshold=20000,
+            hero_threshold=21000,
             starting_yolk=1000.0
         )
     
@@ -294,7 +294,7 @@ class Curriculum:
             num_birds=0,
             stagnation_patience=20000,
             base_patience=400,
-            hero_threshold=20000,
+            hero_threshold=22000,
             starting_yolk=1000.0
         )
         
@@ -317,7 +317,7 @@ class Curriculum:
             num_birds=0,
             stagnation_patience=22000,
             base_patience=400,
-            hero_threshold=20000,
+            hero_threshold=25000,
             starting_yolk=1000.0
         )
         
@@ -338,7 +338,7 @@ class Curriculum:
             num_birds=10,
             stagnation_patience=24000,
             base_patience=400,
-            hero_threshold=20000,
+            hero_threshold=30000,
             starting_yolk=2000.0
         )
 		
@@ -359,7 +359,7 @@ class Curriculum:
             num_birds=10,
             stagnation_patience=26000,
             base_patience=400,
-            hero_threshold=20000,
+            hero_threshold=40000,
             starting_yolk=2000.0
         )
 
