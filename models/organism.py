@@ -6,7 +6,7 @@ import math
 import json
 
 # =====================================================================
-# 20-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
+# 22-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
 # =====================================================================
 # All physiological, metabolic, and ontogenetic parameters are packed into
 # a 1D float64 array (self.physio_dna) appended to the synaptic weights in DNA.
@@ -34,6 +34,8 @@ import json
 #    17   | Hunger Fear Override     | Hypothalamic hunger drive strength required to veto fear paralysis
 #    18   | Embryonic Stage Duration | Frame duration of Stage 1 embryonic development (PCDH & Harrowing)
 #    19   | Juvenile Stage Duration  | Frame duration of Stage 2 juvenile critical period (NMDA maturation)
+#    20   | 2-AG Synthesis Rate      | DAGLα rate-limiting on-demand endocannabinoid synthesis gain
+#    21   | MAGL Clearance Rate      | Presynaptic/glial monoacylglycerol lipase 2-AG hydrolysis rate
 # =====================================================================
 
 PROFILE_MAP = {
@@ -600,10 +602,11 @@ class OrganismBlueprint:
           5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
          10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
          15: Neuro Demand   16: GABA Fear      17: Hunger Veto    18: Embryonic Dur  19: Juvenile Dur
+         20: 2-AG Synth     21: MAGL Decay
         """
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0], dtype=np.float64)
+        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -1046,7 +1049,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 20-gene physiological alleles."""
+        """Returns descriptive human labels for the 22-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -1067,6 +1070,8 @@ class OrganismBlueprint:
             "GABA Fear Threshold",
             "Hunger Fear Override",
             "Embryonic Duration (Frames)",
-            "Juvenile Duration (Frames)"
+            "Juvenile Duration (Frames)",
+            "2-AG Synthesis Rate",
+            "MAGL Clearance Rate"
         ]
         return gene_names

@@ -157,7 +157,7 @@ graph TD
 
 ## **Part 2: Genomic Architecture & Evolution**
 
-### **2.1 The 20-Gene Unified Physiology Genome**
+### **2.1 The 22-Gene Unified Physiology Genome**
 Instead of evolving discrete threshold variables individually, the engine packs all physiological, metabolic, and ontogenetic constants into a single `physio_dna` array. This array is subjected to mutation pressure alongside the synaptic weights:
 
 1. **Hebbian Learning Rate (`physio_dna[0]`):** Rate at which STDP updates synaptic weights ($dw$).
@@ -180,6 +180,8 @@ Instead of evolving discrete threshold variables individually, the engine packs 
 18. **Hunger Fear Override (`physio_dna[17]`):** Starvation/hunger level required to mute the amygdala and force risk-seeking foraging.
 19. **Embryonic Stage Duration (`gene_embryonic_duration` = `physio_dna[18]`):** Evolvable frame duration of Stage 1 embryonic development (Pcdh culling & Harrowing audit).
 20. **Juvenile Stage Duration (`gene_juvenile_duration` = `physio_dna[19]`):** Evolvable frame duration of Stage 2 juvenile critical period (NR2B $\rightarrow$ NR2A maturation).
+21. **2-AG Synthesis Rate (`physio_dna[20]`):** $k_{\text{dagl}}$, rate constant for on-demand postsynaptic 2-Arachidonoylglycerol synthesis catalyzed by $\text{DAGL}\alpha$ upon calcium elevation ($[\text{Ca}^{2+} - 0.12]$). Range $[0.05, 1.50]$, default $0.50$.
+22. **MAGL Clearance Rate (`physio_dna[21]`):** $\lambda_{\text{magl}}$, enzymatic hydrolysis decay rate of 2-AG via monoacylglycerol lipase in presynaptic terminals and astrocytes. Range $[0.05, 0.60]$, default $0.20$.
 
 * **Genomic Purity Enforcement:** Developmental milestones and all other physiological constants must be indexed directly from `physio_dna`. Hardcoded fallbacks (`150.0`, `300.0`, `800.0`, `min_maturation_age=300.0`) are strictly banned across all simulation kernels, visualizers, and analysis scripts.
 * **Boundary Enforcement:** Any mutation to `physio_dna` is immediately clamped using `np.clip(..., PHYSIO_MIN, PHYSIO_MAX)` before execution to prevent NaN explosions.
@@ -295,6 +297,16 @@ To solve the credit assignment problem and prevent accidental reinforcement of b
   * *Synaptic Tags (`synaptic_tags`):* Semi-permanent protein tags (`retention = 0.9998`, half-life ~2,770 frames) allowing daytime experiences to survive until nighttime NREM consolidation.
 * **Trace-Penalty STDP:** Silent feeder synapses on active motor nodes receive penalties, maintaining >90% network sparsity.
 * **Synaptic Homeostasis Hypothesis (SHY):** During NREM sleep, a downscaling multiplier ($0.9999 + 0.0001 \times \text{protection}$) erases 0.01% of background noise per frame while preserving tagged daytime engrams.
+
+### **5.5 Endocannabinoid Retrograde Signaling: DSI, DSE, eCB-LTD & Astrocytic Coupling**
+To model activity-dependent retrograde feedback across synapses, 2-Arachidonoylglycerol (2-AG) is synthesized on-demand postsynaptically and signals retrogradely to presynaptic $\text{CB}_1$ receptors:
+* **On-Demand Postsynaptic Synthesis (Gene 20, $k_{\text{dagl}}$):** Synthesized upon concurrent action potentials and intracellular calcium elevation ($[\text{Ca}^{2+} - 0.12] > 0$) via $\text{DAGL}\alpha$: $\Delta [2\text{-AG}] = k_{\text{dagl}} \cdot V_i \cdot \frac{[\text{Ca}^{2+} - 0.12]}{[\text{Ca}^{2+} + 0.35]}$.
+* **Presynaptic & Glial Enzymatic Clearance (Gene 21, $\lambda_{\text{magl}}$):** Cleared each frame by Monoacylglycerol Lipase (MAGL): $[2\text{-AG}] \leftarrow [2\text{-AG}] \cdot (1.0 - \lambda_{\text{magl}})$.
+* **DSI vs. DSE Divergence:**
+  * **Depolarization-Induced Suppression of Inhibition (DSI):** $\text{CB}_1\text{R}$ on GABAergic terminals suppresses inhibitory currents by up to 85% ($dsi\_mod = \max(0.15, 1.0 - 0.85 \cdot [2\text{-AG}])$), transiently lifting the interneuron brake to enable Dentate Gyrus pattern completion and episodic encoding.
+  * **Depolarization-Induced Suppression of Excitation (DSE):** $\text{CB}_1\text{R}$ on glutamatergic terminals suppresses excitatory drive by up to 30% ($dse\_mod = \max(0.70, 1.0 - 0.30 \cdot [2\text{-AG}])$), providing homeostatic negative feedback against runaway excitation.
+* **eCB-LTD (Structural Synaptic Depression):** Sustained postsynaptic 2-AG ($[2\text{-AG}] > 0.30$) combined with unrewarded presynaptic coincident spikes ($signals[j] > 0$, $dopamine \le 0$) recruits calcineurin and dephosphorylates active-zone scaffolding protein $\text{RIM1}\alpha$, permanently depressing synaptic conductances: $\Delta w = -0.001 \cdot signals[j] \cdot [2\text{-AG}]$.
+* **Perisynaptic Astrocytic CB1 Signaling & ANLS Lactate Shuttling:** Spillover 2-AG binds astroglial $\text{CB}_1\text{R}$, triggering $G_q$-coupled $\text{PLC}\beta$-$\text{IP}_3$ cascade. Elevated astrocytic $\text{IP}_3$ stimulates glycogenolysis to fuel the Astrocyte-Neuron Lactate Shuttle (ANLS), replenishing neurotransmitter vesicle reserves ($vesicles[i]$) during high metabolic activity.
 
 ---
 
@@ -473,7 +485,7 @@ Derived from comparative synthesis against the 59 research documents in the **Al
 
 ---
 
-## **Part 15: 2.5D Multi-Card Architecture & Retrograde Gas Signaling**
+## **Part 15: 2.5D Multi-Card Architecture & Retrograde Gas/Lipid Signaling**
 
 ### **15.1 Nitric Oxide (NO) Retrograde Gaseous Volume Signaling**
 * **Enzymatic nNOS Activation:** Modeled in `core/physiology_engine.py` via `no_step`. When post-synaptic intracellular calcium exceeds `0.4` following active NMDA cascades, neuronal nitric oxide synthase synthesizes the membrane-permeable gas Nitric Oxide (`nitric_oxide` array).
@@ -481,7 +493,14 @@ Derived from comparative synthesis against the 59 research documents in the **Al
 * **Presynaptic cGMP Cascade & Heterosynaptic LTP:** Diffusing NO acts retrogradely on presynaptic terminals within its volume envelope to stimulate soluble guanylyl cyclase (sGC) and accumulate cyclic GMP (cGMP). This amplifies presynaptic vesicle release probability and potentiates eligibility tags (`synaptic_tags`), enabling heterosynaptic plasticity across local axonal microenvironments.
 * **Exponential Clearance:** Cleared by rapid spatial decay and metabolic inactivation, restricting gaseous amplification to localized temporal windows.
 
-### **15.2 Full 4-Card 2.5D Brain Topology & 16-Pin Slot Buses (`species_org_v10.json`)**
+### **15.2 2-Arachidonoylglycerol (2-AG) Retrograde Lipid Messenger Signaling**
+* **On-Demand Lipid Synthesis:** Synthesized postsynaptically upon strong depolarization and $\text{Ca}^{2+}$ elevation ($[\text{Ca}^{2+} - 0.12] > 0$) via $\text{DAGL}\alpha$, governed by evolvable Gene 20 ($k_{\text{dagl}}$).
+* **Presynaptic & Glial MAGL Clearance:** Enzymatically degraded by Monoacylglycerol Lipase (MAGL), governed by evolvable Gene 21 ($\lambda_{\text{magl}}$).
+* **DSI & DSE Synaptic Dynamics:** Retrograde 2-AG binds presynaptic $\text{CB}_1$ receptors, producing up to 85% suppression of incoming GABA (DSI) for pattern completion in the Dentate Gyrus and up to 30% suppression of incoming Glutamate (DSE) for homeostatic gain control.
+* **eCB-LTD:** Sustained unrewarded activation dephosphorylates active-zone $\text{RIM1}\alpha$, depressing synaptic conductances.
+* **Tripartite Synapse & ANLS Shuttling:** Stimulates perisynaptic astrocytic $\text{CB}_1\text{R}$ to mobilize $\text{IP}_3$ and fuel the Astrocyte-Neuron Lactate Shuttle (ANLS), replenishing neurotransmitter vesicle pools.
+
+### **15.3 Full 4-Card 2.5D Brain Topology & 16-Pin Slot Buses (`species_org_v10.json`)**
 To eliminate the severe Euclidean wire length penalties inherent in flattening multi-laminar biological structures onto a single flat $32 \times 32$ plane, the architecture transitions to a full 4-card 2.5D topology:
 * **Compacted $16 \times 16$ Subcortical Motherboard:** Houses 256 subcortical neurons (nodes [768..1023]) managing somatic motor hubs, central pattern generators, pain nociception, metabolic satiety, and the central tectal switchboard.
   - Motherboard spatial density allows compacting $r_{max}$ to `3.2`, reducing the quadratic Euclidean distance tax by 4x.
@@ -494,7 +513,7 @@ To eliminate the severe Euclidean wire length penalties inherent in flattening m
   - **Anti-Tunneling Distance Metric:** Axons traversing between boards must travel down the daughterboard to the slot bus, cross the motherboard chassis, and ascend to the target card. Non-physical coordinate "tunneling" through empty 3D space is permanently blocked.
 * **Syncytium Matrix 3D Bridge:** In `models/organism.py:_build_syncytium_matrix`, gap junction adjacency evaluates 3D Euclidean distances, seamlessly bridging the locomotor oscillator `PULSE` to `GEN3` on the motherboard while preserving the Locomotor Glial Barrier.
 
-### **15.3 2.5D Isometric 3D Visualizer & Ghost Slots (`runners/headed.py`)**
+### **15.4 2.5D Isometric 3D Visualizer & Ghost Slots (`runners/headed.py`)**
 * **Native Pygame Isometric Projection:** Implements a high-performance 3D-on-2D isometric projection (`draw_network_isometric`) in `runners/headed.py` without external OpenGL or C dependencies:
   - Projected Coordinates: $u = u_{\text{center}} + (rx - ry) \cdot \cos(30^\circ) \cdot \text{scale}_{xy}$, $v = v_{\text{base}} + (rx + ry) \cdot \sin(30^\circ) \cdot \text{scale}_{xy} - z \cdot \text{scale}_z$.
   - Depth-Sorted Rendering: Primitives and nodes sort back-to-front by `depth = (rx + ry) + 0.005 * z`.

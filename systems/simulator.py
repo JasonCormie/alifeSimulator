@@ -115,7 +115,10 @@ def fast_physics_step(
     visual_domains_mask=None,
     abgc_domains_mask=None,
     dg_domains_mask=None,
-    phylogenetic_mask=None
+    phylogenetic_mask=None,
+    ecb_2ag=None,
+    domain_ip3=None,
+    domain_lactate=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -279,7 +282,10 @@ def fast_physics_step(
         visual_domains_mask,
         abgc_domains_mask,
         dg_domains_mask,
-        idx_bite
+        idx_bite,
+        ecb_2ag,
+        domain_ip3,
+        domain_lactate
     )
 
     if vlpo_state[0] == 1:
@@ -474,7 +480,8 @@ def run_amortized_headless_kernel(
     visual_domains_mask=None,
     abgc_domains_mask=None,
     dg_domains_mask=None,
-    phylogenetic_mask=None
+    phylogenetic_mask=None,
+    ecb_2ag=None
 ):
     steps_executed = 0
     is_dead = False
@@ -542,7 +549,11 @@ def run_amortized_headless_kernel(
             nitric_oxide,
             visual_domains_mask,
             abgc_domains_mask,
-            dg_domains_mask
+            dg_domains_mask,
+            phylogenetic_mask,
+            ecb_2ag,
+            domain_ip3,
+            domain_lactate
         )
 
         if meal_triggered:
@@ -682,6 +693,7 @@ class WormEnvironment:
         self.sac_ach = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.sac_gaba = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.nitric_oxide = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
+        self.ecb_2ag = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
         self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
@@ -954,6 +966,7 @@ class WormEnvironment:
         self.sac_ach.fill(0.0)
         self.sac_gaba.fill(0.0)
         self.nitric_oxide.fill(0.0)
+        self.ecb_2ag.fill(0.0)
         self.resurrected_nodes.fill(False)
         self.resurrected_domains.fill(0)
         self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
@@ -1141,7 +1154,8 @@ class WormEnvironment:
                 getattr(self.blueprint, 'visual_domains_mask', None),
                 getattr(self.blueprint, 'abgc_domains_mask', None),
                 getattr(self.blueprint, 'dg_domains_mask', None),
-                self.phylogenetic_mask
+                self.phylogenetic_mask,
+                self.ecb_2ag
             )
 
             self.frames_lived += steps_done
@@ -1294,7 +1308,11 @@ class WormEnvironment:
             self.nitric_oxide,
             getattr(self.blueprint, 'visual_domains_mask', None),
             getattr(self.blueprint, 'abgc_domains_mask', None),
-            getattr(self.blueprint, 'dg_domains_mask', None)
+            getattr(self.blueprint, 'dg_domains_mask', None),
+            self.phylogenetic_mask,
+            self.ecb_2ag,
+            self.domain_ip3,
+            self.domain_lactate
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door

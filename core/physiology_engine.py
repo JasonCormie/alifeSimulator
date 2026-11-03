@@ -333,7 +333,10 @@ def brain_step(
     visual_domains_mask=None,
     abgc_domains_mask=None,
     dg_domains_mask=None,
-    idx_bite=-1
+    idx_bite=-1,
+    ecb_2ag=None,
+    domain_ip3=None,
+    domain_lactate=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -354,6 +357,8 @@ def brain_step(
     hunger_veto_strength = float(physio_dna[17]) # Gene 17: Hunger Fear Override
     p_embryonic_dur      = physio_dna[18]  # Gene 18: Embryonic Duration (Frames)
     p_juvenile_dur       = physio_dna[19]  # Gene 19: Juvenile Duration (Frames)
+    p_dagl_rate          = physio_dna[20] if len(physio_dna) > 20 else 0.50 # Gene 20: 2-AG Synthesis Rate
+    p_magl_decay         = physio_dna[21] if len(physio_dna) > 21 else 0.20 # Gene 21: MAGL Clearance Rate
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -618,6 +623,8 @@ def brain_step(
         if stomach[0] > 0.0:
             is_protected_recov = (b_type == 1 or protected_nodes_mask[i])
             recov = vesicle_recovery_rate * 5.0 if is_protected_recov else vesicle_recovery_rate
+            if domain_lactate is not None:
+                recov *= (1.0 + 0.15 * min(2.0, domain_lactate[d]))
             vesicles[i] = min(max_vesicle_pool, vesicles[i] + recov)
 
         # CELL-SPECIFIC CALCIUM INFLUX & VESICULAR ZINC
@@ -672,6 +679,22 @@ def brain_step(
                     # SC_WFV_LOOMING: Enhanced nNOS expression in tectal looming detectors
                     nos_synthesis *= 1.5
                 nitric_oxide[i] = min(1.0, nitric_oxide[i] + nos_synthesis)
+
+        # RETROGRADE LIPID MESSENGER: 2-ARACHIDONOYLGLYCEROL (2-AG) ENDOCANNABINOID KINETICS
+        # On-demand postsynaptic synthesis catalyzed by PLCbeta and DAGLalpha (Gene 20).
+        # Rapid enzymatic hydrolysis by presynaptic and astrocytic MAGL (Gene 21).
+        if ecb_2ag is not None:
+            # Presynaptic and glial MAGL clearance
+            ecb_2ag[i] *= (1.0 - p_magl_decay)
+            # Postsynaptic on-demand synthesis upon depolarization and calcium influx
+            if activations[i] > 0.0 and calcium[i] > 0.12:
+                dagl_synth = p_dagl_rate * activations[i] * ((calcium[i] - 0.12) / (calcium[i] + 0.35))
+                ecb_2ag[i] = min(1.0, ecb_2ag[i] + dagl_synth)
+                # Astrocytic IP3 / ANLS Lactate recruitment via perisynaptic astroglial CB1 receptors
+                if domain_ip3 is not None:
+                    domain_ip3[d] = min(2.0, domain_ip3[d] + (0.005 * ecb_2ag[i]))
+                    if domain_lactate is not None and domain_ip3[d] > 0.1:
+                        domain_lactate[d] = min(5.0, domain_lactate[d] + (0.002 * domain_ip3[d]))
 
         # CELL-SPECIFIC TRANSMITTER RELEASE & TRANSMISSION
         if b_type == 2:
@@ -956,12 +979,21 @@ def brain_step(
                         if is_vis_domain[d_src]:
                             sig_j *= gaba_c_shunt
 
+                        dsi_mod = 1.0
+                        dse_mod = 1.0
+                        if ecb_2ag is not None and ecb_2ag[i] > 0.0:
+                            c_2ag = ecb_2ag[i]
+                            # DSI: Up to 85% suppression of incoming GABA current (transient disinhibition)
+                            dsi_mod = max(0.15, 1.0 - (0.85 * c_2ag))
+                            # DSE: Up to 30% suppression of incoming Glutamate current (homeostatic negative feedback)
+                            dse_mod = max(0.70, 1.0 - (0.30 * c_2ag))
+
                         if node_signs[j] < 0.0:
-                            # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG neurosteroid
-                            signal_in += sig_j * w * (1.0 + (0.8 * thprog_level))
+                            # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG and 2-AG DSI
+                            signal_in += sig_j * w * (1.0 + (0.8 * thprog_level)) * dsi_mod
                         else:
-                            # Excitatory transmission modulated by retrograde Nitric Oxide gas
-                            signal_in += sig_j * w * retrograde_gain
+                            # Excitatory transmission modulated by retrograde Nitric Oxide gas and 2-AG DSE
+                            signal_in += sig_j * w * retrograde_gain * dse_mod
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         gaba_applied = 0.0
@@ -1357,6 +1389,15 @@ def brain_step(
                         else: w -= rem_ltp
                         synaptic_tags[w_idx] *= 0.9
 
+                    # eCB-LTD: Endocannabinoid-Mediated Long-Term Depression
+                    # Sustained postsynaptic 2-AG with coincident presynaptic spikes during non-reward periods
+                    # dephosphorylates active-zone scaffolding RIM1alpha, depressing unreinforced synapses
+                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and dopamine[d] < 0.20:
+                        ecb_ltd = (ecb_2ag[j] * 0.5) * effective_lr * (1.0 - (dopamine[d] * 5.0))
+                        if ecb_ltd > 0.00005:
+                            if w > 0.0: w = max(0.0, w - ecb_ltd)
+                            else: w = min(0.0, w + ecb_ltd)
+
                 # THE HARROWING: Preserved for discrete Stage 1 culmination audit (apply_the_harrowing).
                 # Continuous STDP and heterosynaptic depression govern active plasticity.
                 elif frames_lived > 100 and node_traces[i] > 0.1 and node_traces[j] < 0.01:
@@ -1486,6 +1527,8 @@ def brain_step(
                                 vesicular_zinc[node_id] = 1.0
                                 if nitric_oxide is not None and node_id < len(nitric_oxide):
                                     nitric_oxide[node_id] = 0.0
+                                if ecb_2ag is not None and node_id < len(ecb_2ag):
+                                    ecb_2ag[node_id] = 0.0
 
                                 # 2. Nascent filopodial spine sprouting:
                                 # - Strictly non-negative conductances (w >= 0.0) so Dale's Principle is preserved
