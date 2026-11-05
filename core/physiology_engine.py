@@ -1390,10 +1390,12 @@ def brain_step(
                         synaptic_tags[w_idx] *= 0.9
 
                     # eCB-LTD: Endocannabinoid-Mediated Long-Term Depression
-                    # Sustained postsynaptic 2-AG with coincident presynaptic spikes during non-reward periods
-                    # dephosphorylates active-zone scaffolding RIM1alpha, depressing unreinforced synapses
-                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and dopamine[d] < 0.20:
-                        ecb_ltd = (ecb_2ag[j] * 0.5) * effective_lr * (1.0 - (dopamine[d] * 5.0))
+                    # Sustained postsynaptic 2-AG with coincident presynaptic activity (node_traces[i] > 0.1)
+                    # during non-reward periods recruits calcineurin (PP2B) to dephosphorylate
+                    # active-zone scaffolding RIM1alpha, depressing unreinforced active synapses
+                    # while sparing silent daytime-tagged engrams.
+                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and node_traces[i] > 0.1 and dopamine[d] < 0.20:
+                        ecb_ltd = (ecb_2ag[j] * 0.5) * node_traces[i] * effective_lr * (1.0 - (dopamine[d] * 5.0))
                         if ecb_ltd > 0.00005:
                             if w > 0.0: w = max(0.0, w - ecb_ltd)
                             else: w = min(0.0, w + ecb_ltd)

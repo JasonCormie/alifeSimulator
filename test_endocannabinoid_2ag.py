@@ -326,39 +326,70 @@ def test_4_ecb_ltd_synaptic_depression():
     physio_dna = bp.physio_start.copy()
     physio_dna[0] = 0.05 # Learning rate
 
-    pre_node = 514
+    pre_node = 514        # Active excitatory presynaptic neuron
+    inhib_pre_node = 515  # Active inhibitory GABAergic presynaptic neuron
+    silent_pre_node = 516 # Silent morning-tagged presynaptic neuron
     post_node = 544
+
+    bp.node_signs[pre_node] = 1.0
+    bp.node_signs[inhib_pre_node] = -1.0
+    bp.node_signs[silent_pre_node] = 1.0
+
     w_idx = pre_node * bp.num_neurons + post_node
+    inhib_w_idx = inhib_pre_node * bp.num_neurons + post_node
+    silent_w_idx = silent_pre_node * bp.num_neurons + post_node
 
     b = make_test_buffers(bp)
     b["weights"][w_idx] = 0.50
+    b["weights"][inhib_w_idx] = 0.50
+    b["weights"][silent_w_idx] = 0.50
     compile_sparse_matrices_numba(
         b["weights"], bp.num_neurons,
         b["csr_indices"], b["csr_indptr"], b["csc_indices"], b["csc_indptr"]
     )
 
-    # Establish active tag and coincident presynaptic activity with sustained postsynaptic 2-AG
+    # Establish active tags on all three pathways and sustained postsynaptic 2-AG
     b["synaptic_tags"][w_idx] = 0.25
+    b["synaptic_tags"][inhib_w_idx] = 0.25
+    b["synaptic_tags"][silent_w_idx] = 0.25
     b["ecb_2ag"][post_node] = 0.80 # Sustained 2-AG on postsynapse
+
+    # Coincident presynaptic eligibility traces on active pathways; silent pathway has trace = 0.0
+    b["node_traces"][pre_node] = 1.0
+    b["node_traces"][inhib_pre_node] = 1.0
+    b["node_traces"][silent_pre_node] = 0.0
     b["activations"][pre_node] = 1.0
+    b["activations"][inhib_pre_node] = 1.0
     b["signals"][pre_node] = 1.0
+    b["signals"][inhib_pre_node] = -1.0
 
     # Ensure zero reward (dopamine = 0.0)
-    d = b["node_to_domain"][pre_node]
+    d = b["node_to_domain"][post_node]
     b["dopamine"][d] = 0.0
     b["acetylcholine"][d] = 1.0
 
     init_w = b["weights"][w_idx]
+    init_inhib_w = b["weights"][inhib_w_idx]
+    init_silent_w = b["weights"][silent_w_idx]
+
     run_brain_step(b, bp, 150, physio_dna)
+
     final_w = b["weights"][w_idx]
+    final_inhib_w = b["weights"][inhib_w_idx]
+    final_silent_w = b["weights"][silent_w_idx]
+
     delta_w = final_w - init_w
+    delta_inhib_w = final_inhib_w - init_inhib_w
+    delta_silent_w = final_silent_w - init_silent_w
 
-    print(f"  Initial Synaptic Weight : {init_w:.6f}")
-    print(f"  Post-eCB-LTD Weight     : {final_w:.6f}")
-    print(f"  Weight Change (ΔW)      : {delta_w:.6f} (Expected: < 0.0)")
+    print(f"  Active Excitatory Weight : {init_w:.6f} -> {final_w:.6f} (ΔW = {delta_w:.6f}, Expected: < 0.0)")
+    print(f"  Active Inhibitory Weight : {init_inhib_w:.6f} -> {final_inhib_w:.6f} (ΔW = {delta_inhib_w:.6f}, Expected: < 0.0)")
+    print(f"  Silent Tagged Engram     : {init_silent_w:.6f} -> {final_silent_w:.6f} (ΔW = {delta_silent_w:.6f}, Expected: 0.0)")
 
-    assert delta_w < 0.0, f"Expected eCB-LTD to depress synaptic weight, got ΔW = {delta_w}"
-    print("  ✅ eCB-LTD successfully depressed unrewarded coincident synapse.\n")
+    assert delta_w < 0.0, f"Expected excitatory eCB-LTD to depress synaptic weight, got ΔW = {delta_w}"
+    assert delta_inhib_w < 0.0, f"Expected inhibitory i-LTD to depress GABAergic weight, got ΔW = {delta_inhib_w}"
+    assert delta_silent_w == 0.0, f"Expected silent daytime-tagged engram to be spared, got ΔW = {delta_silent_w}"
+    print("  ✅ eCB-LTD & i-LTD depressed unrewarded coincident synapses while sparing silent tagged engrams.\n")
 
 def test_5_astrocytic_ip3_and_anls_lactate():
     print("=" * 65)

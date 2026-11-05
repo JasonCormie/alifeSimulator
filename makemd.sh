@@ -26,6 +26,10 @@ FILES=(
     "systems/telemetry.py"
     "systems/state_manager.py"
     "systems/mmo_protocol.py"
+    "partitions/cognitive_core.py"
+    "partitions/motor_hub.py"
+    "partitions/visual_partition.py"
+    "systems/ipc_shm.py"
 )
 
 # Loop through each file in the list

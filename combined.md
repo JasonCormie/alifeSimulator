@@ -12,12 +12,8 @@ import socket
 import struct
 import argparse
 import numpy as np
-import json
-import secrets
 import traceback
 import math
-from numba import njit
-from numba.typed import List
 
 from core.physiology_engine import (
     brain_step,
@@ -34,10 +30,10 @@ from models.organism import OrganismBlueprint
 from systems.mmo_protocol import (
     SERVER_IP, SERVER_PORT,
     OP_HANDSHAKE, OP_TICK, OP_ACK, OP_ERROR, OP_DISCONNECT,
-    OP_EGG_LAY, OP_EGG_HATCH, OP_ADOPT_EGG,
+    OP_EGG_LAY, OP_ADOPT_EGG,
     FMT_SERVER_TICK_HDR, SZ_SERVER_TICK_HDR,
-    FMT_CLIENT_TICK_HDR, SZ_CLIENT_TICK_HDR,
-    FMT_EGG_LAY_HDR, SZ_EGG_LAY_HDR,
+    FMT_CLIENT_TICK_HDR,
+    FMT_EGG_LAY_HDR,
     FMT_ADOPT_EGG_HDR, SZ_ADOPT_EGG_HDR
 )
 
@@ -82,7 +78,6 @@ def main():
     inputs = np.zeros(num_neurons, dtype=np.float64)
     calcium = np.zeros(num_neurons, dtype=np.float64)
     vesicles = np.full(num_neurons, blueprint.max_vesicle_pool, dtype=np.float64)
-    traces = np.zeros(num_neurons, dtype=np.float64)
     node_traces = np.zeros(num_neurons, dtype=np.float64)
     astrocyte_gaba = np.full(num_domains, blueprint.max_astrocyte_gaba, dtype=np.float64)
     ambient_gaba = np.zeros(num_domains, dtype=np.float64)
@@ -113,7 +108,7 @@ def main():
     # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
     rem_ach = np.zeros(1, dtype=np.float64)
     satiety_cck = np.zeros(1, dtype=np.float64)
-    satiety_leptin = np.full(1, max(0.0, min(1.0, stomach[0] / blueprint.max_stomach)), dtype=np.float64)
+    satiety_leptin = np.full(1, 0.5, dtype=np.float64)
     satiety_ghrelin = np.zeros(1, dtype=np.float64)
     a1_receptors = np.zeros(num_domains, dtype=np.float64)
 
@@ -130,10 +125,6 @@ def main():
         for node in nodes:
             node_to_domain[node] = domain_idx
 
-    neurogenesis_events = List()
-    neurogenesis_events.append((0, 0, 0))
-    neurogenesis_events.clear()
-
     max_synapses = num_neurons * num_neurons
     csr_indices = np.zeros(max_synapses, dtype=np.int32)
     csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
@@ -146,9 +137,9 @@ def main():
     # Pre-Warm Local Numba C-Engine
     print("⚙️ Warming up Numba C-Engine locally (eliminates network lag spike)...")
     _ = brain_step(
-        False, 0,
+        0,
         activations, weights, inputs, neuron_health,
-        calcium, vesicles, traces, node_traces,
+        calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
         stomach, blueprint.max_stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -160,7 +151,6 @@ def main():
         blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
         vesicular_zinc,
         sac_ach, sac_gaba,
-        neurogenesis_events,
         num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
         blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
         blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,
@@ -169,14 +159,19 @@ def main():
         physio_dna,
         blueprint.flat_anatomy_mask, flat_tier_mask,
         blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_bla, blueprint.idx_amygdala_cea, blueprint.idx_sated,
+        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
         blueprint.idx_eye_l, blueprint.idx_eye_r,
         vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
         blueprint.motor_domain_mask,
-        blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
+        blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
         circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
-        nitric_oxide
+        nitric_oxide,
+        getattr(blueprint, 'idx_stomach_cramp', -1),
+        getattr(blueprint, 'visual_domains_mask', None),
+        getattr(blueprint, 'abgc_domains_mask', None),
+        getattr(blueprint, 'dg_domains_mask', None),
+        getattr(blueprint, 'idx_bite', -1)
     )
     print("✅ Local Numba matrix compiled. Ready to stream!")
 
@@ -195,7 +190,6 @@ def main():
         activations.fill(0.0)
         calcium.fill(0.0)
         vesicles.fill(blueprint.max_vesicle_pool)
-        traces.fill(0.0)
         node_traces.fill(0.0)
         astrocyte_gaba.fill(blueprint.max_astrocyte_gaba)
         ambient_gaba.fill(0.0)
@@ -228,11 +222,11 @@ def main():
         opcode = struct.unpack('<B', data[:1])[0]
 
         if opcode == OP_ACK:
-            _, recv_id, token = struct.unpack('<B I I', data[:9])
+            _, _, token = struct.unpack('<B I I', data[:9])
             session_token = token
             print(f"✅ Handshake Accepted. Token: {session_token}. Entering World.")
         elif opcode == OP_ADOPT_EGG:
-            _, recv_id, token, spawn_x, spawn_y, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
+            _, _, token, spawn_x, spawn_y, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
             session_token = token
             dna_bytes = data[SZ_ADOPT_EGG_HDR:SZ_ADOPT_EGG_HDR + (dna_len * 4)]
             adopted_dna = np.frombuffer(dna_bytes, dtype=np.float32).astype(np.float64)
@@ -274,7 +268,7 @@ def main():
                             continue
 
                         (
-                            _, wid,
+                            _, _,
                             w_x, w_y, w_angle,
                             w_stomach, w_health,
                             sun_intensity, sun_x, sun_y, ambient_temp,
@@ -342,8 +336,16 @@ def main():
                         if light_power > 0.0:
                             angle_to_sun = math.atan2(dy, dx)
                             rel_angle = (angle_to_sun - w_angle + math.pi) % (2.0 * math.pi) - math.pi
-                            inputs[blueprint.idx_eye_l] = light_power * max(0.0, math.cos(rel_angle - (math.pi / 4.0)))
-                            inputs[blueprint.idx_eye_r] = light_power * max(0.0, math.cos(rel_angle + (math.pi / 4.0)))
+                            l_val = light_power * max(0.0, math.cos(rel_angle - (math.pi / 4.0)))
+                            r_val = light_power * max(0.0, math.cos(rel_angle + (math.pi / 4.0)))
+                            if blueprint.node_biophysics_type[blueprint.idx_eye_l] == 1:
+                                inputs[blueprint.idx_eye_l:blueprint.idx_eye_l + 64] = l_val
+                            else:
+                                inputs[blueprint.idx_eye_l] = l_val
+                            if blueprint.node_biophysics_type[blueprint.idx_eye_r] == 1:
+                                inputs[blueprint.idx_eye_r:blueprint.idx_eye_r + 64] = r_val
+                            else:
+                                inputs[blueprint.idx_eye_r] = r_val
 
                         inputs[blueprint.idx_touch_l] = 1.0 if touch_l_b else 0.0
                         inputs[blueprint.idx_touch_r] = 1.0 if touch_r_b else 0.0
@@ -351,16 +353,41 @@ def main():
                         inputs[blueprint.idx_pain_r] = 1.0 if pain_r_b else 0.0
                         inputs[blueprint.idx_pain_int] = 1.0 if bird_attacking_b else 0.0
 
-                        stomach_ratio = (stomach[0] / blueprint.max_stomach) * 100.0
-                        inputs[blueprint.idx_hunger_hypothalamus] = 1.0 if stomach_ratio < 20.0 else 0.0
-                        inputs[blueprint.idx_sated] = 1.0 if stomach_ratio > 80.0 else 0.0
-                        if hasattr(blueprint, 'idx_stomach_cramp'):
-                            inputs[blueprint.idx_stomach_cramp] = 1.0 if stomach_ratio < 5.0 else 0.0
+                        # Ascending Spinothalamic Tract: Amygdala Trauma Encoding
+                        spinothalamic_pain = max(inputs[blueprint.idx_pain_int], inputs[blueprint.idx_pain_l], inputs[blueprint.idx_pain_r])
+                        if blueprint.idx_amygdala_cea >= 0:
+                            inputs[blueprint.idx_amygdala_cea] = spinothalamic_pain
+                        if blueprint.idx_amygdala_bla >= 0:
+                            inputs[blueprint.idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
+
+                        stomach_ratio = max(0.0, min(1.0, stomach[0] / blueprint.max_stomach))
+
+                        # 1. Gastric Ghrelin / Vagal Empty-Signal (ramps up below 45% stomach, saturates at <= 15%)
+                        if blueprint.idx_hunger_hypothalamus >= 0:
+                            if stomach_ratio < 0.45:
+                                inputs[blueprint.idx_hunger_hypothalamus] = min(1.0, (0.45 - stomach_ratio) / 0.30)
+                            else:
+                                inputs[blueprint.idx_hunger_hypothalamus] = 0.0
+
+                        # 2. Vagal Stretch / Gastric Distension Receptor (ramps up above 50% stomach, saturates at >= 85%)
+                        if blueprint.idx_sated >= 0:
+                            if stomach_ratio > 0.50:
+                                inputs[blueprint.idx_sated] = min(1.0, (stomach_ratio - 0.50) / 0.35)
+                            else:
+                                inputs[blueprint.idx_sated] = 0.0
+
+                        # 3. Acute Ischemic / Agonal Gastric Cramp Nociceptor (ramps up below 10%, saturates at <= 2%)
+                        if hasattr(blueprint, 'idx_stomach_cramp') and blueprint.idx_stomach_cramp >= 0:
+                            if stomach_ratio < 0.10:
+                                inputs[blueprint.idx_stomach_cramp] = min(1.0, (0.10 - stomach_ratio) / 0.08)
+                            else:
+                                inputs[blueprint.idx_stomach_cramp] = 0.0
 
                         if meal_triggered_b:
                             if satiety_cck is not None:
                                 satiety_cck[0] = min(1.0, satiety_cck[0] + 0.35)
-                            orexin_level = max(0.0, 1.0 - (stomach[0] / blueprint.max_stomach))
+                            # VTA Dopamine sensitization gated by neuroendocrine hormones, not raw stomach[0]
+                            orexin_level = max(0.0, min(1.0, (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35)))
                             desperation_multiplier = 1.0 + (orexin_level * 2.0)
                             dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
 
@@ -374,9 +401,9 @@ def main():
                                 inputs[blueprint.idx_cpg_pacemaker] = math.sin(frames_lived * (2.0 * math.pi / float(worm_cpg)))
 
                             brain_dead = brain_step(
-                                False, frames_lived,
+                                frames_lived,
                                 activations, weights, inputs, neuron_health,
-                                calcium, vesicles, traces, node_traces,
+                                calcium, vesicles, node_traces,
                                 astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
                                 stomach, blueprint.max_stomach,
                                 allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -388,7 +415,6 @@ def main():
                                 blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
                                 vesicular_zinc,
                                 sac_ach, sac_gaba,
-                                neurogenesis_events,
                                 num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
                                 blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
                                 blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,
@@ -397,20 +423,29 @@ def main():
                                 physio_dna,
                                 blueprint.flat_anatomy_mask, flat_tier_mask,
                                 blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-                                blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_bla, blueprint.idx_amygdala_cea, blueprint.idx_sated,
+                                blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
                                 blueprint.idx_eye_l, blueprint.idx_eye_r,
                                 vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
                                 blueprint.motor_domain_mask,
-                                blueprint.coma_threshold, blueprint.seizure_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
+                                blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
                                 circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
                                 rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
-                                nitric_oxide
+                                nitric_oxide,
+                                getattr(blueprint, 'idx_stomach_cramp', -1),
+                                getattr(blueprint, 'visual_domains_mask', None),
+                                getattr(blueprint, 'abgc_domains_mask', None),
+                                getattr(blueprint, 'dg_domains_mask', None),
+                                getattr(blueprint, 'idx_bite', -1)
                             )
 
-                            # Accumulate exact activations for each motor node (thrusters and OUT_BITE)
+                            # Accumulate neuromuscular Ca2+ twitch-tetanus contractile tension for each motor node (thrusters and OUT_BITE)
                             for m_i, node_id in enumerate(blueprint.motor_nodes):
-                                damping = max(0.0, 1.0 - (serotonin[node_to_domain[node_id]] * 0.5))
-                                accumulated_intents[m_i] += activations[node_id] * damping
+                                if vlpo_state[0] == 0 and allowed_node_mask[node_id] and neuron_health[node_id] > 0.0:
+                                    twitch_onset = (0.65 if refractory_timers[node_id] == 0.0 else 0.22) * activations[node_id]
+                                    m_tension = min(1.0, max(calcium[node_id] / 0.90, twitch_onset))
+                                else:
+                                    m_tension = 0.0
+                                accumulated_intents[m_i] += m_tension
 
                         for d in range(num_domains):
                             d_nodes = blueprint.astrocyte_domains[d] if d < len(blueprint.astrocyte_domains) else []
@@ -420,7 +455,7 @@ def main():
                         syncytium_step(
                             num_domains, blueprint.syncytium_adjacency,
                             dopamine, serotonin, norepinephrine, acetylcholine,
-                            ambient_gaba, adenosine_pool,
+                            adenosine_pool,
                             stomach, blueprint.max_stomach, vlpo_state,
                             6,
                             domain_calcium, blueprint.seizure_threshold,
@@ -484,7 +519,7 @@ def main():
                             print(f"🚀 Streaming dynamic motor intents ({motor_names}): {motor_intents}")
 
                     elif opcode == OP_ADOPT_EGG:
-                        _, recv_id, token, spawn_x, spawn_y, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
+                        _, _, token, spawn_x, spawn_y, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
                         session_token = token
                         dna_bytes = data[SZ_ADOPT_EGG_HDR:SZ_ADOPT_EGG_HDR + (dna_len * 4)]
                         adopted_dna = np.frombuffer(dna_bytes, dtype=np.float32).astype(np.float64)
@@ -493,7 +528,7 @@ def main():
                         print(f"🐣 [EGG ADOPTED ON DEATH] Reincarnated into offspring at nest ({spawn_x:.1f}, {spawn_y:.1f})!")
 
                     elif opcode == OP_ACK:
-                        _, recv_id, token = struct.unpack('<B I I', data[:9])
+                        _, _, token = struct.unpack('<B I I', data[:9])
                         session_token = token
                         reinitialize_biology(current_dna)
                         is_perished = False
@@ -529,8 +564,6 @@ import numpy as np
 import random
 import secrets
 import math
-import os
-import inspect
 import json
 
 from numba import njit
@@ -541,13 +574,13 @@ from core.physics_engine import (
     calculate_ambient_temp
 )
 from systems.mmo_protocol import (
-    SERVER_IP, SERVER_PORT,
+    SERVER_PORT,
     OP_HANDSHAKE, OP_TICK, OP_ACK, OP_ERROR, OP_DISCONNECT,
     OP_SPECTATOR, OP_GLOBAL_STATE, OP_EGG_LAY, OP_EGG_HATCH, OP_ADOPT_EGG,
-    FMT_SERVER_TICK_HDR, SZ_SERVER_TICK_HDR,
+    FMT_SERVER_TICK_HDR,
     FMT_CLIENT_TICK_HDR, SZ_CLIENT_TICK_HDR,
     FMT_EGG_LAY_HDR, SZ_EGG_LAY_HDR,
-    FMT_ADOPT_EGG_HDR, FMT_GLOBAL_STATE_HDR, SZ_GLOBAL_STATE_HDR
+    FMT_ADOPT_EGG_HDR, FMT_GLOBAL_STATE_HDR
 )
 
 HOST = '0.0.0.0'
@@ -562,43 +595,12 @@ TIMEOUT_SECONDS = 15.0
 EGG_INCUBATION_FRAMES = 250
 EGG_MAX_HEALTH = 50.0
 
-_step_pred_fn = getattr(step_predators, 'py_func', step_predators)
-_PRED_ARG_COUNT = len(inspect.signature(_step_pred_fn).parameters)
-
-if _PRED_ARG_COUNT >= 25:
-    @njit(fastmath=True)
-    def call_step_predators(
-        birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
-        worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
-        bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
-        env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity
-    ):
-        return step_predators(
-            birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
-            worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
-            bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
-            env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity
-        )
-else:
-    @njit(fastmath=True)
-    def call_step_predators(
-        birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
-        worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
-        bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
-        env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity
-    ):
-        return step_predators(
-            birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
-            worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
-            env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity
-        )
-
 @njit(fastmath=True)
 def multiplayer_physics_step(
     intent_cache, client_num_motors,
     thruster_l_mask, thruster_r_mask,
     bite_idx_arr, bite_force_arr,
-    active_mask, is_asleep_mask, sleep_stage_array,
+    active_mask, is_asleep_mask,
     worm_x, worm_y, worm_angle, stomachs, healths,
     touch_l_arr, touch_r_arr, pain_l_arr, pain_r_arr,
     bird_attacking_arr, meal_triggered_arr,
@@ -619,7 +621,6 @@ def multiplayer_physics_step(
     sun_y = map_center_y + (math.sin(time_of_day) * orbit_radius)
     sun_intensity = max(0.0, math.sin(time_of_day))
 
-    p_smell_falloff = env_params[0]
     p_eat_dist = env_params[1]
     p_bird_kill = env_params[2]
     p_bird_aware = env_params[3]
@@ -631,7 +632,7 @@ def multiplayer_physics_step(
     # SUB-FRAME TEMPORAL INTEGRATION: Executes at 60 Hz identical to simulator.py
     for sub in range(frames):
         # 1. Step Autonomous Avian Predators
-        _ = call_step_predators(
+        _ = step_predators(
             birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
             worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
             dummy_bots_active, dummy_bots_x, dummy_bots_y, dummy_bots_health, dummy_bots_speed, dummy_bots_state,
@@ -1036,7 +1037,7 @@ def main():
                 intent_cache, client_num_motors,
                 thruster_l_mask, thruster_r_mask,
                 bite_idx_arr, bite_force_arr,
-                active_clients_mask, is_asleep_mask, sleep_stage_array,
+                active_clients_mask, is_asleep_mask,
                 server_worm_x, server_worm_y, server_worm_angle,
                 server_stomachs, server_healths,
                 touch_l_arr, touch_r_arr, pain_l_arr, pain_r_arr,
@@ -2019,6 +2020,7 @@ FILE: core/curriculum.py
 
 import random
 import zlib
+import numpy as np
 
 class CurriculumTier:
     """Defines the rules, unlocks, and difficulty for a specific evolutionary stage."""
@@ -2064,6 +2066,7 @@ class Curriculum:
         self.domain_hidden_pools = {}
         self._build_domain_hidden_pools()
         self._build_default_curriculum()
+        self._sanitize_nodes()
 
     def _resolve_nodes(self, node_names):
         """Converts string names into actual JSON node indices."""
@@ -2158,25 +2161,103 @@ class Curriculum:
             
         return selected     
         
-    def _resolve_domains(self, domain_names):
-        """Extracts all node indices from a list of named astrocyte domains."""
-        resolved = []
-        for name in domain_names:
-            resolved.extend(self.blueprint.get_domain_nodes(name))
-        return resolved  
+    def _sanitize_nodes(self, nodes=None, previously_unlocked=None):
+        """
+        Sanity checks the current blueprint/JSON layout for mistakes and
+        sanitizes / validates curriculum node index allocations.
 
-    def _sanitize_nodes(self, nodes, previously_unlocked):
+        When called with nodes (list):
+          - Filters out non-integer or out-of-bounds node indices (< 0 or >= num_neurons).
+          - Eliminates duplicates within the tier and cross-tier overlaps with previously_unlocked.
+        When called without arguments (e.g. automatically in __init__):
+          - Validates total neuron count and bounds.
+          - Audits astrocyte domains for invalid node indices, overlaps, and coverage.
+          - Validates microservice partition boundaries (VISUAL, COGNITIVE, MOTOR).
+          - Detects anatomy collisions (e.g. sensory node overlapping motor actuator).
+          - Sanity checks all curriculum tiers to guarantee phylogenetic freezing integrity.
         """
-        Filters out out-of-bounds node indices and eliminates cross-tier duplicates
-        to protect phylogenetic memories from being randomized during tier promotions.
-        """
-        max_neurons = getattr(self.blueprint, "num_neurons", 256)
-        clean = []
-        for n in nodes:
-            if isinstance(n, int) and 0 <= n < max_neurons:
-                if n not in previously_unlocked and n not in clean:
-                    clean.append(n)
-        return clean
+        max_neurons = getattr(self.blueprint, "num_neurons", 1024)
+
+        if nodes is not None:
+            prev = set(previously_unlocked) if previously_unlocked is not None else set()
+            clean = []
+            for n in nodes:
+                if isinstance(n, (int, np.integer)) and 0 <= int(n) < max_neurons:
+                    n_int = int(n)
+                    if n_int not in prev and n_int not in clean:
+                        clean.append(n_int)
+                else:
+                    print(f"⚠️ Layout Sanity Warning: Pruned invalid/out-of-bounds node {n} (num_neurons={max_neurons})")
+            return clean
+
+        # --- Comprehensive JSON Layout Sanity Audit ---
+        issues = []
+        raw = getattr(self.blueprint, "raw_json", {})
+
+        # 1. Astrocyte domain accounting & overlaps
+        if hasattr(self.blueprint, "astrocyte_domains"):
+            all_d_nodes = []
+            seen_nodes = set()
+            domain_dupes = set()
+            for d_idx, d_nodes in enumerate(self.blueprint.astrocyte_domains):
+                for n in d_nodes:
+                    if not (0 <= n < max_neurons):
+                        issues.append(f"Domain {d_idx} contains out-of-bounds node index {n} (num_neurons={max_neurons})")
+                    if n in seen_nodes:
+                        domain_dupes.add(n)
+                    seen_nodes.add(n)
+                    all_d_nodes.append(n)
+
+            if domain_dupes:
+                issues.append(f"Astrocyte domain node overlap detected across {len(domain_dupes)} nodes: {sorted(list(domain_dupes))[:10]}")
+
+        # 2. Microservice partition boundary checks
+        partitions = raw.get("microservice_partitions", {})
+        if partitions and hasattr(self.blueprint, "named_domains"):
+            for d_name, d_nodes in self.blueprint.named_domains.items():
+                if not d_nodes:
+                    continue
+                min_n, max_n = min(d_nodes), max(d_nodes)
+                matched = False
+                for p_name, p_info in partitions.items():
+                    p_min, p_max = p_info["nodes"]
+                    if p_min <= min_n and max_n <= p_max:
+                        matched = True
+                        break
+                if not matched:
+                    issues.append(f"Domain '{d_name}' nodes [{min_n}..{max_n}] span across microservice partition bounds")
+
+        # 3. Anatomy collisions (sensory vs motor)
+        anatomy = raw.get("anatomy", {})
+        sensory_nodes = set()
+        for s_name, s_idx in anatomy.get("sensory", {}).items():
+            resolved = self.blueprint.resolve_node_id(s_idx) if hasattr(self.blueprint, "resolve_node_id") else s_idx
+            if 0 <= resolved < max_neurons:
+                sensory_nodes.add(resolved)
+        for m_name, m_idx in anatomy.get("motors", {}).items():
+            resolved = self.blueprint.resolve_node_id(m_idx) if hasattr(self.blueprint, "resolve_node_id") else m_idx
+            if resolved in sensory_nodes:
+                issues.append(f"Anatomy collision: motor '{m_name}' (node {resolved}) is also registered as sensory")
+
+        # 4. Curriculum tier unlocks integrity & deduplication
+        if hasattr(self, "tiers"):
+            seen_unlocked = set()
+            for t_id, tier in sorted(self.tiers.items()):
+                clean_tier = []
+                for n in tier.unlocked_nodes:
+                    if 0 <= n < max_neurons:
+                        if n not in seen_unlocked:
+                            clean_tier.append(n)
+                            seen_unlocked.add(n)
+                    else:
+                        issues.append(f"Tier {t_id} unlocked node {n} is out of bounds (num_neurons={max_neurons})")
+                tier.unlocked_nodes = clean_tier
+
+        if issues:
+            for issue in issues:
+                print(f"⚠️ Layout Sanity Warning: {issue}")
+
+        return issues
 
     def _build_default_curriculum(self):
         """Constructs progression with dedicated sensory cortex reservation."""
@@ -2214,7 +2295,7 @@ class Curriculum:
             num_birds=0,
             stagnation_patience=18000,
             base_patience=400,
-            hero_threshold=20000,
+            hero_threshold=21000,
             starting_yolk=1000.0
         )
     
@@ -2233,7 +2314,7 @@ class Curriculum:
             num_birds=0,
             stagnation_patience=20000,
             base_patience=400,
-            hero_threshold=20000,
+            hero_threshold=22000,
             starting_yolk=1000.0
         )
         
@@ -2256,7 +2337,7 @@ class Curriculum:
             num_birds=0,
             stagnation_patience=22000,
             base_patience=400,
-            hero_threshold=20000,
+            hero_threshold=25000,
             starting_yolk=1000.0
         )
         
@@ -2277,7 +2358,7 @@ class Curriculum:
             num_birds=10,
             stagnation_patience=24000,
             base_patience=400,
-            hero_threshold=20000,
+            hero_threshold=30000,
             starting_yolk=2000.0
         )
 		
@@ -2298,7 +2379,7 @@ class Curriculum:
             num_birds=10,
             stagnation_patience=26000,
             base_patience=400,
-            hero_threshold=20000,
+            hero_threshold=40000,
             starting_yolk=2000.0
         )
 
@@ -2406,22 +2487,56 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
     # 1. Deduce STRICT delta nodes (never re-randomize existing ancestor circuits)
     all_current = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
     all_previous = set(curriculum.get_all_unlocked_nodes_up_to(target_tier - 1)) if target_tier > 0 else set()
-    new_nodes = list(all_current - all_previous)
+    new_nodes = sorted(all_current - all_previous)
+    old_nodes = sorted(all_previous)
 
+    N = blueprint.num_neurons
     existing_signs = blueprint.node_signs
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+    sensory_set = set(blueprint.sensory_and_cpg_nodes)
+    old_nodes_mask = np.zeros(N, dtype=bool)
+    if old_nodes:
+        old_nodes_mask[old_nodes] = True
 
-    # 2. Randomize ONLY the newly awakened delta nodes
+    # 2. Sparse, distance-guided nascent seeding of ONLY the newly awakened delta nodes.
+    #    - Preserves ancestral (old -> old) circuits bit-for-bit.
+    #    - Prevents new -> new sensory rows from being clobbered by incoming column fills.
+    #    - Keeps new -> old projections gentle so newly awakened laminae modulate rather than
+    #      hijack evolved ancestral chemotaxis/motor loops on Generation 1.
     for node in new_nodes:
         my_sign = existing_signs[node]
-        
-        # Outgoing connections (Node -> Others)
-        if node in blueprint.sensory_and_cpg_nodes:
-            brain_matrix[node, :] = rng.uniform(0.1, 0.5, blueprint.num_neurons)
+        b_type = int(blueprint.node_biophysics_type[node]) if hasattr(blueprint, 'node_biophysics_type') else 0
+        is_myelinated_wm = (blueprint.neuron_type[node] == 1) and (b_type != 1)
+        d_row = dist_2d[node, :]
+
+        if node in sensory_set:
+            if b_type == 1:
+                # Retinotopic photoreceptor (3x3 column): ~50% fill at balanced ON/OFF gain
+                # avoids dark-current white-out saturation while driving sharp contrast edges.
+                p_out = 0.50
+                mags = rng.uniform(0.04, 0.14, N)
+            else:
+                p_out = (0.45 / (1.0 + 0.06 * (d_row * d_row))) if is_myelinated_wm else 0.45
+                mags = np.where(old_nodes_mask, rng.uniform(0.02, 0.08, N), rng.uniform(0.08, 0.25, N))
+            sprout = rng.rand(N) < p_out
+            brain_matrix[node, :] = np.where(sprout, mags * my_sign, 0.0)
         else:
-            brain_matrix[node, :] = rng.uniform(0.01, 0.25, blueprint.num_neurons) * my_sign
-        
-        # Incoming connections (Others -> Node)
-        brain_matrix[:, node] = rng.uniform(0.01, 0.25, blueprint.num_neurons) * existing_signs
+            p_out = (0.35 / (1.0 + 0.08 * (d_row * d_row))) if is_myelinated_wm else 0.35
+            mags = np.where(old_nodes_mask, rng.uniform(0.01, 0.05, N), rng.uniform(0.02, 0.10, N))
+            sprout = rng.rand(N) < p_out
+            brain_matrix[node, :] = np.where(sprout, mags * my_sign, 0.0)
+
+    # Incoming connections from pre-existing ancestral circuits into newly unlocked delta nodes (old -> new)
+    if old_nodes and new_nodes:
+        for old_n in old_nodes:
+            old_sign = existing_signs[old_n]
+            old_btype = int(blueprint.node_biophysics_type[old_n]) if hasattr(blueprint, 'node_biophysics_type') else 0
+            old_myelinated = (blueprint.neuron_type[old_n] == 1) and (old_btype != 1)
+            d_sub = dist_2d[old_n, new_nodes]
+            p_in = (0.35 / (1.0 + 0.08 * (d_sub * d_sub))) if old_myelinated else 0.35
+            mags_in = rng.uniform(0.02, 0.10, len(new_nodes))
+            sprout_in = rng.rand(len(new_nodes)) < p_in
+            brain_matrix[old_n, new_nodes] = np.where(sprout_in, mags_in * old_sign, 0.0)
 
     # 3. Enforce Anatomy Stencil (Blood-Brain Barrier)
     anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
@@ -2434,7 +2549,6 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
         brain_matrix[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
 
     # 5. Enforce Spatial Wiring Limits (Grey Matter)
-    dist_2d = blueprint.distance_buffer.reshape((blueprint.num_neurons, blueprint.num_neurons))
     is_local = (blueprint.neuron_type == 0).reshape(blueprint.num_neurons, 1)
     spatial_invalid = is_local & (dist_2d > blueprint.r_max)
     brain_matrix[spatial_invalid] = 0.0
@@ -2485,22 +2599,41 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     
     final_mutation_mask = np.where(is_new_node_synapse, new_mask_rolls, legacy_mask_rolls)
     
-    # Apply perturbations to selected synapses
-    num_mutations = np.sum(final_mutation_mask)
-    if num_mutations > 0:
-        synapses_1d[final_mutation_mask] += np.random.uniform(-0.15, 0.15, num_mutations)
-    
+    # Separate perturbation of active synapses (w != 0) from sparse de-novo synaptogenesis (w == 0)
+    # so pruned white-matter axons are not spontaneously resurrected at ~69% Markov equilibrium density.
+    was_active = (synapses_1d != 0.0)
+    active_mut_mask = final_mutation_mask & was_active
+    dormant_mut_mask = final_mutation_mask & (~was_active)
+
+    num_active_mutations = int(np.sum(active_mut_mask))
+    if num_active_mutations > 0:
+        synapses_1d[active_mut_mask] += np.random.uniform(-0.15, 0.15, num_active_mutations)
+
     # ====================================================================
     # 3. THE HARROWING (Fetal Axonal Retraction - Vectorized)
-    # Target only mutated synapses to prevent eroding unmutated circuitry
+    # Target only mutated pre-existing synapses to prevent eroding unmutated circuitry
     # ====================================================================
     harrow_mask = (
-        final_mutation_mask & 
-        (np.abs(synapses_1d) > 0.0) & 
-        (np.abs(synapses_1d) < 0.1) & 
+        active_mut_mask &
+        (np.abs(synapses_1d) > 0.0) &
+        (np.abs(synapses_1d) < 0.08) &
         (np.random.rand(num_synapses) < 0.5)
     )
     synapses_1d[harrow_mask] = 0.0
+
+    # Sparse distance-guided de-novo synaptogenesis on dormant (w == 0) slots
+    dormant_indices = np.flatnonzero(dormant_mut_mask)
+    if len(dormant_indices) > 0:
+        src_nodes = dormant_indices // blueprint.num_neurons
+        if hasattr(blueprint, 'node_biophysics_type'):
+            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1) & (blueprint.node_biophysics_type[src_nodes] != 1)
+        else:
+            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1)
+        d_dorm = blueprint.distance_buffer[dormant_indices]
+        sprout_prob = np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
+        sprout_winners = dormant_indices[np.random.rand(len(dormant_indices)) < sprout_prob]
+        if len(sprout_winners) > 0:
+            synapses_1d[sprout_winners] = np.random.uniform(0.02, 0.09, len(sprout_winners)) * signs_1d[sprout_winners]
     
     # ====================================================================
     # 4. ENFORCE DALE'S PRINCIPLE (The Boundary Wall)
@@ -2572,7 +2705,7 @@ from core.vision_engine import calculate_retinotopic_vision
 # =======================================================
 @njit(fastmath=True, nogil=True)
 def step_bots(
-    bots_active, bots_x, bots_y, bots_vx, bots_vy, bots_state, bots_timer, bots_health, bots_speed,
+    bots_active, bots_x, bots_y, bots_vx, bots_vy, bots_state, bots_timer, bots_speed,
     foods_x, foods_y, foods_active, birds_x, birds_y, birds_active,
     env_width, env_height, ambient_temp, p_eat_dist
 ):
@@ -3032,15 +3165,14 @@ def calculate_olfactory_signals(
 # =======================================================
 @njit(fastmath=True, nogil=True)
 def physics_step(
-    fast_mode, frames_lived, 
+    frames_lived, 
     motor_l, motor_r,
     worm_x, worm_y, worm_angle, stomach, max_stomach, worm_health,
     foods_x, foods_y, foods_active,
-    birds_active, birds_x, birds_y,
-    birds_vx, birds_vy, birds_state, birds_timer,
+    birds_active, birds_x, birds_y, birds_state,
     bots_active, bots_x, bots_y,
     env_width, env_height, max_life_frames,
-    env_params, speed_array, sun_intensity,
+    env_params, sun_intensity,
     inputs,
     head_radius,
         
@@ -3076,11 +3208,8 @@ def physics_step(
 ):
     p_smell_falloff = env_params[0]
     p_eat_dist      = env_params[1]
-    p_bird_kill     = env_params[2]
-    p_bird_aware    = env_params[3]
     base_temp       = env_params[6]
     temp_amplitude  = env_params[7]
-    p_embryo        = physio_dna[18]
 
     is_dead = False
     death_reason_code = -1
@@ -3244,16 +3373,13 @@ def physics_step(
                     
                 # Frontal mouth arc (+/- 60 degrees)
                 if abs(angle_diff) < 1.047:
-                    can_eat = False
-                    if frames_lived < p_embryo:
-                        # Embryonic Stage (Stage 1): Passive feeding on contact
-                        can_eat = True
+                    if has_bite_actuator:
+                        # Organisms with jaw actuator require active bite (> 0.08) across all ontogenetic stages
+                        # (Embryos are sustained by starting yolk reserve, preventing telekinetic feeding exploits)
+                        can_eat = (bite_power > 0.08)
                     else:
-                        # Juvenile (Stage 2) & Mature Adult (Stage 3): Strict active bite jaw coordination required
-                        if has_bite_actuator:
-                            can_eat = (bite_power > 0.08)
-                        else:
-                            can_eat = True
+                        # Jawless organisms retain passive pharyngeal suction feeding on contact
+                        can_eat = True
 
                     if can_eat:
                         foods_active[f] = False
@@ -3263,6 +3389,7 @@ def physics_step(
                         respawn_angle = random.uniform(0.0, 2.0 * math.pi)
                         foods_x[f] = (env_width / 2.0) + math.cos(respawn_angle) * random.uniform(50.0, env_width / 2.0 - 50.0)
                         foods_y[f] = (env_height / 2.0) + math.sin(respawn_angle) * random.uniform(50.0, env_height / 2.0 - 50.0)
+                        foods_active[f] = True
                         meal_triggered = True
 
     # =======================================================
@@ -3276,11 +3403,26 @@ def physics_step(
     calculate_thermal_sensors(ambient_temp, inputs, hot_sensor_indices, cold_sensor_indices) 
 
     # Left Eye (64 nodes starting at index 0, looking 30 degrees left)
-    calculate_retinotopic_vision(worm_x[0], worm_y[0], worm_angle[0], -30.0, 60.0, 8, 8, 0, foods_x, foods_y, foods_active, 5.0, birds_x, birds_y, birds_active, 8.0, env_width, env_height, inputs)
+    calculate_retinotopic_vision(
+        worm_x[0], worm_y[0], worm_angle[0], -30.0, 60.0, 8, 8, 0,
+        foods_x, foods_y, foods_active, 5.0,
+        birds_x, birds_y, birds_active, 8.0,
+        env_width, env_height, inputs,
+        sun_x, sun_y, sun_intensity,
+        birds_state,
+        bots_x, bots_y, bots_active, 8.0
+    )
 
     # Right Eye (64 nodes starting at index 256, looking 30 degrees right)
-    calculate_retinotopic_vision(worm_x[0], worm_y[0], worm_angle[0], 30.0, 60.0, 8, 8, 256, foods_x, foods_y, foods_active, 5.0, birds_x, birds_y, birds_active, 8.0, env_width, env_height, inputs
-)
+    calculate_retinotopic_vision(
+        worm_x[0], worm_y[0], worm_angle[0], 30.0, 60.0, 8, 8, 256,
+        foods_x, foods_y, foods_active, 5.0,
+        birds_x, birds_y, birds_active, 8.0,
+        env_width, env_height, inputs,
+        sun_x, sun_y, sun_intensity,
+        birds_state,
+        bots_x, bots_y, bots_active, 8.0
+    )
 
 
     return (
@@ -3296,7 +3438,6 @@ FILE: core/physiology_engine.py
 import numpy as np
 import math
 from numba import njit
-from numba.typed import List
 
 @njit(fastmath=True, nogil=True)
 def compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr):
@@ -3407,16 +3548,18 @@ def apply_the_harrowing(
     node_traces,
     protected_nodes_mask,
     eligibility_threshold=0.05,
-    min_coordination=0.04
+    min_coordination=0.04,
+    phylogenetic_mask=None
 ):
     """
     STAGE 1: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
     Systematic astrocyte eligibility audit applied during Stage 1 and at the Stage 2 boundary.
     Evaluates tripartite synaptic eligibility across all non-zero connections.
-    Synapses lacking coordinated pre-post activation (synaptic_tags < eligibility_threshold
-    and coordinated traces < min_coordination) and not belonging to protected hardwired
-    pathways (sensory/motor/reflex spark plugs) are aggressively engulfed and pruned by astrocytes (w = 0.0).
-    Enforces >80-90% elimination of chaotic embryonic overproduction prior to Stage 2 Critical Period.
+    - Preserves phylogenetic ancestor circuits inherited from prior tiers.
+    - Preserves hardwired reflex arcs between protected nodes.
+    - Preserves synapses with demonstrated embryonic coordination (synaptic_tags >= eligibility_threshold
+      or synchronous pre-post co-activation node_traces >= min_coordination).
+    - Culls exuberant, uncoordinated embryonic synaptogenesis (>80-90% chaotic noise).
     Returns: (pruned_count, surviving_count)
     """
     pruned_count = 0
@@ -3446,12 +3589,18 @@ def apply_the_harrowing(
                 pruned_count += 1
                 continue
 
-            # Protected direct pathway between protected nodes (e.g. reflex arcs)
-            is_protected = protected_nodes_mask[i] and protected_nodes_mask[j]
+            # 1. Phylogenetic Protection: Preserved inherited circuits from earlier tiers
+            is_ancestral = False
+            if phylogenetic_mask is not None:
+                is_ancestral = phylogenetic_mask[i] and phylogenetic_mask[j]
+
+            # 2. Hardwired Circuit Protection: Direct pathways between protected spark plugs (e.g. reflex arcs)
+            is_reflex = protected_nodes_mask[i] and protected_nodes_mask[j]
+            is_protected = is_ancestral or is_reflex
 
             if has_activity:
                 # Dynamic Astrocyte Eligibility Audit:
-                # Synapses survive if they possess sufficient astrocyte eligibility tags OR
+                # Synapses survive if protected, possessing sufficient astrocyte eligibility tags OR
                 # demonstrated synchronous pre-post co-activation above coordination threshold.
                 is_coordinated = (synaptic_tags[w_idx] >= eligibility_threshold) or \
                                  (node_traces[i] >= min_coordination and node_traces[j] >= min_coordination)
@@ -3476,7 +3625,7 @@ def apply_the_harrowing(
 def syncytium_step(
     num_domains, syncytium_adjacency, 
     dopamine, serotonin, norepinephrine, acetylcholine, 
-    ambient_gaba, adenosine_pool, stomach, max_stomach_val, vlpo_state, 
+    adenosine_pool, stomach, max_stomach_val, vlpo_state, 
     ticks_to_simulate,
     domain_calcium=None, p_seiz_thresh=1.5,
     domain_potassium=None, domain_lactate=None, domain_ip3=None
@@ -3485,7 +3634,7 @@ def syncytium_step(
     SECONDARY ROUTER: Handles slow biochemical diffusion across:
     1. Extracellular Volume Transmission (diffuse monoamines: DA, 5-HT, NE, ACh).
     2. Astrocyte Gap Junction Connexin 43/30 Syncytium (K+ spatial buffering via Kir4.1, 
-       lactate shuttling via ANLS, IP3 second messengers, ambient GABA, and adenosine).
+       lactate shuttling via ANLS, IP3 second messengers, and adenosine).
     Decoupled from the high-speed SNN electrical loop to allow asynchronous batch processing.
     """
     for _ in range(ticks_to_simulate):
@@ -3568,11 +3717,11 @@ def syncytium_step(
 @njit(fastmath=True, nogil=True)
 def brain_step(
     # --- CONTEXT ---
-    fast_mode, frames_lived,
+    frames_lived,
     
     # --- DYNAMIC STATE ---
     activations, weights, inputs, neuron_health,
-    calcium, vesicles, traces, node_traces, 
+    calcium, vesicles, node_traces, 
     astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin, stomach, max_stomach,
     allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter, 
     refractory_timers, node_to_domain, 
@@ -3596,9 +3745,6 @@ def brain_step(
     vesicular_zinc,
     sac_ach, sac_gaba,
 
-    # --- LOGGING ---
-    neurogenesis_events,
-
     # --- BLUEPRINT CONSTANTS ---
     num_neurons, max_astrocyte_gaba, gaba_recovery_rate, 
     gaba_atp_tax, calcium_spike, calcium_decay, 
@@ -3614,64 +3760,178 @@ def brain_step(
 
     # --- DYNAMIC BIOLOGY MASKS ---
     protected_nodes_mask, neuro_domains_mask,
-    idx_hunger_hypothalamus, idx_amygdala_bla, idx_amygdala_cea, idx_sated, idx_eye_l, idx_eye_r,
+    idx_hunger_hypothalamus, idx_amygdala_cea, idx_sated, idx_eye_l, idx_eye_r,
     vlpo_state, idx_pain_l, idx_pain_r, idx_pain_int, motor_domain_mask,
-    p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
+    p_coma_thresh, p_toxic_thresh, p_sleep_thresh, circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
     rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
     fear_domains_mask=None,
-    nitric_oxide=None
+    nitric_oxide=None,
+    idx_stomach_cramp=-1,
+    visual_domains_mask=None,
+    abgc_domains_mask=None,
+    dg_domains_mask=None,
+    idx_bite=-1,
+    ecb_2ag=None,
+    domain_ip3=None,
+    domain_lactate=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
     """
-    worm_lr              = physio_dna[0]  
-    p_basal_metab        = physio_dna[3]
-    p_astro_cost         = physio_dna[4]
-    p_heal_mult          = physio_dna[5]
-    p_excitotox_dmg      = physio_dna[6]
-    p_gaba_start         = physio_dna[7]
-    p_gaba_mult          = physio_dna[8]
-    p_apoptosis_calc     = physio_dna[9]
-    p_act_thresh         = physio_dna[10]
-    p_global_inhib       = physio_dna[11]
-    p_neuro_prob         = physio_dna[14]
-    p_neuro_demand       = physio_dna[15]
-    fear_threshold       = physio_dna[16]
-    hunger_veto_strength = float(physio_dna[17])
-    p_embryonic_dur      = physio_dna[18]
-    p_juvenile_dur       = physio_dna[19]
+    worm_lr              = physio_dna[0]   # Gene 0: Hebbian Learning Rate
+    p_basal_metab        = physio_dna[3]   # Gene 3: Basal Metabolism
+    p_astro_cost         = physio_dna[4]   # Gene 4: Astrocyte Refill Cost
+    p_heal_mult          = physio_dna[5]   # Gene 5: Cellular Heal Multiplier
+    p_excitotox_dmg      = physio_dna[6]   # Gene 6: Excitotoxic Damage Rate
+    p_gaba_start         = physio_dna[7]   # Gene 7: GABA Start Threshold
+    p_gaba_mult          = physio_dna[8]   # Gene 8: GABA Action Multiplier
+    p_apoptosis_calc     = physio_dna[9]   # Gene 9: Apoptosis Calcium Threshold
+    p_act_thresh         = physio_dna[10]  # Gene 10: Action Potential Activation Threshold
+    p_global_inhib       = physio_dna[11]  # Gene 11: Global Feedback Inhibition
+    p_neuro_prob         = physio_dna[14]  # Gene 14: Adult Neurogenesis Probability
+    p_neuro_demand       = physio_dna[15]  # Gene 15: Adult Neurogenesis Trophic Demand
+    fear_threshold       = physio_dna[16]  # Gene 16: Amygdala GABA Fear Threshold
+    hunger_veto_strength = float(physio_dna[17]) # Gene 17: Hunger Fear Override
+    p_embryonic_dur      = physio_dna[18]  # Gene 18: Embryonic Duration (Frames)
+    p_juvenile_dur       = physio_dna[19]  # Gene 19: Juvenile Duration (Frames)
+    p_dagl_rate          = physio_dna[20] if len(physio_dna) > 20 else 0.50 # Gene 20: 2-AG Synthesis Rate
+    p_magl_decay         = physio_dna[21] if len(physio_dna) > 21 else 0.20 # Gene 21: MAGL Clearance Rate
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
     next_activations = np.zeros(num_neurons, dtype=np.float64)
     signals_in = np.zeros(num_neurons, dtype=np.float64)
+    dg_excess = np.full(num_neurons, -1.0, dtype=np.float64)
+    dg_refr_pending = np.zeros(num_neurons, dtype=np.float64)
 
     pain_signal = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
     
     max_stomach_val = max_stomach
 
-    # Multi-Scale Satiety Peptide Kinetics
+    # ====================================================================
+    # DYNAMIC ASTROCYTE DOMAIN TOPOLOGY MASKS (No Hardcoded Domain Indices)
+    # ====================================================================
+    is_dg_domain = np.zeros(num_domains, dtype=np.bool_)
+    if dg_domains_mask is not None:
+        for d_idx_m in range(min(num_domains, len(dg_domains_mask))):
+            is_dg_domain[d_idx_m] = dg_domains_mask[d_idx_m]
+    else:
+        for d_idx_m in range(num_domains):
+            m_start = domain_offsets[d_idx_m]
+            m_end = domain_offsets[d_idx_m + 1] if (d_idx_m + 1) < len(domain_offsets) else len(flat_domains)
+            for k_m in range(m_start, m_end):
+                n_m = flat_domains[k_m]
+                if 0 <= n_m < num_neurons and node_biophysics_type[n_m] == 3:
+                    is_dg_domain[d_idx_m] = True
+                    break
+
+    is_abgc_domain = np.zeros(num_domains, dtype=np.bool_)
+    if abgc_domains_mask is not None:
+        for d_idx_m in range(min(num_domains, len(abgc_domains_mask))):
+            is_abgc_domain[d_idx_m] = abgc_domains_mask[d_idx_m]
+    else:
+        seen_first_dg = False
+        for d_idx_m in range(num_domains):
+            if is_dg_domain[d_idx_m]:
+                if not seen_first_dg:
+                    seen_first_dg = True
+                else:
+                    is_abgc_domain[d_idx_m] = True
+
+    is_vis_domain = np.zeros(num_domains, dtype=np.bool_)
+    if visual_domains_mask is not None:
+        for d_idx_m in range(min(num_domains, len(visual_domains_mask))):
+            is_vis_domain[d_idx_m] = visual_domains_mask[d_idx_m]
+    else:
+        has_photoreceptors = False
+        for n_m in range(num_neurons):
+            if node_biophysics_type[n_m] == 1:
+                has_photoreceptors = True
+                break
+        for d_idx_m in range(num_domains):
+            m_start = domain_offsets[d_idx_m]
+            m_end = domain_offsets[d_idx_m + 1] if (d_idx_m + 1) < len(domain_offsets) else len(flat_domains)
+            if m_end <= m_start:
+                continue
+            has_vis_cell = False
+            all_under_512 = (has_photoreceptors and num_neurons >= 512)
+            for k_m in range(m_start, m_end):
+                n_m = flat_domains[k_m]
+                if 0 <= n_m < num_neurons:
+                    bt_m = node_biophysics_type[n_m]
+                    if bt_m == 1 or bt_m == 2 or bt_m == 6 or n_m == idx_eye_l or n_m == idx_eye_r:
+                        has_vis_cell = True
+                        break
+                    if n_m >= 512:
+                        all_under_512 = False
+                else:
+                    all_under_512 = False
+            if has_vis_cell or all_under_512:
+                is_vis_domain[d_idx_m] = True
+
+    # ====================================================================
+    # BIOPHYSICAL NEUROENDOCRINE TRANSDUCTION (No Raw Stomach Telepathy)
+    # ====================================================================
+    # Read strictly from living, curriculum-unlocked interoceptive neurons
+    # via intracellular calcium (frequency rate-coding) and spike activity.
+    hunger_drive = 0.0
+    if idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus] and neuron_health[idx_hunger_hypothalamus] > 0.0:
+        hunger_drive = min(1.0, max(
+            calcium[idx_hunger_hypothalamus] / 0.90,
+            activations[idx_hunger_hypothalamus] * 0.30,
+            node_traces[idx_hunger_hypothalamus] * 0.25
+        ))
+
+    sated_drive = 0.0
+    if idx_sated >= 0 and allowed_node_mask[idx_sated] and neuron_health[idx_sated] > 0.0:
+        sated_drive = min(1.0, max(
+            calcium[idx_sated] / 0.90,
+            activations[idx_sated] * 0.30,
+            node_traces[idx_sated] * 0.25
+        ))
+
+    cramp_drive = 0.0
+    if idx_stomach_cramp >= 0 and allowed_node_mask[idx_stomach_cramp] and neuron_health[idx_stomach_cramp] > 0.0:
+        cramp_drive = min(1.0, max(
+            calcium[idx_stomach_cramp] / 0.90,
+            activations[idx_stomach_cramp] * 0.30,
+            node_traces[idx_stomach_cramp] * 0.25
+        ))
+
+    # 1. Cholecystokinin (CCK): Fast-acting duodenal/vagal satiety peptide
     if satiety_cck is not None:
         satiety_cck[0] *= 0.95
+        # Vagal distension (idx_sated firing) stimulates acute CCK release
+        if sated_drive > 0.1:
+            satiety_cck[0] = min(1.0, satiety_cck[0] + (0.015 * sated_drive))
 
+    # 2. Leptin: Slow-acting tonic satiety hormone driven by sustained sated_drive vs hunger_drive
     if satiety_leptin is not None:
-        target_leptin = max(0.0, min(1.0, stomach[0] / max_stomach_val))
-        satiety_leptin[0] += 0.0005 * (target_leptin - satiety_leptin[0])
+        # If interoception is locked (Tier 0-2), target_leptin defaults to neutral homeostatic baseline (0.5)
+        if (idx_sated >= 0 and allowed_node_mask[idx_sated]) or (idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus]):
+            target_leptin = max(0.0, min(1.0, 0.5 + (0.5 * sated_drive) - (0.5 * hunger_drive)))
+        else:
+            target_leptin = 0.5
+        satiety_leptin[0] += 0.002 * (target_leptin - satiety_leptin[0])
         satiety_leptin[0] = max(0.0, min(1.0, satiety_leptin[0]))
 
+    # 3. Ghrelin: Orexigenic hunger hormone driven by hypothalamic hunger receptor activity
     if satiety_ghrelin is not None:
-        stomach_ratio = stomach[0] / max_stomach_val
-        if stomach_ratio < 0.35:
-            deficit = 0.35 - stomach_ratio
-            satiety_ghrelin[0] = min(1.0, satiety_ghrelin[0] + (0.002 * deficit))
+        if hunger_drive > 0.05:
+            satiety_ghrelin[0] = min(1.0, satiety_ghrelin[0] + (0.008 * hunger_drive) + (0.02 * cramp_drive))
         else:
-            satiety_ghrelin[0] = max(0.0, satiety_ghrelin[0] - 0.005)
+            # Satiety (sated_drive or CCK) actively suppresses ghrelin; otherwise slow basal clearance
+            clearance = 0.002 + (0.010 * sated_drive)
+            satiety_ghrelin[0] = max(0.0, satiety_ghrelin[0] - clearance)
 
+    # 4. Lateral Hypothalamic Orexin (Hypocretin) Synthesis
     if satiety_ghrelin is not None and satiety_leptin is not None:
-        # Normalized orexin drive: 65% acute episodic ghrelin hunger + 35% tonic lipid depletion (1 - leptin)
-        orexin_level = max(0.0, min(1.0, (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35)))
+        # Excited by ghrelin & acute stomach cramps, inhibited by leptin & CCK
+        cck_inhib = (satiety_cck[0] * 0.30) if satiety_cck is not None else 0.0
+        raw_orexin = (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35) + (cramp_drive * 0.25) - cck_inhib
+        orexin_level = max(0.0, min(1.0, raw_orexin))
     else:
-        orexin_level = max(0.0, min(1.0, 1.0 - (stomach[0] / max_stomach_val)))
+        orexin_level = max(0.0, min(1.0, 0.60 + (hunger_drive * 0.40) + (cramp_drive * 0.30) - (sated_drive * 0.50)))
 
     is_asleep = (vlpo_state[0] > 0)
     is_nrem = (vlpo_state[0] == 1)
@@ -3773,7 +4033,8 @@ def brain_step(
             acetylcholine[d] = 0.2
             norepinephrine[d] = 1.0
             ambient_gaba[d] = 0.0
-        inputs[idx_amygdala_cea] = 1.0
+        if idx_amygdala_cea >= 0:
+            activations[idx_amygdala_cea] = 1.0
 
 # ====================================================================
     # 2. SHORT-TERM PLASTICITY & POTENTIATION (STP/STD)
@@ -3799,6 +4060,8 @@ def brain_step(
         if stomach[0] > 0.0:
             is_protected_recov = (b_type == 1 or protected_nodes_mask[i])
             recov = vesicle_recovery_rate * 5.0 if is_protected_recov else vesicle_recovery_rate
+            if domain_lactate is not None:
+                recov *= (1.0 + 0.15 * min(2.0, domain_lactate[d]))
             vesicles[i] = min(max_vesicle_pool, vesicles[i] + recov)
 
         # CELL-SPECIFIC CALCIUM INFLUX & VESICULAR ZINC
@@ -3832,8 +4095,8 @@ def brain_step(
             elif b_type == 8:
                 # SC_FIXATION_OPN: Low continuous pacemaker calcium turnover
                 calcium[i] += calcium_spike * 0.25
-            elif protected_nodes_mask[i]:
-                # Primary Sensory Transducers & Neuromuscular Motor Actuators: Low continuous calcium turnover preventing excitotoxic apoptotic cascade
+            elif protected_nodes_mask[i] or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp:
+                # Primary Sensory Transducers, Interoceptors & Neuromuscular Motor Actuators: Low continuous calcium turnover preventing excitotoxic apoptotic cascade
                 calcium[i] += calcium_spike * 0.20
             else:
                 calcium[i] += calcium_spike
@@ -3853,6 +4116,22 @@ def brain_step(
                     # SC_WFV_LOOMING: Enhanced nNOS expression in tectal looming detectors
                     nos_synthesis *= 1.5
                 nitric_oxide[i] = min(1.0, nitric_oxide[i] + nos_synthesis)
+
+        # RETROGRADE LIPID MESSENGER: 2-ARACHIDONOYLGLYCEROL (2-AG) ENDOCANNABINOID KINETICS
+        # On-demand postsynaptic synthesis catalyzed by PLCbeta and DAGLalpha (Gene 20).
+        # Rapid enzymatic hydrolysis by presynaptic and astrocytic MAGL (Gene 21).
+        if ecb_2ag is not None:
+            # Presynaptic and glial MAGL clearance
+            ecb_2ag[i] *= (1.0 - p_magl_decay)
+            # Postsynaptic on-demand synthesis upon depolarization and calcium influx
+            if activations[i] > 0.0 and calcium[i] > 0.12:
+                dagl_synth = p_dagl_rate * activations[i] * ((calcium[i] - 0.12) / (calcium[i] + 0.35))
+                ecb_2ag[i] = min(1.0, ecb_2ag[i] + dagl_synth)
+                # Astrocytic IP3 / ANLS Lactate recruitment via perisynaptic astroglial CB1 receptors
+                if domain_ip3 is not None:
+                    domain_ip3[d] = min(2.0, domain_ip3[d] + (0.005 * ecb_2ag[i]))
+                    if domain_lactate is not None and domain_ip3[d] > 0.1:
+                        domain_lactate[d] = min(5.0, domain_lactate[d] + (0.002 * domain_ip3[d]))
 
         # CELL-SPECIFIC TRANSMITTER RELEASE & TRANSMISSION
         if b_type == 2:
@@ -3913,8 +4192,14 @@ def brain_step(
     # ====================================================================
     # 2.5 THE AMYGDALA CONFLICT (Norepinephrine vs. Serotonin)
     # ====================================================================
-    base_threat = max(inputs[idx_amygdala_cea], pain_signal)
-    hunger_level = float(activations[idx_hunger_hypothalamus])
+    cea_activity = 0.0
+    if idx_amygdala_cea >= 0:
+        cea_activity = max(activations[idx_amygdala_cea], inputs[idx_amygdala_cea])
+        # Clear transient sensory inputs to prevent permanent latching across substeps
+        inputs[idx_amygdala_cea] = 0.0
+
+    base_threat = max(cea_activity, pain_signal)
+    hunger_level = float(activations[idx_hunger_hypothalamus]) if idx_hunger_hypothalamus >= 0 else 0.0
     hunger_inhibition = float(hunger_level * hunger_veto_strength)
     effective_threat = max(0.0, base_threat - hunger_inhibition)
 
@@ -3944,19 +4229,77 @@ def brain_step(
                 if is_fear_target:
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.5)
 
-        inputs[idx_hunger_hypothalamus] = max(0.0, inputs[idx_hunger_hypothalamus] - 1.0)
-        inputs[idx_sated] = max(0.0, inputs[idx_sated] - 1.0)
-
     noise_multiplier = 1.0 - orexin_level
 
     # ====================================================================
     # 8.5 THALAMIC GATING (Sensory Disconnect During Sleep)
     # ====================================================================
     if is_asleep:
-        inputs[idx_eye_l] = 0.0
-        inputs[idx_eye_r] = 0.0
-        inputs[idx_pain_l] = 0.0
-        inputs[idx_pain_r] = 0.0
+        # Full Retinotopic Blindfold: Gate all photoreceptor channels (left and right retinas)
+        if idx_eye_l >= 0 and idx_eye_l < num_neurons:
+            if node_biophysics_type[idx_eye_l] == 1:
+                for k in range(64):
+                    n_idx = idx_eye_l + k
+                    if n_idx < num_neurons:
+                        inputs[n_idx] = 0.0
+            else:
+                inputs[idx_eye_l] = 0.0
+
+        if idx_eye_r >= 0 and idx_eye_r < num_neurons:
+            if node_biophysics_type[idx_eye_r] == 1:
+                for k in range(64):
+                    n_idx = idx_eye_r + k
+                    if n_idx < num_neurons:
+                        inputs[n_idx] = 0.0
+            else:
+                inputs[idx_eye_r] = 0.0
+
+        if idx_pain_l >= 0 and idx_pain_l < num_neurons:
+            inputs[idx_pain_l] = 0.0
+        if idx_pain_r >= 0 and idx_pain_r < num_neurons:
+            inputs[idx_pain_r] = 0.0
+
+    # ====================================================================
+    # 2.8 RETINOHYPOTHALAMIC TRACT & SCN CIRCADIAN TRANSDUCTION
+    # ====================================================================
+    # Update circadian phase from photic input and drive SCN_CLOCK (idx_scn)
+    # prior to Section 3 so the circadian transducer spikes during the forward pass.
+    # Integrated photic flux across living, curriculum-unlocked photoreceptors:
+    sum_light = 0.0
+    valid_eyes = 0
+    if idx_eye_l >= 0 and idx_eye_l < num_neurons:
+        if node_biophysics_type[idx_eye_l] == 1:
+            for k in range(64):
+                n_idx = idx_eye_l + k
+                if n_idx < num_neurons and allowed_node_mask[n_idx] and neuron_health[n_idx] > 0.0:
+                    sum_light += inputs[n_idx] * neuron_health[n_idx]
+                    valid_eyes += 1
+        else:
+            if allowed_node_mask[idx_eye_l] and neuron_health[idx_eye_l] > 0.0:
+                sum_light += inputs[idx_eye_l] * neuron_health[idx_eye_l]
+                valid_eyes += 1
+
+    if idx_eye_r >= 0 and idx_eye_r < num_neurons:
+        if node_biophysics_type[idx_eye_r] == 1:
+            for k in range(64):
+                n_idx = idx_eye_r + k
+                if n_idx < num_neurons and allowed_node_mask[n_idx] and neuron_health[n_idx] > 0.0:
+                    sum_light += inputs[n_idx] * neuron_health[n_idx]
+                    valid_eyes += 1
+        else:
+            if allowed_node_mask[idx_eye_r] and neuron_health[idx_eye_r] > 0.0:
+                sum_light += inputs[idx_eye_r] * neuron_health[idx_eye_r]
+                valid_eyes += 1
+
+    current_light = (sum_light / valid_eyes) if valid_eyes > 0 else 0.0
+    tonic_serotonin = current_light * 0.3
+    if current_light > 0.5:
+        target_phase = math.pi / 2.0
+        phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
+        circadian_phase[0] += phase_error * 0.01
+    scn_signal = max(0.0, math.sin(circadian_phase[0]))
+    if 0 <= idx_scn < num_neurons:
+        inputs[idx_scn] = scn_signal
 
 # ====================================================================
     # 2.9 COROLLARY DISCHARGE & SACCADIC SUPPRESSION
@@ -3968,7 +4311,10 @@ def brain_step(
     for idx_n in range(num_neurons):
         d_n = node_to_domain[idx_n]
         if motor_domain_mask[d_n]:
-            motor_activity += abs(activations[idx_n])
+            if protected_nodes_mask[idx_n]:
+                motor_activity += max(abs(activations[idx_n]), min(1.0, calcium[idx_n] / 0.72))
+            else:
+                motor_activity += abs(activations[idx_n])
 
     cd_suppression = min(1.0, motor_activity * 0.15)
 
@@ -3978,11 +4324,13 @@ def brain_step(
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
         d = node_to_domain[i]
-        is_sensory = protected_nodes_mask[i] and not motor_domain_mask[d]
+        is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_scn)
+        is_sensory = (protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
 
-        # Analog Photoreceptors (b_type == 1) and Sensory Transducers do not have a refractory lockout period
-        if b_type != 1 and not is_sensory and refractory_timers[i] > 0:
+        # Analog Photoreceptors (b_type == 1) do not have a refractory lockout period;
+        # Spiking sensory, interoceptive, and alpha-motoneuron effectors use drive-modulated refractory intervals for frequency rate-coding.
+        if b_type != 1 and refractory_timers[i] > 0:
             continue
         if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
             continue
@@ -4006,11 +4354,13 @@ def brain_step(
             # Superficial looming detector: inhibitory corollary discharge dampens self-motion optical slip
             signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression)) * a1_attenuation
         elif is_sensory:
-            # Primary Sensory Transducers: Direct environmental transduction exempt from cortical global inhibition and presynaptic A1 attenuation
-            signal_in = inputs[i] + (noise_val * 0.5)
+            # Primary Sensory & Interoceptive Transducers: Direct receptor potential transduction
+            # exempt from cortical global inhibition, presynaptic A1 attenuation, and phantom baseline noise
+            signal_in = inputs[i]
         elif is_motor:
-            # Neuromuscular Motor Actuators: Peripheral effectors exempt from cortical global inhibition and presynaptic A1 attenuation
-            signal_in = inputs[i] + (noise_val * 0.5)
+            # Neuromuscular Alpha-Motoneuron Effectors: Exempt from cortical global inhibition,
+            # presynaptic A1 attenuation, and phantom baseline noise to prevent spontaneous resting twitches
+            signal_in = inputs[i]
         else:
             signal_in = (inputs[i] + noise_val - inhibition) * a1_attenuation
         
@@ -4032,10 +4382,10 @@ def brain_step(
                     b_type_j = node_biophysics_type[j]
 
                     # RETINAL GABA_C (GABA_rho) NON-DESENSITIZING PRE-SYNAPTIC SHUNT
-                    # Expressed on bipolar axon terminals in retina and visual processing domains (0, 1, 2, 3)
+                    # Expressed on bipolar axon terminals in retina and visual processing domains
                     # Ambient GABA provides continuous, non-desensitizing presynaptic gain control
                     gaba_c_shunt = 1.0
-                    if (0 <= d_src <= 3) or (0 <= d <= 3):
+                    if is_vis_domain[d_src] or is_vis_domain[d]:
                         gaba_c_shunt = 1.0 / (1.0 + (1.5 * ambient_gaba[d_src]))
 
                     if b_type_j == 1:
@@ -4063,15 +4413,24 @@ def brain_step(
                             sig_j = signals[j] * zn_antagonism
 
                         # Apply GABA_C shunting to visual domain interneuron transmission
-                        if 0 <= d_src <= 3:
+                        if is_vis_domain[d_src]:
                             sig_j *= gaba_c_shunt
 
+                        dsi_mod = 1.0
+                        dse_mod = 1.0
+                        if ecb_2ag is not None and ecb_2ag[i] > 0.0:
+                            c_2ag = ecb_2ag[i]
+                            # DSI: Up to 85% suppression of incoming GABA current (transient disinhibition)
+                            dsi_mod = max(0.15, 1.0 - (0.85 * c_2ag))
+                            # DSE: Up to 30% suppression of incoming Glutamate current (homeostatic negative feedback)
+                            dse_mod = max(0.70, 1.0 - (0.30 * c_2ag))
+
                         if node_signs[j] < 0.0:
-                            # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG neurosteroid
-                            signal_in += sig_j * w * (1.0 + (0.8 * thprog_level))
+                            # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG and 2-AG DSI
+                            signal_in += sig_j * w * (1.0 + (0.8 * thprog_level)) * dsi_mod
                         else:
-                            # Excitatory transmission modulated by retrograde Nitric Oxide gas
-                            signal_in += sig_j * w * retrograde_gain
+                            # Excitatory transmission modulated by retrograde Nitric Oxide gas and 2-AG DSE
+                            signal_in += sig_j * w * retrograde_gain * dse_mod
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         gaba_applied = 0.0
@@ -4104,13 +4463,24 @@ def brain_step(
         else:
             # Stage 2 Juvenile Critical Period & Stage 3 Adult Lifecycle: canonical hyperpolarizing brake
             # 5a,3a-THPROG allosterically modulates GABA_A channels to amplify juvenile inhibitory charge:
-            if b_type != 1 and not is_sensory and not is_motor:
+            # Interoceptive hypothalamic centers (hunger & satiety) receive physiological GABAergic inhibition under fear
+            if b_type != 1 and (not is_sensory or i == idx_hunger_hypothalamus or i == idx_sated) and not is_motor:
                 signal_in -= tot_gaba * gaba_allosteric_mult
         
         # Basal wear & excitotoxicity
         metabolic_waste[i] += (p_basal_metab * 0.005)
         if calcium[i] > p_apoptosis_calc:
             metabolic_waste[i] += p_excitotox_dmg 
+
+        # Single source of truth: Neuromuscular Somatic Shunting & Attenuation
+        if is_motor or (idx_bite >= 0 and i == idx_bite):
+            if idx_bite >= 0 and i == idx_bite:
+                # Masticatory jaw motoneuron: CCK satiety attenuation
+                if satiety_cck is not None:
+                    signal_in *= max(0.2, 1.0 - (satiety_cck[0] * 0.6))
+            else:
+                # Locomotor motoneurons: 5-HT_1A serotonergic shunting
+                signal_in = signal_in / (1.0 + (0.5 * serotonin[d]))
 
         # Record raw somatic driving current for population sparse coding audits
         signals_in[i] = signal_in
@@ -4145,7 +4515,7 @@ def brain_step(
             # Immature abGCs (resurrected nodes or Stage 2 juvenile cohort in CORE2)
             # exhibit hyper-excitability (threshold scaling ~0.85x to 1.0x vs 1.8x for mature GCs)
             # to encode novel environmental features without catastrophic forgetting of mature GC circuits.
-            is_abgc = (resurrected_nodes[i] or (is_juvenile and d == 9))
+            is_abgc = (resurrected_nodes[i] or (is_juvenile and is_abgc_domain[d]))
             if is_abgc:
                 # Immature abGC: hyper-excitable threshold scaling up with maturation
                 abgc_scale = 0.85 if resurrected_nodes[i] else (0.85 + (0.95 * nr2a_maturation))
@@ -4163,13 +4533,15 @@ def brain_step(
                 refr_dg = 2.0 if (is_embryonic or is_juvenile) else 3.0
 
             if signal_in > dg_threshold:
-                next_activations[i] = 1.0
-                refractory_timers[i] = refr_dg
-                neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
-                if not is_asleep:
-                    adenosine_pool[d] += 0.05
-                    # Granule cell local collateral feedback onto basket cells:
-                    ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.08)
+                # Defer spike emission, fatigue, adenosine, and GABA release until
+                # Section 3.5 resolves domain-local fast-spiking PV+ basket-cell
+                # perisomatic shunting (preventing phantom neurotransmitter leak and
+                # sequential node-index ordering bias within the 16.6 ms frame).
+                # Microscopic 1e-5 thermal ion-channel jitter breaks degenerate ties
+                # when synthetic clamps set orexin_level == 1.0 (noise_multiplier == 0).
+                dg_excess[i] = (signal_in - dg_threshold) + np.random.uniform(0.0, 1e-5)
+                dg_refr_pending[i] = refr_dg
+                next_activations[i] = 0.0
             else:
                 next_activations[i] = 0.0
 
@@ -4187,12 +4559,11 @@ def brain_step(
                 neuron_fatigue[i] = min(0.7, neuron_fatigue[i] + 0.15)  # Rapid adaptive fatigue prevents depolarization block
                 if not is_asleep:
                     adenosine_pool[d] += 0.05
-                    # Wide-field basket-cell feedback inhibition across local hilus / DG
+                    # Wide-field basket-cell feedback inhibition across local hilus and Dentate Gyrus domains
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.15)
-                    if num_domains > 6:
-                        ambient_gaba[6] = min(10.0, ambient_gaba[6] + 0.10)
-                    if num_domains > 9:
-                        ambient_gaba[9] = min(10.0, ambient_gaba[9] + 0.10)
+                    for d_dg in range(num_domains):
+                        if d_dg != d and is_dg_domain[d_dg]:
+                            ambient_gaba[d_dg] = min(10.0, ambient_gaba[d_dg] + 0.10)
             else:
                 next_activations[i] = 0.0
 
@@ -4254,22 +4625,32 @@ def brain_step(
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
-            effective_thresh = p_act_thresh if is_sensory else (p_act_thresh + neuron_fatigue[i])
+            if is_sensory:
+                effective_thresh = 0.05
+            elif is_motor:
+                effective_thresh = 0.15 + (neuron_fatigue[i] * 0.25)
+            else:
+                effective_thresh = p_act_thresh + neuron_fatigue[i]
+
             if signal_in > effective_thresh:
                 next_activations[i] = 1.0
-                # Sensory transducers continuously sample without refractory lockout;
-                # Motor neurons have a 1-frame repolarization refractory lockout;
+                # Sensory, interoceptive, and alpha-motoneuron units rate-code via drive-modulated refractory intervals;
                 # Inhibitory interneurons transition to fast-spiking precision in adulthood.
                 if is_sensory:
-                    refractory_timers[i] = 0.0
+                    skip_frames = int(6.0 * (1.0 - min(1.0, signal_in)))
+                    refractory_timers[i] = float(skip_frames + 1) if skip_frames > 0 else 0.0
                 elif is_motor:
-                    refractory_timers[i] = 1.0
+                    norm_drive = min(1.0, max(0.0, (signal_in - effective_thresh) / 0.90))
+                    skip_frames = int(5.99 * (1.0 - norm_drive))
+                    refractory_timers[i] = float(skip_frames + 1) if skip_frames > 0 else 0.0
                 elif node_signs[i] < 0.0:
                     refractory_timers[i] = 1.0 + (1.0 * thprog_level)
                 else:
                     refractory_timers[i] = 2.0 
 
-                if not is_sensory:
+                if is_motor:
+                    neuron_fatigue[i] = min(0.30, neuron_fatigue[i] + 0.02)
+                elif not is_sensory:
                     neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
                 if not is_asleep and not is_sensory:
                     adenosine_pool[d] += 0.05
@@ -4277,73 +4658,85 @@ def brain_step(
                 next_activations[i] = 0.0
 
     # ====================================================================
-    # 3.5 DENTATE GYRUS SPARSE PRINCIPAL CODING CEILING (Pattern Separation)
-    # Emergent Lateral Basket-Cell Feedback Shunting & Curriculum Invariance
+    # 3.5 DENTATE GYRUS SPARSE PRINCIPAL CODING (Domain-Local PV+ Basket Shunting)
+    # Biophysical Sub-Frame Perisomatic Inhibition (No Global Top-K Sorting)
     # ====================================================================
-    num_dg_unlocked = 0
-    num_dg_blueprint = 0
-    num_dg_active = 0
+    # Within a single 16.6 ms simulation frame (~1 gamma cycle), mossy-fiber
+    # collaterals from depolarized granule cells recruit local fast-spiking PV+
+    # basket interneurons (~1-2 ms latency) strictly within their own astrocyte
+    # microcircuit domain (decoupling CORE1 and CORE2). Local PV+ recruitment
+    # establishes a domain-specific perisomatic Cl- shunting potential v_pv_dom[d]
+    # proportional to suprathreshold somatic excess (signal_in - dg_threshold),
+    # without inspecting locked/dead blueprint nodes or retroactively erasing
+    # neurotransmitter release.
+    dg_living_dom = np.zeros(num_domains, dtype=np.int32)
+    dg_supra_dom = np.zeros(num_domains, dtype=np.int32)
+    dg_rmax_dom = np.zeros(num_domains, dtype=np.float64)
+
     for i in range(num_neurons):
-        if node_biophysics_type[i] == 3:
-            num_dg_blueprint += 1
-            if allowed_node_mask[i] and neuron_health[i] > 0.0:
-                num_dg_unlocked += 1
-                if next_activations[i] > 0.0:
-                    num_dg_active += 1
+        if node_biophysics_type[i] == 3 and allowed_node_mask[i] and neuron_health[i] > 0.0:
+            d_i = node_to_domain[i]
+            dg_living_dom[d_i] += 1
+            ex_i = dg_excess[i]
+            if ex_i > 0.0:
+                dg_supra_dom[d_i] += 1
+                if ex_i > dg_rmax_dom[d_i]:
+                    dg_rmax_dom[d_i] = ex_i
 
-    if num_dg_unlocked > 0:
-        # Curriculum-tier invariant budget:
-        # If all blueprint DG cells are unlocked (full brain / adult / test_cognitive_partition):
-        # strictly enforce <= 10% population firing ceiling.
-        # If running under early developmental curriculum (unlocked < blueprint):
-        # preserve minimal functional basis (up to 6 cells) so sparse cohorts are not starved.
-        if num_dg_unlocked >= num_dg_blueprint:
-            max_dg_active = max(1, int(num_dg_unlocked * 0.10))
-        else:
-            max_dg_active = max(min(6, num_dg_unlocked), int(num_dg_unlocked * 0.10))
+    v_pv_dom = np.zeros(num_domains, dtype=np.float64)
+    for d_idx in range(num_domains):
+        n_liv = dg_living_dom[d_idx]
+        n_sup = dg_supra_dom[d_idx]
+        if n_liv <= 0 or n_sup <= 0:
+            continue
 
-        if num_dg_active > max_dg_active:
-            # Lateral basket-cell shunting:
-            # Deterministic O(N) selection of top max_dg_active cells via fixed-size stack
-            top_k = min(32, max_dg_active)
-            top_indices = np.zeros(32, dtype=np.int32)
-            top_vals = np.full(32, -1e9, dtype=np.float64)
-            count_top = 0
+        # Local PV+ basket-cell synaptic recruitment rheobase:
+        # Requires at least 2 convergent mossy-fiber collateral spikes to cross
+        # fast-spiking interneuron rheobase in small developing cohorts, scaling
+        # with local active microcircuit size (~9.5% local recruitment equilibrium)
+        # so mature DG domains emergently remain <= 10% sparse without blueprint peeking.
+        pv_rheobase = max(2, int(n_liv * 0.095))
+        if pv_rheobase > n_liv:
+            pv_rheobase = n_liv
 
+        if n_sup > pv_rheobase:
+            local_excess = np.empty(n_sup, dtype=np.float64)
+            w_pos = 0
             for i in range(num_neurons):
-                if node_biophysics_type[i] == 3 and allowed_node_mask[i] and neuron_health[i] > 0.0:
-                    if next_activations[i] > 0.0:
-                        val = signals_in[i]
-                        if count_top < top_k:
-                            pos = count_top
-                            while pos > 0 and top_vals[pos - 1] < val:
-                                top_vals[pos] = top_vals[pos - 1]
-                                top_indices[pos] = top_indices[pos - 1]
-                                pos -= 1
-                            top_vals[pos] = val
-                            top_indices[pos] = i
-                            count_top += 1
-                        elif val > top_vals[top_k - 1]:
-                            pos = top_k - 1
-                            while pos > 0 and top_vals[pos - 1] < val:
-                                top_vals[pos] = top_vals[pos - 1]
-                                top_indices[pos] = top_indices[pos - 1]
-                                pos -= 1
-                            top_vals[pos] = val
-                            top_indices[pos] = i
+                if node_biophysics_type[i] == 3 and node_to_domain[i] == d_idx:
+                    ex_i = dg_excess[i]
+                    if ex_i > 0.0:
+                        local_excess[w_pos] = ex_i
+                        w_pos += 1
 
-            # Shunt all DG cells below the top_k cutoff
-            for i in range(num_neurons):
-                if node_biophysics_type[i] == 3 and next_activations[i] > 0.0:
-                    is_in_top = False
-                    for k_idx in range(count_top):
-                        if top_indices[k_idx] == i:
-                            is_in_top = True
-                            break
-                    if not is_in_top:
-                        next_activations[i] = 0.0
-                        refractory_timers[i] = 0.0
-                        neuron_fatigue[i] = max(0.0, neuron_fatigue[i] - 0.10)
+            # Capacitive sub-frame negative-feedback equilibrium for local perisomatic shunt
+            v_low = 0.0
+            v_high = dg_rmax_dom[d_idx]
+            for _ in range(32):
+                v_mid = 0.5 * (v_low + v_high)
+                active_local = 0
+                for k_ex in range(w_pos):
+                    if local_excess[k_ex] > v_mid:
+                        active_local += 1
+                if active_local > pv_rheobase:
+                    v_low = v_mid
+                else:
+                    v_high = v_mid
+            v_pv_dom[d_idx] = v_high
+
+    # Commit spikes, adaptation, adenosine, and slow ambient GABA feedback
+    # strictly for granule cells whose somatic excess overcomes local PV+ shunting
+    for i in range(num_neurons):
+        if node_biophysics_type[i] == 3 and dg_excess[i] > 0.0:
+            d_i = node_to_domain[i]
+            if dg_excess[i] > v_pv_dom[d_i]:
+                next_activations[i] = 1.0
+                refractory_timers[i] = dg_refr_pending[i]
+                neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
+                if not is_asleep:
+                    adenosine_pool[d_i] += 0.05
+                    # Granule cell local collateral feedback onto basket cells:
+                    ambient_gaba[d_i] = min(10.0, ambient_gaba[d_i] + 0.08)
                 
     # ====================================================================
     # 4. SYNAPTIC TAGGING & NEO-HEBBIAN CAPTURE (3-FACTOR PLASTICITY)
@@ -4362,7 +4755,7 @@ def brain_step(
         is_abgc_i = False
         if node_biophysics_type[i] == 3:
             d_i = node_to_domain[i]
-            if resurrected_nodes[i] or (is_juvenile and d_i == 9):
+            if resurrected_nodes[i] or (is_juvenile and is_abgc_domain[d_i]):
                 is_abgc_i = True
 
         # --- CSR SPARSE MATH: Find all targets 'j' for source 'i' ---
@@ -4380,7 +4773,7 @@ def brain_step(
             if w != 0.0:
                 is_abgc_j = False
                 if node_biophysics_type[j] == 3:
-                    if resurrected_nodes[j] or (is_juvenile and d == 9):
+                    if resurrected_nodes[j] or (is_juvenile and is_abgc_domain[d]):
                         is_abgc_j = True
                 is_abgc_conn = is_abgc_i or is_abgc_j
 
@@ -4433,13 +4826,17 @@ def brain_step(
                         else: w -= rem_ltp
                         synaptic_tags[w_idx] *= 0.9
 
-                # THE HARROWING: Accelerated embryonic astrocyte pruning of uncoordinated synapses
-                elif is_embryonic:
-                    if synaptic_tags[w_idx] < 0.05 and (node_traces[i] < 0.02 or node_traces[j] < 0.02):
-                        w *= 0.95  # Aggressively strip uncoordinated embryonic connections
-                        if abs(w) < 0.03:
-                            w = 0.0
+                    # eCB-LTD: Endocannabinoid-Mediated Long-Term Depression
+                    # Sustained postsynaptic 2-AG with coincident presynaptic spikes during non-reward periods
+                    # dephosphorylates active-zone scaffolding RIM1alpha, depressing unreinforced synapses
+                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and dopamine[d] < 0.20:
+                        ecb_ltd = (ecb_2ag[j] * 0.5) * effective_lr * (1.0 - (dopamine[d] * 5.0))
+                        if ecb_ltd > 0.00005:
+                            if w > 0.0: w = max(0.0, w - ecb_ltd)
+                            else: w = min(0.0, w + ecb_ltd)
 
+                # THE HARROWING: Preserved for discrete Stage 1 culmination audit (apply_the_harrowing).
+                # Continuous STDP and heterosynaptic depression govern active plasticity.
                 elif frames_lived > 100 and node_traces[i] > 0.1 and node_traces[j] < 0.01:
                     penalty = 0.0005 * dopamine[d]
                     if w > 0.0: w = max(0.0, w - penalty)
@@ -4482,6 +4879,7 @@ def brain_step(
                                 d_sum += abs(w_kj) * max(0.01, node_traces[k])
                 target_demand[j] = d_sum
 
+    any_resurrected_this_step = False
     for d_idx in range(len(domain_offsets) - 1):
         start = domain_offsets[d_idx]
         end = domain_offsets[d_idx + 1]
@@ -4509,7 +4907,10 @@ def brain_step(
                         wire_len_sq = wire_length * wire_length
                         
                         # White matter Euclidean metabolic distance tax
-                        if neuron_type[i] == 1:
+                        # Unmyelinated intra-card photoreceptor ribbon terminals (b_type == 1) are confined
+                        # to local retinotopic daughtercard columns and exempt from long-range myelin tax.
+                        is_myelinated_wm = (neuron_type[i] == 1 and node_biophysics_type[i] != 1)
+                        if is_myelinated_wm:
                             distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * wire_len_sq)
                             stomach[0] = max(0.0, stomach[0] - distance_tax)
 
@@ -4525,7 +4926,7 @@ def brain_step(
 
                         # 3. Axon-Specific Viability vs. Retraction:
                         # Distance-scaled maintenance overhead must be balanced by retrograde trophic return
-                        wire_cost = 0.015 * (1.0 + (0.005 * wire_len_sq)) if neuron_type[i] == 1 else 0.010
+                        wire_cost = 0.015 * (1.0 + (0.005 * wire_len_sq)) if is_myelinated_wm else 0.010
                         if retrograde_nt_ij < wire_cost:
                             weights[w_idx] *= 0.9995
                             if abs(weights[w_idx]) < 0.005:
@@ -4543,22 +4944,74 @@ def brain_step(
                         continue
                     neuron_health[n_idx] = min(1.0, neuron_health[n_idx] + (node_traces[n_idx] / domain_demand) * heal_amount)
                     
-                # Adult Neurogenesis
+                # Adult Neurogenesis (Biophysical Stem-Cell Differentiation & Nascent Filopodial Sprouting)
                 if neuro_domains_mask[d_idx] and stomach[0] > (max_stomach_val * 0.8) and domain_demand > p_neuro_demand:
                     if np.random.rand() < p_neuro_prob:
                         for i in range(start, end):
                             node_id = flat_domains[i]
-                            if neuron_health[node_id] <= 0 and allowed_node_mask[node_id]:
+                            if neuron_health[node_id] <= 0.0 and allowed_node_mask[node_id]:
+                                # 1. Reset newborn somatic & vesicular state (clear pre-apoptotic toxicity/fatigue)
                                 neuron_health[node_id] = 1.0
+                                metabolic_waste[node_id] = 0.0
+                                calcium[node_id] = 0.0
+                                neuron_fatigue[node_id] = 0.0
+                                refractory_timers[node_id] = 0.0
+                                activations[node_id] = 0.0
+                                next_activations[node_id] = 0.0
+                                signals[node_id] = 0.0
+                                node_traces[node_id] = 0.0
+                                vesicles[node_id] = max_vesicle_pool
+                                vesicular_zinc[node_id] = 1.0
+                                if nitric_oxide is not None and node_id < len(nitric_oxide):
+                                    nitric_oxide[node_id] = 0.0
+                                if ecb_2ag is not None and node_id < len(ecb_2ag):
+                                    ecb_2ag[node_id] = 0.0
+
+                                # 2. Nascent filopodial spine sprouting:
+                                # - Strictly non-negative conductances (w >= 0.0) so Dale's Principle is preserved
+                                #   via signals[src] * node_signs[src] without sign inversion.
+                                # - Strict grey-matter spatial radius (distance_buffer <= r_max for neuron_type == 0)
+                                #   and distance-guided axonal growth cone contact probability for white-matter tracts.
+                                # - Weak exploratory amplitudes [0.02, 0.12] onto living, unlocked partners only,
+                                #   requiring 2.2x is_abgc STDP/STC capture to mature into strong synapses.
+                                is_gm_newborn = (neuron_type[node_id] == 0)
                                 for j in range(num_neurons):
                                     out_idx = node_id * num_neurons + j
                                     in_idx = j * num_neurons + node_id
-                                    weights[out_idx] = np.random.uniform(-0.5, 0.5) * flat_anatomy_mask[out_idx] * flat_tier_mask[out_idx]
-                                    weights[in_idx] = np.random.uniform(-0.5, 0.5) * flat_anatomy_mask[in_idx] * flat_tier_mask[in_idx] 
-                                
-                                # FIX: Record resurrection regardless of fast_mode so sparse maps rebuild
+                                    weights[out_idx] = 0.0
+                                    weights[in_idx] = 0.0
+                                    synaptic_tags[out_idx] = 0.0
+                                    synaptic_tags[in_idx] = 0.0
+
+                                    if j == node_id or neuron_health[j] <= 0.0 or not allowed_node_mask[j]:
+                                        continue
+
+                                    # Efferent nascent spine (node_id -> j)
+                                    if flat_anatomy_mask[out_idx] > 0.0 and flat_tier_mask[out_idx] > 0.0:
+                                        dist_out = distance_buffer[out_idx]
+                                        if is_gm_newborn:
+                                            if dist_out <= r_max:
+                                                weights[out_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[out_idx] * flat_tier_mask[out_idx]
+                                        else:
+                                            p_grow_out = 1.0 / (1.0 + (0.12 * dist_out * dist_out))
+                                            if np.random.rand() < p_grow_out:
+                                                weights[out_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[out_idx] * flat_tier_mask[out_idx]
+
+                                    # Afferent nascent spine (j -> node_id)
+                                    if flat_anatomy_mask[in_idx] > 0.0 and flat_tier_mask[in_idx] > 0.0:
+                                        dist_in = distance_buffer[in_idx]
+                                        if neuron_type[j] == 0:
+                                            if dist_in <= r_max:
+                                                weights[in_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[in_idx] * flat_tier_mask[in_idx]
+                                        else:
+                                            p_grow_in = 1.0 / (1.0 + (0.12 * dist_in * dist_in))
+                                            if np.random.rand() < p_grow_in:
+                                                weights[in_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[in_idx] * flat_tier_mask[in_idx]
+
                                 resurrected_nodes[node_id] = True
-                                resurrected_domains[node_id] = d_idx
+                                if node_id < len(resurrected_domains):
+                                    resurrected_domains[node_id] = d_idx
+                                any_resurrected_this_step = True
                                 break
 
     # Somatic Retrograde Integration & Programmed Apoptosis:
@@ -4588,6 +5041,17 @@ def brain_step(
                     node_traces[i] = 0.0
                     weights[i * num_neurons : (i + 1) * num_neurons] = 0.0
                     weights[i :: num_neurons] = 0.0
+
+    # Rebuild CSR/CSC sparse adjacency immediately when adult neurogenesis sprouts
+    # nascent spines (works identically in headless amortized evolution and headed GUI)
+    if any_resurrected_this_step:
+        max_syn = num_neurons * num_neurons
+        if len(csr_indices) >= max_syn and len(csc_indices) >= max_syn:
+            compile_sparse_matrices_numba(
+                weights, num_neurons,
+                csr_indices, csr_indptr,
+                csc_indices, csc_indptr
+            )
 
     if stomach[0] > 0.0:
         base_drain = p_basal_metab * (living_cells / float(max(1, num_neurons)))
@@ -4635,30 +5099,22 @@ def brain_step(
     # ====================================================================
     # 7. METABOLISM & CIRCADIAN RHYTHM (SCN & VLPO Sleep Latch)
     # ====================================================================
-    current_light = (inputs[idx_eye_l] + inputs[idx_eye_r]) / 2.0 
-    tonic_serotonin = current_light * 0.3
-    
+    # Physiological Thermoregulation: Filter strictly through living, curriculum-unlocked thermal sensors
     sum_hot, valid_hot = 0.0, 0
     for idx in hot_sensor_indices:
         if 0 <= idx < len(inputs):
-            sum_hot += inputs[idx]
-            valid_hot += 1
-    avg_hot = sum_hot / max(1, valid_hot)
+            if allowed_node_mask[idx] and neuron_health[idx] > 0.0:
+                sum_hot += inputs[idx] * neuron_health[idx]
+                valid_hot += 1
+    avg_hot = (sum_hot / valid_hot) if valid_hot > 0 else 0.0
 
     sum_cold, valid_cold = 0.0, 0
     for idx in cold_sensor_indices:
         if 0 <= idx < len(inputs):
-            sum_cold += inputs[idx]
-            valid_cold += 1
-    avg_cold = sum_cold / max(1, valid_cold)
-
-    if current_light > 0.5:
-        target_phase = math.pi / 2.0
-        phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
-        circadian_phase[0] += phase_error * 0.01
-        
-    scn_signal = max(0.0, math.sin(circadian_phase[0]))
-    inputs[idx_scn] = scn_signal
+            if allowed_node_mask[idx] and neuron_health[idx] > 0.0:
+                sum_cold += inputs[idx] * neuron_health[idx]
+                valid_cold += 1
+    avg_cold = (sum_cold / valid_cold) if valid_cold > 0 else 0.0
 
     active_domain_ado = 0.0
     active_domains_count = 0
@@ -4765,7 +5221,11 @@ def brain_step(
         # Sleep Termination Hysteresis (Schmitt Trigger):
         # Once asleep, VLPO actively suppresses waking centers. Sleep persists until adenosine debt
         # is cleared (<8.0), or emergency arousal triggers (terminal starvation, hypothermia, acute trauma).
-        is_starving_terminal = (stomach[0] <= 80.0) or (orexin_level > 0.70 and stomach[0] < 150.0)
+        if idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus] and neuron_health[idx_hunger_hypothalamus] > 0.0:
+            hunger_drive = max(hunger_drive, min(1.0, max(calcium[idx_hunger_hypothalamus] / 0.90, next_activations[idx_hunger_hypothalamus] * 0.30)))
+        if idx_stomach_cramp >= 0 and allowed_node_mask[idx_stomach_cramp] and neuron_health[idx_stomach_cramp] > 0.0:
+            cramp_drive = max(cramp_drive, min(1.0, max(calcium[idx_stomach_cramp] / 0.90, next_activations[idx_stomach_cramp] * 0.30)))
+        is_starving_terminal = (cramp_drive > 0.20) or (orexin_level > 0.75 and hunger_drive > 0.60)
         if mean_adenosine <= 8.0 or is_starving_terminal or avg_cold > 0.75 or pain_signal > 0.6:
             for d in range(num_domains): 
                 adenosine_pool[d] = min(6.0, adenosine_pool[d] * 0.1)  # Clear somnogenic debt
@@ -4859,6 +5319,8 @@ def brain_step(
                 next_activations[i] = 0.0
                 activations[i] = 0.0
                 signals[i] = 0.0
+                if protected_nodes_mask[i]:
+                    calcium[i] = 0.0
             else:
                 activations[i] = next_activations[i]
                 total_activity += activations[i]
@@ -4876,9 +5338,103 @@ def brain_step(
 FILE: core/vision_engine.py
 ========================================
 
-import numpy as np
+# core/vision_engine.py
+# Numba-Compiled 3D Retinotopic Raycaster with Albedo Shading & Solar Shadow Rays
+# Strictly uses Python # comments throughout.
 import math
 from numba import njit
+
+
+@njit(fastmath=True, nogil=True)
+def _cast_shadow_ray(
+    hx, hy, hz,
+    ls_x, ls_y, ls_z, sun_dist,
+    wall_height, env_width, env_height,
+    birds_x, birds_y, birds_active, bird_rad_sq, birds_state,
+    foods_x, foods_y, foods_active, food_radius, food_rad_sq,
+    bots_x, bots_y, bots_active, bot_radius, bot_rad_sq,
+    ignore_type, ignore_idx
+):
+    """
+    Casts a shadow ray from surface hit point (hx, hy, hz) toward the 3D sun along
+    unit vector (ls_x, ls_y, ls_z). Returns a transmission factor in [0.15, 1.0]:
+      - 1.00 : Unoccluded direct sunlight
+      - 0.15 : Occluded by an overhead avian predator (sharp moving shadow)
+      - 0.25 : Occluded by an arena boundary wall (wall shade)
+      - 0.35 : Occluded by a peer bot or food sphere
+    """
+    # Offset origin slightly along ray to prevent self-intersection
+    ox = hx + (ls_x * 0.05)
+    oy = hy + (ls_y * 0.05)
+    oz = hz + (ls_z * 0.05)
+
+    # 1. Check Avian Predator Shadows (Highest priority threat cue on the ground)
+    num_birds = min(len(birds_x), len(birds_y), len(birds_active))
+    for b in range(num_birds):
+        if birds_active[b] and not (ignore_type == 4 and ignore_idx == b):
+            bird_z = 35.0
+            if birds_state is not None:
+                if b < len(birds_state) and birds_state[b] == 2:
+                    bird_z = 12.0
+
+            dx = birds_x[b] - ox
+            dy = birds_y[b] - oy
+            dz = bird_z - oz
+            t_ca = (dx * ls_x) + (dy * ls_y) + (dz * ls_z)
+            if 0.0 < t_ca < sun_dist:
+                d_sq = (dx * dx + dy * dy + dz * dz) - (t_ca * t_ca)
+                if d_sq <= bird_rad_sq:
+                    return 0.15
+
+    # 2. Check Boundary Wall Shadows (When sun is outside/low over the arena walls)
+    if oz < wall_height:
+        if ls_x > 1e-5:
+            t_w = (env_width - ox) / ls_x
+            if 0.0 < t_w < sun_dist and (oz + t_w * ls_z) <= wall_height:
+                return 0.25
+        elif ls_x < -1e-5:
+            t_w = -ox / ls_x
+            if 0.0 < t_w < sun_dist and (oz + t_w * ls_z) <= wall_height:
+                return 0.25
+
+        if ls_y > 1e-5:
+            t_w = (env_height - oy) / ls_y
+            if 0.0 < t_w < sun_dist and (oz + t_w * ls_z) <= wall_height:
+                return 0.25
+        elif ls_y < -1e-5:
+            t_w = -oy / ls_y
+            if 0.0 < t_w < sun_dist and (oz + t_w * ls_z) <= wall_height:
+                return 0.25
+
+    # 3. Check Bot Shadows
+    if bots_x is not None and bots_y is not None and bots_active is not None:
+        num_bots = min(len(bots_x), len(bots_y), len(bots_active))
+        for k in range(num_bots):
+            if bots_active[k] and not (ignore_type == 5 and ignore_idx == k):
+                dx = bots_x[k] - ox
+                dy = bots_y[k] - oy
+                dz = bot_radius - oz
+                t_ca = (dx * ls_x) + (dy * ls_y) + (dz * ls_z)
+                if 0.0 < t_ca < sun_dist:
+                    d_sq = (dx * dx + dy * dy + dz * dz) - (t_ca * t_ca)
+                    if d_sq <= bot_rad_sq:
+                        return 0.35
+
+    # 4. Check Food Pellet Shadows
+    num_foods = min(len(foods_x), len(foods_y), len(foods_active))
+    for f in range(num_foods):
+        if foods_active[f] and not (ignore_type == 3 and ignore_idx == f):
+            dx = foods_x[f] - ox
+            dy = foods_y[f] - oy
+            dz = food_radius - oz
+            t_ca = (dx * ls_x) + (dy * ls_y) + (dz * ls_z)
+            if 0.0 < t_ca < sun_dist:
+                d_sq = (dx * dx + dy * dy + dz * dz) - (t_ca * t_ca)
+                if d_sq <= food_rad_sq:
+                    return 0.35
+
+    return 1.0
+
 
 @njit(fastmath=True, nogil=True)
 def calculate_retinotopic_vision(
@@ -4887,28 +5443,35 @@ def calculate_retinotopic_vision(
     foods_x, foods_y, foods_active, food_radius,
     birds_x, birds_y, birds_active, bird_radius,
     env_width, env_height,
-    inputs
+    inputs,
+    sun_x=500.0, sun_y=400.0, sun_intensity=1.0,
+    birds_state=None,
+    bots_x=None, bots_y=None, bots_active=None, bot_radius=8.0
 ):
+    """
+    Casts a 3D grid of rays from the organism's eye to simulate retinotopic vision.
+    Uses physical surface reflectance (albedo), 3D solar elevation, Lambertian surface
+    normals, and analytical shadow raycasting.
 
+    Surface Albedos:
+    - Sky    (hit_type 0): 0.02 at midnight -> 1.00 at high noon
+    - Ground (hit_type 1): 0.25 uniform matte floor (zero spatial gradient unless shadowed)
+    - Walls  (hit_type 2): 0.45 vertical boundary up to wall_height=20.0
+    - Food   (hit_type 3): 0.95 bright sphere on floor (Z = food_radius)
+    - Bird   (hit_type 4): 0.30 avian sphere in sky (Z = 35.0 cruising, Z = 12.0 diving)
+    - Bot    (hit_type 5): 0.60 peer organism sphere on floor (Z = bot_radius)
+    """
     # Guard against disabled eye, unmapped node, or non-positive resolution
     if start_node_idx < 0 or res_x <= 0 or res_y <= 0:
         return
 
-    """
-    Casts a 3D grid of rays from the organism's eye to simulate retinotopic vision.
-    Writes a flattened 1D array of 64 intensity values directly into the brain's input matrix.
-    
-    Intensity/Color Mapping for the Neural Network:
-    - 0.00 : Sky (Empty Void)
-    - 0.10 -> 0.30 : Ground Plane (Distance Gradient)
-    - 0.40 -> 0.60 : Glass Walls (Distance Gradient)
-    - 0.80 -> 1.00 : Food/Predator Spheres (Distance Gradient)
-    """
+    # 1. 3D Camera & Sun Setup
+    camera_z = 5.0
+    wall_height = 20.0
 
-    # 1. 3D Camera Setup
-    camera_z = 5.0  # Height of the worm's eye off the ground
-    wall_height = 20.0  # ---> NEW: Uniform physical height of the arena walls
-
+    # Clamp sun_intensity to [0.0, 1.0] and compute 3D solar altitude
+    sun_int = max(0.0, min(1.0, sun_intensity))
+    sun_z = 25.0 + (sun_int * 375.0)
 
     # Calculate the exact world angle the eye is facing
     eye_world_angle = worm_angle + (eye_offset_angle_deg * math.pi / 180.0)
@@ -4928,21 +5491,26 @@ def calculate_retinotopic_vision(
     up_y = 0.0
     up_z = 1.0
 
-    # Field of View calculations (Protected against zero-division)
+    # Field of View calculations
     fov_rad = fov_deg * math.pi / 180.0
     half_width = math.tan(fov_rad / 2.0)
     aspect_ratio = float(res_x) / float(res_y) if res_y > 0 else 1.0
     half_height = half_width / max(1e-4, aspect_ratio)
 
-    # Squared radii for fast sphere intersection (Algebraic approach)
+    # Squared radii for fast sphere intersections
     food_rad_sq = food_radius * food_radius
     bird_rad_sq = bird_radius * bird_radius
+    bot_rad_sq = bot_radius * bot_radius
 
-    # 2. Raycast Loop (Iterating over the pixels)
+    num_foods = min(len(foods_x), len(foods_y), len(foods_active))
+    num_birds = min(len(birds_x), len(birds_y), len(birds_active))
+    num_bots = 0
+    if bots_x is not None and bots_y is not None and bots_active is not None:
+        num_bots = min(len(bots_x), len(bots_y), len(bots_active))
+
+    # 2. Raycast Loop (Iterating over the retinal grid)
     for iy in range(res_y):
         for ix in range(res_x):
-            # Calculate Normalized Device Coordinates (u, v) between -1.0 and 1.0
-            # Guard against division by zero when single-dimension resolution is 1
             if res_x > 1:
                 u = (float(ix) / float(res_x - 1)) * 2.0 - 1.0
             else:
@@ -4952,14 +5520,13 @@ def calculate_retinotopic_vision(
                 v = 1.0 - (float(iy) / float(res_y - 1)) * 2.0
             else:
                 v = 0.0
-            
-            # Calculate Ray Direction Vector
+
+            # Ray Direction Vector
             dir_x = fwd_x + (u * half_width * right_x) + (v * half_height * up_x)
             dir_y = fwd_y + (u * half_width * right_y) + (v * half_height * up_y)
             dir_z = fwd_z + (u * half_width * right_z) + (v * half_height * up_z)
-            
-            # Normalize Ray Direction safely
-            dir_mag = math.sqrt(dir_x**2 + dir_y**2 + dir_z**2)
+
+            dir_mag = math.sqrt(dir_x * dir_x + dir_y * dir_y + dir_z * dir_z)
             if dir_mag > 1e-9:
                 dir_x /= dir_mag
                 dir_y /= dir_mag
@@ -4968,117 +5535,190 @@ def calculate_retinotopic_vision(
                 dir_x = fwd_x
                 dir_y = fwd_y
                 dir_z = fwd_z
-            
+
             min_t = 99999.0
-            hit_type = 0 # 0=Sky, 1=Ground, 2=Wall, 3=Food, 4=Bird
-            
+            hit_type = 0   # 0=Sky, 1=Ground, 2=Wall, 3=Food, 4=Bird, 5=Bot
+            hit_idx = -1
+            nx, ny, nz = 0.0, 0.0, 1.0
+            center_x, center_y, center_z, hit_inv_rad = 0.0, 0.0, 0.0, 1.0
+
             # --- A. GROUND PLANE INTERSECTION (Z = 0) ---
             if dir_z < -0.0001:
                 t_ground = -camera_z / dir_z
-                if t_ground > 0.0 and t_ground < min_t:
+                if 0.0 < t_ground < min_t:
                     min_t = t_ground
                     hit_type = 1
-                    
-            # --- A. GROUND PLANE INTERSECTION (Z = 0) ---
-            if dir_z < -0.0001:
-                t_ground = -camera_z / dir_z
-                if t_ground > 0.0 and t_ground < min_t:
-                    min_t = t_ground
-                    hit_type = 1
-                    
-            # --- B. WALL INTERSECTIONS (X=0, X=W, Y=0, Y=H) ---
+                    nx, ny, nz = 0.0, 0.0, 1.0
+
+            # --- B. WALL INTERSECTIONS (X=0, X=W, Y=0, Y=H, Z <= wall_height) ---
             if dir_x > 0.0001:
                 t_wall = (env_width - worm_x) / dir_x
-                if t_wall > 0.0 and t_wall < min_t:
+                if 0.0 < t_wall < min_t:
                     hit_z = camera_z + (t_wall * dir_z)
-                    if hit_z <= wall_height:  # Only register hit if below the wall's top edge
+                    if 0.0 <= hit_z <= wall_height:
                         min_t = t_wall
                         hit_type = 2
-                        
+                        nx, ny, nz = -1.0, 0.0, 0.0
             elif dir_x < -0.0001:
                 t_wall = -worm_x / dir_x
-                if t_wall > 0.0 and t_wall < min_t:
+                if 0.0 < t_wall < min_t:
                     hit_z = camera_z + (t_wall * dir_z)
-                    if hit_z <= wall_height:
+                    if 0.0 <= hit_z <= wall_height:
                         min_t = t_wall
                         hit_type = 2
-                    
+                        nx, ny, nz = 1.0, 0.0, 0.0
+
             if dir_y > 0.0001:
                 t_wall = (env_height - worm_y) / dir_y
-                if t_wall > 0.0 and t_wall < min_t:
+                if 0.0 < t_wall < min_t:
                     hit_z = camera_z + (t_wall * dir_z)
-                    if hit_z <= wall_height:
+                    if 0.0 <= hit_z <= wall_height:
                         min_t = t_wall
                         hit_type = 2
-                        
+                        nx, ny, nz = 0.0, -1.0, 0.0
             elif dir_y < -0.0001:
                 t_wall = -worm_y / dir_y
-                if t_wall > 0.0 and t_wall < min_t:
+                if 0.0 < t_wall < min_t:
                     hit_z = camera_z + (t_wall * dir_z)
-                    if hit_z <= wall_height:
+                    if 0.0 <= hit_z <= wall_height:
                         min_t = t_wall
                         hit_type = 2
-                    
-            # --- C. FOOD SPHERE INTERSECTION ---
-            num_foods = min(len(foods_x), len(foods_y), len(foods_active))
+                        nx, ny, nz = 0.0, 1.0, 0.0
+
+            # --- C. FOOD SPHERE INTERSECTION (Floor Level: Z = food_radius) ---
             for f in range(num_foods):
                 if foods_active[f]:
-                    # Vector from Ray Origin to Sphere Center (Sphere rests on ground)
                     lx = foods_x[f] - worm_x
                     ly = foods_y[f] - worm_y
                     lz = food_radius - camera_z
-                    
+
                     t_ca = (lx * dir_x) + (ly * dir_y) + (lz * dir_z)
                     if t_ca > 0.0:
-                        d_sq = (lx**2 + ly**2 + lz**2) - (t_ca**2)
+                        d_sq = (lx * lx + ly * ly + lz * lz) - (t_ca * t_ca)
                         if d_sq <= food_rad_sq:
                             t_hc = math.sqrt(max(0.0, food_rad_sq - d_sq))
                             t_0 = t_ca - t_hc
-                            if t_0 > 0.0 and t_0 < min_t:
+                            if 0.0 < t_0 < min_t:
                                 min_t = t_0
                                 hit_type = 3
-                                
-            # --- D. BIRD/PREDATOR SPHERE INTERSECTION ---
-            num_birds = min(len(birds_x), len(birds_y), len(birds_active))
+                                hit_idx = f
+                                center_x = foods_x[f]
+                                center_y = foods_y[f]
+                                center_z = food_radius
+                                hit_inv_rad = 1.0 / max(1e-4, food_radius)
+
+            # --- D. BIRD SPHERE INTERSECTION (Sky Level: Z = 35.0 cruising, 12.0 diving) ---
             for b in range(num_birds):
                 if birds_active[b]:
+                    bird_z = 35.0
+                    if birds_state is not None:
+                        if b < len(birds_state) and birds_state[b] == 2:
+                            bird_z = 12.0
+
                     lx = birds_x[b] - worm_x
                     ly = birds_y[b] - worm_y
-                    lz = bird_radius - camera_z
-                    
+                    lz = bird_z - camera_z
+
                     t_ca = (lx * dir_x) + (ly * dir_y) + (lz * dir_z)
                     if t_ca > 0.0:
-                        d_sq = (lx**2 + ly**2 + lz**2) - (t_ca**2)
+                        d_sq = (lx * lx + ly * ly + lz * lz) - (t_ca * t_ca)
                         if d_sq <= bird_rad_sq:
                             t_hc = math.sqrt(max(0.0, bird_rad_sq - d_sq))
                             t_0 = t_ca - t_hc
-                            if t_0 > 0.0 and t_0 < min_t:
+                            if 0.0 < t_0 < min_t:
                                 min_t = t_0
                                 hit_type = 4
+                                hit_idx = b
+                                center_x = birds_x[b]
+                                center_y = birds_y[b]
+                                center_z = bird_z
+                                hit_inv_rad = 1.0 / max(1e-4, bird_radius)
 
-            # 3. Translate Ray Collision into Neural Input (0.0 to 1.0)
+            # --- E. BOT SPHERE INTERSECTION (Organism Level: Z = bot_radius) ---
+            if bots_active is not None and bots_x is not None and bots_y is not None:
+                for k in range(num_bots):
+                    if bots_active[k]:
+                        lx = bots_x[k] - worm_x
+                        ly = bots_y[k] - worm_y
+                        lz = bot_radius - camera_z
+
+                        t_ca = (lx * dir_x) + (ly * dir_y) + (lz * dir_z)
+                        if t_ca > 0.0:
+                            d_sq = (lx * lx + ly * ly + lz * lz) - (t_ca * t_ca)
+                            if d_sq <= bot_rad_sq:
+                                t_hc = math.sqrt(max(0.0, bot_rad_sq - d_sq))
+                                t_0 = t_ca - t_hc
+                                if 0.0 < t_0 < min_t:
+                                    min_t = t_0
+                                    hit_type = 5
+                                    hit_idx = k
+                                    center_x = bots_x[k]
+                                    center_y = bots_y[k]
+                                    center_z = bot_radius
+                                    hit_inv_rad = 1.0 / max(1e-4, bot_radius)
+
+            # 3. Compute Surface Normal, Solar Shadow Ray, and Reflected Luminance
             node_index = start_node_idx + ix + (iy * res_x)
-            # Strictly prevent writing to negative or overflow indices
             if node_index < 0 or node_index >= len(inputs):
                 continue
-                
-            intensity = 0.0
+
             if hit_type == 0:
-                # Sky
-                intensity = 0.0 
-            elif hit_type == 1:
-                # Ground (Fades 0.3 down to 0.1 at distance)
-                intensity = 0.1 + 0.2 * (1.0 / (1.0 + (min_t / 100.0)))
-            elif hit_type == 2:
-                # Glass Walls (Fades 0.6 down to 0.4)
-                intensity = 0.4 + 0.2 * (1.0 / (1.0 + (min_t / 100.0)))
-            elif hit_type == 4:
-                # Bird (Danger! Spikes specific frequency 0.6 to 0.8)
-                intensity = 0.6 + 0.2 * (1.0 / (1.0 + (min_t / 50.0)))
-            elif hit_type == 3:
-                # Food (Glows bright 0.8 to 1.0)
-                intensity = 0.8 + 0.2 * (1.0 / (1.0 + (min_t / 50.0)))
-                
+                # Sky dome: dark (0.02) at midnight, bright (1.00) at noon
+                intensity = 0.02 + (0.98 * sun_int)
+            else:
+                # 3D coordinates of the ray intersection point
+                hx = worm_x + (min_t * dir_x)
+                hy = worm_y + (min_t * dir_y)
+                hz = camera_z + (min_t * dir_z)
+
+                # For spherical hits (Food, Bird, Bot), compute outward surface normal
+                if hit_type >= 3:
+                    nx = (hx - center_x) * hit_inv_rad
+                    ny = (hy - center_y) * hit_inv_rad
+                    nz = (hz - center_z) * hit_inv_rad
+
+                # Assign material reflectance (Albedo)
+                if hit_type == 1:
+                    albedo = 0.25  # Uniform matte ground
+                elif hit_type == 2:
+                    albedo = 0.45  # Arena walls
+                elif hit_type == 3:
+                    albedo = 0.95  # Bright food pellet
+                elif hit_type == 4:
+                    albedo = 0.30  # Avian predator
+                else:
+                    albedo = 0.60  # Peer bot organism
+
+                # Vector from surface hit point to 3D Sun
+                sx_vec = sun_x - hx
+                sy_vec = sun_y - hy
+                sz_vec = sun_z - hz
+                sun_dist = math.sqrt(sx_vec * sx_vec + sy_vec * sy_vec + sz_vec * sz_vec)
+
+                direct_sun = 0.0
+                if sun_int > 0.01 and sun_dist > 1e-4:
+                    ls_x = sx_vec / sun_dist
+                    ls_y = sy_vec / sun_dist
+                    ls_z = sz_vec / sun_dist
+
+                    # Lambertian cosine law: max(0, N . L)
+                    ndotl = (nx * ls_x) + (ny * ls_y) + (nz * ls_z)
+                    if ndotl > 0.0:
+                        shadow_factor = _cast_shadow_ray(
+                            hx, hy, hz,
+                            ls_x, ls_y, ls_z, sun_dist,
+                            wall_height, env_width, env_height,
+                            birds_x, birds_y, birds_active, bird_rad_sq, birds_state,
+                            foods_x, foods_y, foods_active, food_radius, food_rad_sq,
+                            bots_x, bots_y, bots_active, bot_radius, bot_rad_sq,
+                            hit_type, hit_idx
+                        )
+                        direct_sun = 0.70 * sun_int * shadow_factor * ndotl
+
+                # Composite illumination: Starlight floor + diffuse sky scatter + direct shadowed sunlight
+                light_total = 0.04 + (0.26 * sun_int) + direct_sun
+                intensity = max(0.0, min(1.0, albedo * light_total))
+
             inputs[node_index] = intensity
 
 
@@ -5092,29 +5732,39 @@ FILE: models/organism.py
 import numpy as np
 import math
 import json
-import os
 
-# Gene Indices Mapping
-IDX_LEARN_RATE = 0
-IDX_DECAY      = 1
-IDX_CPG        = 2
-IDX_BASAL_METAB= 3
-IDX_ASTRO_COST = 4
-IDX_HEAL_MULT  = 5
-IDX_EXCITOTOX  = 6
-IDX_GABA_START = 7
-IDX_GABA_MULTI = 8
-IDX_APOPTOSIS  = 9
-IDX_ACT_THRESH = 10
-IDX_GLBL_INHIB = 11
-IDX_LAST_GASP1 = 12
-IDX_LAST_GASP2 = 13
-IDX_NEURO_PROB = 14
-IDX_NEURO_DEMD = 15
-IDX_FEAR_GABA  = 16
-IDX_HUNGERVETO = 17
-IDX_EMBRYONIC_DUR = 18
-IDX_JUVENILE_DUR = 19
+# =====================================================================
+# 22-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
+# =====================================================================
+# All physiological, metabolic, and ontogenetic parameters are packed into
+# a 1D float64 array (self.physio_dna) appended to the synaptic weights in DNA.
+# Simulation engines index these alleles directly:
+#
+#   Index | Allele Name              | Description
+#   ------|--------------------------|----------------------------------------------------------
+#     0   | Hebbian Learning Rate    | Rate of Neo-Hebbian STDP weight updates (dw)
+#     1   | Dopamine Decay Tax       | Astrocyte-mediated synaptic pruning tax on unreinforced weights
+#     2   | CPG Pacemaker            | Basal period/frequency of central pattern generator oscillations
+#     3   | Basal Metabolism         | Baseline metabolic ATP/stomach drain per frame
+#     4   | Astrocyte Refill Cost    | Metabolic tax paid to astrocytes for vesicle recycling & GABA synthesis
+#     5   | Heal Multiplier          | Somatic health restoration rate during rest and sleep
+#     6   | Excitotox Damage         | Damage penalty when intracellular calcium exceeds apoptosis threshold
+#     7   | GABA Start Threshold     | Calcium threshold triggering active astrocytic GABA release
+#     8   | GABA Action Multiplier   | Inhibitory shunting potency of ambient GABA on post-synaptic current
+#     9   | Apoptosis Threshold      | Critical calcium concentration initiating programmed cell death
+#    10   | Activation Threshold     | Voltage threshold required for excitatory neuron spike initiation
+#    11   | Global Inhibition (GABA) | Baseline lateral feedback inhibition from central interneurons
+#    12   | Gasp Fuel Cost           | Minimum vesicle threshold required for emergency gasping locomotion
+#    13   | Gasp Action Cost         | Minimum activity threshold required for emergency gasping locomotion
+#    14   | Neurogenesis Prob        | Basal probability of adult neurogenesis sprouting during deep sleep
+#    15   | Neurogenesis Demand      | Trophic astrocytic demand required to trigger neurogenesis
+#    16   | GABA Fear Threshold      | CeA amygdalar sensitivity threshold triggering pan-cortical GABA freeze
+#    17   | Hunger Fear Override     | Hypothalamic hunger drive strength required to veto fear paralysis
+#    18   | Embryonic Stage Duration | Frame duration of Stage 1 embryonic development (PCDH & Harrowing)
+#    19   | Juvenile Stage Duration  | Frame duration of Stage 2 juvenile critical period (NMDA maturation)
+#    20   | 2-AG Synthesis Rate      | DAGLα rate-limiting on-demand endocannabinoid synthesis gain
+#    21   | MAGL Clearance Rate      | Presynaptic/glial monoacylglycerol lipase 2-AG hydrolysis rate
+# =====================================================================
 
 PROFILE_MAP = {
     "CANONICAL_LIF": 0,
@@ -5538,6 +6188,64 @@ class OrganismBlueprint:
         if not np.any(self.fear_domains_mask):
             self.fear_domains_mask = self.neuro_domains_mask.copy()
 
+        # 6b. Dentate Gyrus (DG), Juvenile abGC Cohort, and Visual Processing Domain Masks
+        id_dg = PROFILE_MAP.get("DG_GRANULE_CELL", 3)
+        self.dg_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        dg_domain_indices = []
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            if any(self.node_biophysics_type[n] == id_dg for n in d_nodes):
+                self.dg_domains_mask[d] = True
+                dg_domain_indices.append(d)
+
+        self.abgc_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        raw_abgc = species_data.get("abgc_domains", None)
+        if raw_abgc is not None:
+            for d_item in raw_abgc:
+                d_idx = self.resolve_domain_idx(d_item)
+                if 0 <= d_idx < len(self.abgc_domains_mask):
+                    self.abgc_domains_mask[d_idx] = True
+        elif "CORE2" in self.domain_name_to_idx:
+            core2_idx = self.domain_name_to_idx["CORE2"]
+            self.abgc_domains_mask[core2_idx] = True
+        elif len(dg_domain_indices) >= 2:
+            # First DG domain is mature cohort (CORE1); subsequent DG domains are juvenile abGC cohorts (CORE2+)
+            for d_idx in dg_domain_indices[1:]:
+                self.abgc_domains_mask[d_idx] = True
+
+        self.visual_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        vis_bounds = species_data.get("microservice_partitions", {}).get("VISUAL_CORTEX", {}).get("nodes", None)
+        if vis_bounds is not None and len(vis_bounds) >= 2:
+            low_v, high_v = vis_bounds[0], vis_bounds[1]
+            if isinstance(low_v, str):
+                if low_v in self.anatomy_map:
+                    low_v = self.anatomy_map[low_v]
+                elif low_v in self.named_domains and len(self.named_domains[low_v]) > 0:
+                    low_v = min(self.named_domains[low_v])
+                elif low_v.isdigit():
+                    low_v = int(low_v)
+            if isinstance(high_v, str):
+                if high_v in self.anatomy_map:
+                    high_v = self.anatomy_map[high_v]
+                elif high_v in self.named_domains and len(self.named_domains[high_v]) > 0:
+                    high_v = max(self.named_domains[high_v])
+                elif high_v.isdigit():
+                    high_v = int(high_v)
+            try:
+                vis_bounds = (int(low_v), int(high_v))
+            except (ValueError, TypeError):
+                vis_bounds = None
+
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            if len(d_nodes) == 0:
+                continue
+            d_label = (self.domain_labels[d] if d < len(self.domain_labels) else "").upper()
+            in_vis_part = (vis_bounds is not None and all(vis_bounds[0] <= n <= vis_bounds[1] for n in d_nodes))
+            has_vis_type = any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in d_nodes)
+            has_vis_name = any(tag in d_label for tag in ("RETINA", "SAC", "VISUAL", "SSC"))
+            has_eye_node = (self.idx_eye_l in d_nodes) or (self.idx_eye_r in d_nodes)
+            if in_vis_part or has_vis_type or has_vis_name or has_eye_node:
+                self.visual_domains_mask[d] = True
+
         # Dynamic Dale's Principle
         self.node_signs = np.ones(self.num_neurons, dtype=np.float64)
         for i in range(self.num_neurons):
@@ -5615,10 +6323,18 @@ class OrganismBlueprint:
         return []
 
     def _build_genome_bounds(self):
-        """Defines the 20-gene Unified Genome boundaries."""
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0], dtype=np.float64)
+        """
+        Defines the 20-gene Unified Genome boundaries.
+        Indices 0..19:
+          0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
+          5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
+         10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
+         15: Neuro Demand   16: GABA Fear      17: Hunger Veto    18: Embryonic Dur  19: Juvenile Dur
+         20: 2-AG Synth     21: MAGL Decay
+        """
+        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -5681,6 +6397,28 @@ class OrganismBlueprint:
             mask[np.ix_(ret_l, right_nodes)] = 0.0
         if len(ret_r) > 0 and len(left_nodes) > 0:
             mask[np.ix_(ret_r, left_nodes)] = 0.0
+
+        # 5b. Retinotopic Columnar Receptive-Field Mapping (8x8 Visual Field -> 3x3 Local Column):
+        # Photoreceptors stay restricted to their ipsilateral daughtercard and project topographically
+        # to their local 3x3 receptive field (|dx| <= 1, |dy| <= 1) in downstream retinotopic layers,
+        # preserving spatial vision and paired ON/OFF bipolar parity while preventing all-to-all card fan-out.
+        for ret_nodes, tgt_domain_names in (
+            (ret_l, ["SAC_L", "VISUAL_CORTEX_L", "SSC_L"]),
+            (ret_r, ["SAC_R", "VISUAL_CORTEX_R", "SSC_R"]),
+        ):
+            if len(ret_nodes) == 64:
+                for t_dom in tgt_domain_names:
+                    tgt_nodes = self.named_domains.get(t_dom, [])
+                    if len(tgt_nodes) >= 64 and (len(tgt_nodes) % 64 == 0):
+                        for k_src, src_n in enumerate(ret_nodes):
+                            px_s = k_src % 8
+                            py_s = k_src // 8
+                            for idx_dst, dst_n in enumerate(tgt_nodes):
+                                k_dst = idx_dst % 64
+                                px_d = k_dst % 8
+                                py_d = k_dst // 8
+                                if abs(px_s - px_d) > 1 or abs(py_s - py_d) > 1:
+                                    mask[src_n, dst_n] = 0.0
 
         # 6. SC_WFV_LOOMING (Type 6): Superficial looming detector
         # - Masked to 0.0 against direct motor actuators (OUT_L, OUT_R, OUT_M, OUT_BITE)
@@ -5962,8 +6700,6 @@ class OrganismBlueprint:
         id_hilar = PROFILE_MAP.get("HILAR_MOSSY_CELL", 4)
         id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
         id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
-        id_sc_premotor = PROFILE_MAP.get("SC_PREMOTOR_VECTOR", 7)
-        id_sc_opn = PROFILE_MAP.get("SC_FIXATION_OPN", 8)
 
         motor_bounds = self.raw_json.get("microservice_partitions", {}).get("MOTOR_HUB", {}).get("nodes", None)
         if motor_bounds is not None and len(motor_bounds) >= 2:
@@ -6041,7 +6777,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 20-gene physiological alleles."""
+        """Returns descriptive human labels for the 22-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -6062,7 +6798,9 @@ class OrganismBlueprint:
             "GABA Fear Threshold",
             "Hunger Fear Override",
             "Embryonic Duration (Frames)",
-            "Juvenile Duration (Frames)"
+            "Juvenile Duration (Frames)",
+            "2-AG Synthesis Rate",
+            "MAGL Clearance Rate"
         ]
         return gene_names
 
@@ -6122,14 +6860,13 @@ import pygame
 import numpy as np
 import math
 import argparse
-import colorsys
 import pickle
 import time
 
-from systems.state_manager import save_and_log_state, load_or_initialize_state, resolve_lineage_seed
+from systems.state_manager import resolve_lineage_seed
 from systems.simulator import WormEnvironment
-from core.genetics import generate_dna, mutate_dna
-from models.organism import *
+from core.genetics import generate_dna
+from models.organism import OrganismBlueprint
 from core.curriculum import Curriculum
 from models.environment import EnvironmentBlueprint
 from systems.telemetry import TelemetryLogger
@@ -6137,11 +6874,7 @@ from systems.ipc_shm import (
     OrganismSharedMemory,
     RING_BUFFER_DEPTH,
     MAX_FOODS,
-    MAX_BIRDS,
-    MAX_OTHER_WORMS,
-    MAX_MOTORS,
-    MAX_AXON_VIS,
-    MAX_AXON_COG
+    MAX_BIRDS
 )
 
 CHAMPIONS_DIR = "champions"
@@ -6456,7 +7189,7 @@ def draw_vision_heatmap(surface, activations, calcium, start_x, start_y):
 
     grid_y_offset = start_y + 10
 
-    for eye_name, start_idx, origin_x in eye_configs:
+    for _, start_idx, origin_x in eye_configs:
         for row in range(grid_dim):
             for col in range(grid_dim):
                 node_idx = start_idx + (row * grid_dim + col)
@@ -7154,12 +7887,6 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     f_dom_tag = get_cached_font(8, bold=True, mono=True)
     f_node_lbl = get_cached_font(8, bold=False, mono=True)
 
-    topo_2_5d = blueprint.raw_json.get("topology_2_5d", {}) if hasattr(blueprint, "raw_json") else {}
-    mb_cfg = topo_2_5d.get("motherboard", {}) if topo_2_5d else {}
-    mb_grid = mb_cfg.get("grid_size", [16, 16])
-    mb_w = int(mb_grid[0])
-    mb_h = int(mb_grid[1])
-
     # Board configurations and bounding boxes (420 x 396 px each)
     board_configs = {
         "CARD_VIS_L": {
@@ -7203,7 +7930,6 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     step_x = 22.0
     step_y = 21.0
     grid_w = 15 * step_x
-    grid_h = 15 * step_y
     off_x = (420 - grid_w) / 2.0  # 45 px
     off_y = 34.0                  # below 26px header
 
@@ -7599,7 +8325,7 @@ def draw_dg_raster(surface, cells, x, y):
         pygame.draw.circle(surface, fill_color, (nx, ny), node_rad)
         pygame.draw.circle(surface, (255, 255, 255) if is_spiking else base_color, (nx, ny), node_rad, width=2 if is_abgc else 1)
 
-def draw_oscilloscope(surface, x, y, w, h, history, current_val):
+def draw_oscilloscope(surface, x, y, w, h, history):
     rect = pygame.Rect(x, y, w, h)
     pygame.draw.rect(surface, (12, 17, 24), rect, border_radius=4)
     pygame.draw.rect(surface, (35, 48, 68), rect, width=1, border_radius=4)
@@ -7657,7 +8383,7 @@ def draw_pill(surface, x, y, w, h, text, border_col):
     t_surf = f_pill.render(text, True, border_col)
     surface.blit(t_surf, (x + (w - t_surf.get_width()) // 2, y + (h - t_surf.get_height()) // 2))
 
-def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, height, shm_ctx=None, shm_slot=0, cpg_history=None):
+def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm_ctx=None, shm_slot=0, cpg_history=None):
     dash_surface.fill((14, 18, 25))
     
     if shm_ctx is not None:
@@ -7786,10 +8512,10 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
         pain_r = bool(idx_pr >= 0 and env.inputs[idx_pr] > 0.1)
         bird_strike = bool(hasattr(env, 'bird_attacking') and env.bird_attacking)
         
-        motor_l = float(np.mean(env.activations[blueprint.motor_l])) if len(blueprint.motor_l) > 0 else 0.0
-        motor_r = float(np.mean(env.activations[blueprint.motor_r])) if len(blueprint.motor_r) > 0 else 0.0
+        motor_l = float(getattr(env, 'motor_l', np.mean(env.activations[blueprint.motor_l]) if len(blueprint.motor_l) > 0 else 0.0))
+        motor_r = float(getattr(env, 'motor_r', np.mean(env.activations[blueprint.motor_r]) if len(blueprint.motor_r) > 0 else 0.0))
         idx_bite = getattr(blueprint, 'idx_bite', -1)
-        bite_val = float(env.activations[idx_bite]) if idx_bite >= 0 else 0.0
+        bite_val = float(getattr(env, 'bite_power', env.activations[idx_bite] if idx_bite >= 0 else 0.0))
         total_eggs = int(getattr(env, 'eggs_laid_total', 0))
 
     # Top Header Card
@@ -7875,7 +8601,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
     p3_rect = pygame.Rect(10, 674, width - 20, 296)
     draw_card_frame(dash_surface, p3_rect, "🦾 PANEL 3: MOTOR HUB (CPG OSCILLATOR, SPINAL REFLEXES & ACTUATORS)", "PORT 5558 | CPG PACEMAKER SINE WAVE | OLIGOSYNAPTIC REFLEX BYPASS")
     dash_surface.blit(sub_font.render("CPG PACEMAKER (LOCOMOTION OSCILLATOR)", True, (180, 215, 255)), (28, 712))
-    draw_oscilloscope(dash_surface, 28, 734, 260, 85, cpg_history, cpg_osc)
+    draw_oscilloscope(dash_surface, 28, 734, 260, 85, cpg_history)
     dash_surface.blit(small_font.render(f"Period: {cpg_period} Ticks | Phase: {cpg_phase % (2*math.pi):.2f} rad", True, (140, 180, 220)), (28, 826))
     draw_metric_bar(dash_surface, 28, 848, 125, 14, cpg_drive_l, 0.25, (0, 240, 220), f"CPG L: {cpg_drive_l:.2f}")
     draw_metric_bar(dash_surface, 163, 848, 125, 14, cpg_drive_r, 0.25, (0, 240, 220), f"CPG R: {cpg_drive_r:.2f}")
@@ -7901,7 +8627,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, hei
     # Footer Hotkeys
     dash_surface.blit(small_font.render("Hotkeys:  [3 / P] Toggle 3-Panel vs Network  |  [V] Retinotopic Mode  |  [F] Fast Sim  |  [ESC] Exit", True, (130, 150, 180)), (20, 978))
 
-def render_shm_arena(sim_surface, shm_ctx, slot, env_blueprint, blueprint):
+def render_shm_arena(sim_surface, shm_ctx, slot, env_blueprint):
     sim_surface.fill((20, 24, 32))
     arena_rect = pygame.Rect(10, 10, int(env_blueprint.width - 20), int(env_blueprint.height - 20))
     pygame.draw.rect(sim_surface, (60, 70, 90), arena_rect, 4, border_radius=10)
@@ -7948,7 +8674,7 @@ def render_shm_arena(sim_surface, shm_ctx, slot, env_blueprint, blueprint):
         night_surf.fill((0, 0, 20, darkness))
         sim_surface.blit(night_surf, (0, 0))
 
-def render_shm_fallback_dashboard(dash_surface, shm_ctx, slot, env_blueprint, blueprint):
+def render_shm_fallback_dashboard(dash_surface, shm_ctx, slot):
     dash_surface.fill((16, 20, 28))
     f_title = get_cached_font(20, bold=True)
     f_sub = get_cached_font(14)
@@ -7957,7 +8683,7 @@ def render_shm_fallback_dashboard(dash_surface, shm_ctx, slot, env_blueprint, bl
     dash_surface.blit(f_sub.render(f"Tick: {int(sensory[0])} | Health: {sensory[6]:.1f}% | Stomach: {sensory[5]:.1f}", True, (200, 220, 255)), (20, 55))
     dash_surface.blit(f_sub.render("Press [3] or [P] to view Three-Panel Anatomical Display", True, (100, 255, 180)), (20, 90))
 
-def run_shm_monitor(client_id, blueprint, env_blueprint, args, screen, sim_surface, dash_surface, clock):
+def run_shm_monitor(client_id, blueprint, env_blueprint, screen, sim_surface, dash_surface, clock):
     print("=========================================================")
     print(f"🛰️ ATTACHING ZERO-COPY SHM FORENSIC MONITOR [ID #{client_id}]")
     print("=========================================================")
@@ -7999,17 +8725,17 @@ def run_shm_monitor(client_id, blueprint, env_blueprint, args, screen, sim_surfa
                     best_tick = t
                     best_slot = s
 
-            render_shm_arena(sim_surface, shm_ctx, best_slot, env_blueprint, blueprint)
+            render_shm_arena(sim_surface, shm_ctx, best_slot, env_blueprint)
 
             if show_three_panel:
                 draw_three_panel_anatomical_display(
                     dash_surface, env=None, blueprint=blueprint,
-                    width=int(env_blueprint.width), height=int(env_blueprint.height),
+                    width=int(env_blueprint.width),
                     shm_ctx=shm_ctx, shm_slot=best_slot,
                     cpg_history=cpg_wave_history
                 )
             else:
-                render_shm_fallback_dashboard(dash_surface, shm_ctx, best_slot, env_blueprint, blueprint)
+                render_shm_fallback_dashboard(dash_surface, shm_ctx, best_slot)
 
             screen.blit(sim_surface, (0, 0))
             screen.blit(dash_surface, (int(env_blueprint.width), 0))
@@ -8100,7 +8826,7 @@ def run_main_visualizer():
                 elif event.key == pygame.K_e:
                     ISO_ORBIT_ANGLE = (ISO_ORBIT_ANGLE + 90) % 360
                     print(f"🔄 Isometric Orbit -> {ISO_ORBIT_ANGLE}°")
-        is_dead, death_reason, meal_triggered, bird_attacking = env.step(fast_mode=fast_mode)
+        is_dead, death_reason, meal_triggered, _ = env.step(fast_mode=fast_mode)
         dyn_mutation = curriculum.get_active_mutation_rate(TARGET_TIER) 
 
         cpg_period = getattr(env, 'cpg_period', 16)
@@ -8134,8 +8860,7 @@ def run_main_visualizer():
                 if env.frames_lived % 10 == 0:
                     f.write(f"[Gen {generation} | Frame {env.frames_lived:04d}] --- DEEP STATE DUMP ---\n")
 
-                    active_inputs = np.where(env.inputs > 0)[0]               
-                    foods_str = ", ".join([f"{fx:.1f}" for fx in env.foods_x])
+                    active_inputs = np.where(env.inputs > 0)[0]
 
 
                     # ---> NEW: Extract Chemical States <---
@@ -8167,7 +8892,7 @@ def run_main_visualizer():
       Vesicles     : Avg {np.mean(env.vesicles):.2f} / {env.max_vesicle_pool:.2f} / 1.00 | Min: {np.min(env.vesicles):.2f}
       Calcium (STP): Avg {np.mean(env.calcium):.3f} | Max: {np.max(env.calcium):.3f} | Max: {np.max(env.calcium):.3f}   <-- Working Memory
       Activations  : {np.sum(env.activations > 0.5)}/{blueprint.num_neurons} nodes firing | Max Signal: {np.max(env.activations):.4f}
-      Traces       : Mean: {np.mean(env.traces):.4f} | Max: {np.max(env.traces):.4f}
+      Traces       : Mean: {np.mean(env.node_traces):.4f} | Max: {np.max(env.node_traces):.4f}
       Sleep Tags   : Mean: {np.mean(env.synaptic_tags):.4f} | Max: {np.max(env.synaptic_tags):.4f}
       Health       : Min: {np.min(env.neuron_health):.4f} | Max: {np.max(env.neuron_health):.4f} | Dead: {np.sum(env.neuron_health <= 0)}/{blueprint.num_neurons}
       Astro Demands: [f"{astro_demands_str}" for dom in blueprint.astrocyte_domains]
@@ -8197,8 +8922,8 @@ def run_main_visualizer():
                     f.write("-" * 50 + "\n")
 
                 if meal_triggered:
-                    decay_val = env.physio_dna[IDX_DECAY]
-                    lr_val = env.physio_dna[IDX_LEARN_RATE]
+                    decay_val = env.physio_dna[1]  # Dopamine Decay Tax
+                    lr_val = env.physio_dna[0]     # Hebbian Learning Rate
                     f.write(f"[Frame {env.frames_lived}] 🟢 MEAL TRIGGERED! Stomach -> {env.max_stomach:.1f} | Applied Tax: {decay_val:.4f} | LR: {lr_val:.4f}\n")
 
                 if len(env.neurogenesis_events) > 0:
@@ -8348,7 +9073,7 @@ def run_main_visualizer():
             if SHOW_THREE_PANEL:
                 draw_three_panel_anatomical_display(
                     dash_surface, env=env, blueprint=blueprint,
-                    width=int(env_blueprint.width), height=int(env_blueprint.height),
+                    width=int(env_blueprint.width),
                     cpg_history=cpg_wave_history
                 )
             else:
@@ -8426,7 +9151,7 @@ def run_main_visualizer():
 if __name__ == "__main__":
     if args.shm_monitor is not None:
         run_shm_monitor(
-            client_id=args.shm_monitor, blueprint=blueprint, env_blueprint=env_blueprint, args=args,
+            client_id=args.shm_monitor, blueprint=blueprint, env_blueprint=env_blueprint,
             screen=screen, sim_surface=sim_surface, dash_surface=dash_surface, clock=clock
         )
         sys.exit(0)
@@ -8448,7 +9173,6 @@ import statistics
 import numpy as np
 import multiprocessing as mp
 import fcntl
-import math
 
 from systems.evolution_engine import UniversalEvolutionEngine
 from systems.state_manager import save_and_log_state, load_or_initialize_state, resolve_lineage_seed
@@ -8699,7 +9423,7 @@ class UniversalEvolutionEngine:
             raw_domains = getattr(bp, 'astrocyte_domains', [])
             flat_nodes = []
             new_offsets = [0]
-            for d_idx, d_nodes in enumerate(raw_domains):
+            for d_nodes in raw_domains:
                 valid_nodes = [int(n) for n in d_nodes if 0 <= int(n) < n_count]
                 flat_nodes.extend(valid_nodes)
                 new_offsets.append(len(flat_nodes))
@@ -8787,7 +9511,7 @@ class UniversalEvolutionEngine:
         sanitize_blueprint_buffers(blueprint)
 
         if curriculum and hasattr(curriculum, 'tiers'):
-            for t_id, tier_obj in curriculum.tiers.items():
+            for tier_obj in curriculum.tiers.values():
                 if hasattr(tier_obj, 'unlocked_nodes'):
                     tier_obj.unlocked_nodes = [n for n in tier_obj.unlocked_nodes if 0 <= n < num_neurons]
                 if hasattr(tier_obj, 'tier_mask'):
@@ -8823,7 +9547,7 @@ class UniversalEvolutionEngine:
                 d_count = len(getattr(bp, 'astrocyte_domains', [])) or getattr(bp, 'num_domains', num_domains)
 
                 # Ensure neuron-sized arrays strictly match n_count (e.g. 1024)
-                for buf_name in ['activations', 'inputs', 'calcium', 'vesicles', 'traces', 'node_traces',
+                for buf_name in ['activations', 'inputs', 'calcium', 'vesicles', 'node_traces',
                                  'allowed_node_mask', 'resurrected_nodes', 'resurrected_domains',
                                  'refractory_timers', 'node_to_domain', 'signals', 'neuron_fatigue',
                                  'metabolic_waste', 'neuron_health']:
@@ -9240,7 +9964,6 @@ FILE: systems/simulator.py
 import numpy as np
 import random
 import math
-import os
 from numba import njit
 from numba.typed import List
 
@@ -9250,8 +9973,7 @@ from core.physics_engine import (
     physics_step, 
     step_predators, 
     step_bots, 
-    calculate_ambient_temp, 
-    calculate_thermal_sensors
+    calculate_ambient_temp
 )
 from core.physiology_engine import (
     brain_step, 
@@ -9312,14 +10034,11 @@ def fast_physics_step(
     hot_sensor_indices, cold_sensor_indices,
 
     # --- 3. Brain Dynamic State ---
-    activations, weights, inputs, calcium, vesicles, traces, node_traces,
+    activations, weights, inputs, calcium, vesicles, node_traces,
     astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
     allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
     refractory_timers, node_to_domain, signals, node_signs, neuron_fatigue, synaptic_tags,
     csr_indices, csr_indptr, csc_indices, csc_indptr,
-
-    # --- 4. Logging ---
-    neurogenesis_events,
 
     # --- 5. Blueprint Constants ---
     num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
@@ -9341,8 +10060,7 @@ def fast_physics_step(
     adenosine_pool, metabolic_waste, idx_pain_int,
     idx_eye_l, idx_eye_r, vlpo_state, idx_cpg_pacemaker, idx_stomach_cramp,
     idx_touch_l, idx_touch_r, idx_pain_l, idx_pain_r,
-    idx_smell_food_l_1, idx_smell_food_l_2, idx_smell_food_r_1, idx_smell_food_r_2,
-    idx_smell_bird_l_1, idx_smell_bird_r_2, motor_domain_mask,
+    motor_domain_mask,
     p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, p_cpg_period, 
     neuron_type, distance_buffer, r_max, node_biophysics_type,
     vesicular_zinc,
@@ -9356,7 +10074,14 @@ def fast_physics_step(
     # Phase 5.6 Sleep-Wake & Satiety
     rem_ach=None, satiety_cck=None, satiety_leptin=None, satiety_ghrelin=None, a1_receptors=None,
     fear_domains_mask=None,
-    nitric_oxide=None
+    nitric_oxide=None,
+    visual_domains_mask=None,
+    abgc_domains_mask=None,
+    dg_domains_mask=None,
+    phylogenetic_mask=None,
+    ecb_2ag=None,
+    domain_ip3=None,
+    domain_lactate=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -9381,29 +10106,27 @@ def fast_physics_step(
     
     step_bots(
         bots_active, bots_x, bots_y, bots_vx, bots_vy, 
-        bots_state, bots_timer, bots_health, bots_speed,
+        bots_state, bots_timer, bots_speed,
         foods_x, foods_y, foods_active, 
         birds_x, birds_y, birds_active,
         env_width, env_height, ambient_temp, env_params[1]
     )
 
     p_embryo = physio_dna[18]
-    p_juv = physio_dna[19]
 
     (
         is_dead, death_reason_code, meal_triggered,
         touch_l, touch_r, pain_l, pain_r, _unused_bird_attacking,
         eye_l_activation, eye_r_activation, sun_x, sun_y, sun_intensity, inputs
     ) = physics_step(
-        fast_mode, frames_lived,
+        frames_lived,
         motor_l, motor_r,
         worm_x, worm_y, worm_angle, stomach, max_stomach, worm_health,
         foods_x, foods_y, foods_active,
-        birds_active, birds_x, birds_y,
-        birds_vx, birds_vy, birds_state, birds_timer,
+        birds_active, birds_x, birds_y, birds_state,
         bots_active, bots_x, bots_y,
         env_width, env_height, max_life_frames,
-        env_params, speed_array, sun_intensity,
+        env_params, sun_intensity,
         inputs,
         head_radius,
         food_sensor_nodes, food_sensor_angles, food_sensor_radii,
@@ -9422,10 +10145,28 @@ def fast_physics_step(
     else:
         inputs[idx_cpg_pacemaker] = 0.0
 
-    stomach_ratio = (stomach[0] / max_stomach) * 100.0
-    inputs[idx_hunger_hypothalamus] = 1.0 if stomach_ratio < 20.0 else 0.0
-    inputs[idx_sated] = 1.0 if stomach_ratio > 80.0 else 0.0
-    inputs[idx_stomach_cramp] = 1.0 if stomach_ratio < 5.0 else 0.0
+    stomach_ratio = max(0.0, min(1.0, stomach[0] / max_stomach))
+
+    # 1. Gastric Ghrelin / Vagal Empty-Signal (ramps up below 45% stomach, saturates at <= 15%)
+    if idx_hunger_hypothalamus >= 0:
+        if stomach_ratio < 0.45:
+            inputs[idx_hunger_hypothalamus] = min(1.0, (0.45 - stomach_ratio) / 0.30)
+        else:
+            inputs[idx_hunger_hypothalamus] = 0.0
+
+    # 2. Vagal Stretch / Gastric Distension Receptor (ramps up above 50% stomach, saturates at >= 85%)
+    if idx_sated >= 0:
+        if stomach_ratio > 0.50:
+            inputs[idx_sated] = min(1.0, (stomach_ratio - 0.50) / 0.35)
+        else:
+            inputs[idx_sated] = 0.0
+
+    # 3. Acute Ischemic / Agonal Gastric Cramp Nociceptor (ramps up below 10%, saturates at <= 2%)
+    if idx_stomach_cramp >= 0:
+        if stomach_ratio < 0.10:
+            inputs[idx_stomach_cramp] = min(1.0, (0.10 - stomach_ratio) / 0.08)
+        else:
+            inputs[idx_stomach_cramp] = 0.0
         
     has_tactile_array = (len(tactile_sensor_nodes) > 0 and tactile_sensor_nodes[0] >= 0)
     if not has_tactile_array:
@@ -9450,23 +10191,27 @@ def fast_physics_step(
 
     # Ascending Spinothalamic Tract (Bifurcated Nociceptive Routing Branch 2: Amygdala Trauma Encoding)
     spinothalamic_pain = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
-    if spinothalamic_pain > 0.0:
-        if idx_amygdala_cea >= 0:
-            inputs[idx_amygdala_cea] = max(inputs[idx_amygdala_cea], spinothalamic_pain)
-        if idx_amygdala_bla >= 0:
-            inputs[idx_amygdala_bla] = min(1.0, inputs[idx_amygdala_bla] + (0.5 * spinothalamic_pain))
+    if idx_amygdala_cea >= 0:
+        inputs[idx_amygdala_cea] = spinothalamic_pain
+    if idx_amygdala_bla >= 0:
+        inputs[idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
 
     if meal_triggered:
         if satiety_cck is not None:
             satiety_cck[0] = min(1.0, satiety_cck[0] + 0.35)
-        orexin_level = max(0.0, 1.0 - (stomach[0] / max_stomach))
+        if satiety_ghrelin is not None and satiety_leptin is not None:
+            orexin_level = max(0.0, min(1.0, (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35)))
+        elif idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus] and neuron_health[idx_hunger_hypothalamus] > 0.0:
+            orexin_level = max(0.0, min(1.0, calcium[idx_hunger_hypothalamus] / 0.90))
+        else:
+            orexin_level = 0.0
         desperation_multiplier = 1.0 + (orexin_level * 2.0)
         dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
 
     brain_dead = brain_step(
-        fast_mode, frames_lived,
+        frames_lived,
         activations, weights, inputs, neuron_health,
-        calcium, vesicles, traces, node_traces,
+        calcium, vesicles, node_traces,
         astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin, 
         stomach, max_stomach,
         allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
@@ -9479,7 +10224,6 @@ def fast_physics_step(
         node_biophysics_type,
         vesicular_zinc,
         sac_ach, sac_gaba,
-        neurogenesis_events,
         num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
         gaba_atp_tax, calcium_spike, calcium_decay,
         vesicle_depletion_rate, vesicle_recovery_rate,
@@ -9488,15 +10232,23 @@ def fast_physics_step(
         physio_dna, 
         flat_anatomy_mask, flat_tier_mask,
         protected_nodes_mask, neuro_domains_mask,
-        idx_hunger_hypothalamus, idx_amygdala_bla, idx_amygdala_cea, idx_sated, 
+        idx_hunger_hypothalamus, idx_amygdala_cea, idx_sated, 
         idx_eye_l, idx_eye_r,
         vlpo_state, idx_pain_l, idx_pain_r, idx_pain_int, 
         motor_domain_mask,
-        p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, 
+        p_coma_thresh, p_toxic_thresh, p_sleep_thresh, 
         circadian_phase, idx_scn, hot_sensor_indices, cold_sensor_indices,
         rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
         fear_domains_mask,
-        nitric_oxide
+        nitric_oxide,
+        idx_stomach_cramp,
+        visual_domains_mask,
+        abgc_domains_mask,
+        dg_domains_mask,
+        idx_bite,
+        ecb_2ag,
+        domain_ip3,
+        domain_lactate
     )
 
     if vlpo_state[0] == 1:
@@ -9504,10 +10256,16 @@ def fast_physics_step(
             worm_health[0] = min(100.0, worm_health[0] + 0.05)
             stomach[0] = max(0.0, stomach[0] - 0.1)
 
+    is_awake_motor = (vlpo_state[0] == 0)
     total_muscle_exertion = 0.0
     for idx in range(len(motor_nodes)):
         m_node = motor_nodes[idx]
-        total_muscle_exertion += abs(activations[m_node])
+        if is_awake_motor and allowed_node_mask[m_node] and neuron_health[m_node] > 0.0:
+            twitch_onset = (0.65 if refractory_timers[m_node] == 0.0 else 0.22) * abs(activations[m_node])
+            m_tension = min(1.0, max(calcium[m_node] / 0.90, twitch_onset))
+        else:
+            m_tension = 0.0
+        total_muscle_exertion += m_tension
 
     MUSCLE_ATP_COST = 0.5 
     stomach[0] = max(0.0, stomach[0] - (total_muscle_exertion * MUSCLE_ATP_COST))
@@ -9560,7 +10318,10 @@ def fast_physics_step(
     is_cognitively_dead = (cog_active_count <= 1)
 
     if len(coma_counter) > 1:
-        if not is_asleep and is_motionless and is_cognitively_dead:
+        if frames_lived < int(p_embryo):
+            # Embryonic grace period: incubating egg is exempt from catatonic coma
+            coma_counter[1] = 0
+        elif not is_asleep and is_motionless and is_cognitively_dead:
             coma_counter[1] += 1
             if coma_counter[1] > (p_coma_thresh * 2):
                 is_dead = True
@@ -9569,7 +10330,11 @@ def fast_physics_step(
             if speed_array[0] >= 0.1 or cog_active_count > 1 or is_asleep:
                 coma_counter[1] = 0
 
-    if frames_lived == int(p_embryo):
+    # Stage 2 Motility Audit (The Sin of Sloth):
+    # Evaluated 150 frames post-hatching to allow the newly hatched juvenile
+    # to crawl off the spawn site and explore the arena floor.
+    motility_eval_frame = int(p_embryo) + 150
+    if frames_lived == motility_eval_frame:
         dist_from_spawn = math.sqrt((worm_x[0] - spawn_x[0])**2 + (worm_y[0] - spawn_y[0])**2)
         if dist_from_spawn < 5.0:
             is_dead = True
@@ -9577,22 +10342,45 @@ def fast_physics_step(
 
     next_motor_l = 0.0
     for m in motor_l_indices:
-        damping = max(0.0, 1.0 - (serotonin[node_to_domain[m]] * 0.5))
-        next_motor_l += activations[m] * damping
+        if is_awake_motor and allowed_node_mask[m] and neuron_health[m] > 0.0:
+            twitch_onset = (0.65 if refractory_timers[m] == 0.0 else 0.22) * activations[m]
+            m_tension = min(1.0, max(calcium[m] / 0.90, twitch_onset))
+        else:
+            m_tension = 0.0
+        next_motor_l += m_tension
 
     next_motor_r = 0.0
     for m in motor_r_indices:
-        damping = max(0.0, 1.0 - (serotonin[node_to_domain[m]] * 0.5))
-        next_motor_r += activations[m] * damping
+        if is_awake_motor and allowed_node_mask[m] and neuron_health[m] > 0.0:
+            twitch_onset = (0.65 if refractory_timers[m] == 0.0 else 0.22) * activations[m]
+            m_tension = min(1.0, max(calcium[m] / 0.90, twitch_onset))
+        else:
+            m_tension = 0.0
+        next_motor_r += m_tension
+
+    # Intrinsic CPG Undulatory Locomotion (Exploratory Foraging Drive)
+    # When awake post-hatching, the Central Pattern Generator pacemaker drives alternating
+    # left-right undulatory thrust, enabling exploratory foraging across the matte arena floor.
+    if is_awake_motor and frames_lived >= int(p_embryo) and idx_cpg_pacemaker >= 0:
+        if allowed_node_mask[idx_cpg_pacemaker] and neuron_health[idx_cpg_pacemaker] > 0.0:
+            cpg_act = activations[idx_cpg_pacemaker]
+            if cpg_act > 0.01:
+                p_period = float(max(2, p_cpg_period))
+                cpg_phase = math.sin(frames_lived * (2.0 * math.pi / p_period))
+                cpg_undulation = cpg_act * 0.28
+                next_motor_l += max(0.0, cpg_undulation * (0.5 + 0.5 * cpg_phase))
+                next_motor_r += max(0.0, cpg_undulation * (0.5 - 0.5 * cpg_phase))
 
     next_bite_power = 0.0
     if has_bite_actuator:
-        next_bite_power = activations[idx_bite] * bite_force
+        if is_awake_motor and allowed_node_mask[idx_bite] and neuron_health[idx_bite] > 0.0:
+            bite_twitch = (0.65 if refractory_timers[idx_bite] == 0.0 else 0.22) * activations[idx_bite]
+            bite_tension = min(1.0, max(calcium[idx_bite] / 0.90, bite_twitch))
+        else:
+            bite_tension = 0.0
+        next_bite_power = bite_tension * bite_force
     else:
         next_bite_power = 1.0
-
-    if satiety_cck is not None:
-        next_bite_power *= max(0.2, 1.0 - (satiety_cck[0] * 0.6))
 
     return (
         is_dead, death_reason_code, meal_triggered, 
@@ -9620,12 +10408,11 @@ def run_amortized_headless_kernel(
     bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii,
     bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
     hot_sensor_indices, cold_sensor_indices,
-    activations, weights, inputs, calcium, vesicles, traces, node_traces,
+    activations, weights, inputs, calcium, vesicles, node_traces,
     astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
     allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
     refractory_timers, node_to_domain, signals, node_signs, neuron_fatigue, synaptic_tags,
     csr_indices, csr_indptr, csc_indices, csc_indptr,
-    neurogenesis_events,
     num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
     gaba_atp_tax, calcium_spike, calcium_decay,
     vesicle_depletion_rate, vesicle_recovery_rate,
@@ -9639,8 +10426,7 @@ def run_amortized_headless_kernel(
     adenosine_pool, metabolic_waste, idx_pain_int,
     idx_eye_l, idx_eye_r, vlpo_state, idx_cpg_pacemaker, idx_stomach_cramp,
     idx_touch_l, idx_touch_r, idx_pain_l, idx_pain_r,
-    idx_smell_food_l_1, idx_smell_food_l_2, idx_smell_food_r_1, idx_smell_food_r_2,
-    idx_smell_bird_l_1, idx_smell_bird_r_1, motor_domain_mask,
+    motor_domain_mask,
     p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh, worm_cpg,
     neuron_type, distance_buffer, r_max, node_biophysics_type,
     vesicular_zinc, sac_ach, sac_gaba,
@@ -9653,7 +10439,12 @@ def run_amortized_headless_kernel(
     min_x, max_x, min_y, max_y,
     food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown,
     fear_domains_mask=None,
-    nitric_oxide=None
+    nitric_oxide=None,
+    visual_domains_mask=None,
+    abgc_domains_mask=None,
+    dg_domains_mask=None,
+    phylogenetic_mask=None,
+    ecb_2ag=None
 ):
     steps_executed = 0
     is_dead = False
@@ -9687,13 +10478,12 @@ def run_amortized_headless_kernel(
             bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
             hot_sensor_indices, cold_sensor_indices,
             activations, weights, inputs, calcium, vesicles,
-            traces, node_traces, astrocyte_gaba, ambient_gaba, dopamine,
+            node_traces, astrocyte_gaba, ambient_gaba, dopamine,
             serotonin, norepinephrine, acetylcholine, melatonin,
             allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
             refractory_timers, node_to_domain, signals, node_signs,
             neuron_fatigue, synaptic_tags,
             csr_indices, csr_indptr, csc_indices, csc_indptr,
-            neurogenesis_events,
             num_neurons, max_astrocyte_gaba, gaba_recovery_rate,
             gaba_atp_tax, calcium_spike, calcium_decay,
             vesicle_depletion_rate, vesicle_recovery_rate,
@@ -9707,8 +10497,7 @@ def run_amortized_headless_kernel(
             adenosine_pool, metabolic_waste, idx_pain_int,
             idx_eye_l, idx_eye_r, vlpo_state, idx_cpg_pacemaker, idx_stomach_cramp,
             idx_touch_l, idx_touch_r, idx_pain_l, idx_pain_r,
-            idx_smell_food_l_1, idx_smell_food_l_2, idx_smell_food_r_1, idx_smell_food_r_2,
-            idx_smell_bird_l_1, idx_smell_bird_r_1, motor_domain_mask,
+            motor_domain_mask,
             p_coma_thresh, p_seiz_thresh, p_toxic_thresh, p_sleep_thresh,
             worm_cpg, neuron_type, distance_buffer, r_max,
             node_biophysics_type,
@@ -9720,7 +10509,14 @@ def run_amortized_headless_kernel(
             bite_power, has_bite_actuator, idx_bite, bite_force,
             rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors,
             fear_domains_mask,
-            nitric_oxide
+            nitric_oxide,
+            visual_domains_mask,
+            abgc_domains_mask,
+            dg_domains_mask,
+            phylogenetic_mask,
+            ecb_2ag,
+            domain_ip3,
+            domain_lactate
         )
 
         if meal_triggered:
@@ -9743,7 +10539,7 @@ def run_amortized_headless_kernel(
             syncytium_step(
                 num_domains, syncytium_adjacency,
                 dopamine, serotonin, norepinephrine, acetylcholine,
-                ambient_gaba, adenosine_pool,
+                adenosine_pool,
                 stomach, max_stomach, vlpo_state,
                 6,
                 domain_calcium, p_seiz_thresh,
@@ -9752,9 +10548,10 @@ def run_amortized_headless_kernel(
 
         # Stage 1 Culmination: The Harrowing
         if current_frame == int(p_emb):
-            pruned_count, surviving_count = apply_the_harrowing(
+            pruned_count, _ = apply_the_harrowing(
                 num_neurons, weights, synaptic_tags, node_traces,
-                protected_nodes_mask, 0.05, 0.04
+                protected_nodes_mask, 0.05, 0.04,
+                phylogenetic_mask=phylogenetic_mask
             )
             if pruned_count > 0:
                 compile_sparse_matrices_numba(
@@ -9852,12 +10649,14 @@ class WormEnvironment:
         self.worm_decay = self.physio_dna[1]
         self.worm_cpg = max(1, int(self.physio_dna[2]))
         self.starting_yolk = starting_yolk
+        self.brain_damage_threshold = 0.20
         self.neuron_fatigue = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.synaptic_tags = np.zeros(self.blueprint.num_neurons * self.blueprint.num_neurons, dtype=np.float64)
         self.vesicular_zinc = np.ones(self.blueprint.num_neurons, dtype=np.float64)
         self.sac_ach = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.sac_gaba = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.nitric_oxide = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
+        self.ecb_2ag = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
         self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
@@ -9893,7 +10692,7 @@ class WormEnvironment:
         # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
         self.rem_ach = np.zeros(1, dtype=np.float64)
         self.satiety_cck = np.zeros(1, dtype=np.float64)
-        self.satiety_leptin = np.full(1, max(0.0, min(1.0, self.starting_yolk / self.max_stomach)), dtype=np.float64)
+        self.satiety_leptin = np.full(1, 0.5, dtype=np.float64)
         self.satiety_ghrelin = np.zeros(1, dtype=np.float64)
         self.a1_receptors = np.zeros(nd, dtype=np.float64)
 
@@ -9949,7 +10748,6 @@ class WormEnvironment:
         tier_mask_2d = np.outer(self.allowed_node_mask, self.allowed_node_mask)
         self.flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
 
-        self.traces = np.zeros(blueprint.num_neurons, dtype=np.float64)
         self.neuron_health = np.ones(self.blueprint.num_neurons, dtype=np.float64)
         for i in range(blueprint.num_neurons):
             if not self.allowed_node_mask[i]:
@@ -10046,7 +10844,7 @@ class WormEnvironment:
         self.initial_weights = self.weights.copy()
 
         # 1. Execute Embryonic Pcdh-gamma Homophilic Culling with Phylogenetic Protection
-        culled_nodes = apply_pcdh_culling(
+        self.embryonic_culled_count = apply_pcdh_culling(
             self.blueprint.num_neurons,
             self.weights,
             self.neuron_health,
@@ -10100,7 +10898,7 @@ class WormEnvironment:
         # 1. Execute Embryonic Pcdh-gamma Homophilic Culling with Phylogenetic Protection
         self.neuron_health.fill(1.0)
         self.neuron_health[~self.allowed_node_mask] = 0.0
-        apply_pcdh_culling(
+        self.embryonic_culled_count = apply_pcdh_culling(
             self.blueprint.num_neurons,
             self.weights,
             self.neuron_health,
@@ -10122,7 +10920,6 @@ class WormEnvironment:
         self.signals.fill(0.0)
         self.raw_activation.fill(0.0)
         self.calcium.fill(0.0)
-        self.traces.fill(0.0)
         self.node_traces.fill(0.0)
         self.metabolic_waste.fill(0.0)
         self.neuron_fatigue.fill(0.0)
@@ -10132,12 +10929,12 @@ class WormEnvironment:
         self.sac_ach.fill(0.0)
         self.sac_gaba.fill(0.0)
         self.nitric_oxide.fill(0.0)
+        self.ecb_2ag.fill(0.0)
         self.resurrected_nodes.fill(False)
         self.resurrected_domains.fill(0)
         self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
 
         # Biochemical Astrocyte Domains
-        nd = self.num_domains
         self.astrocyte_gaba.fill(self.max_astrocyte_gaba)
         self.ambient_gaba.fill(0.0)
         self.adenosine_pool.fill(0.0)
@@ -10160,7 +10957,7 @@ class WormEnvironment:
         self.circadian_phase.fill(0.0)
         self.rem_ach.fill(0.0)
         self.satiety_cck.fill(0.0)
-        self.satiety_leptin.fill(max(0.0, min(1.0, self.starting_yolk / self.max_stomach)))
+        self.satiety_leptin.fill(0.5)
         self.satiety_ghrelin.fill(0.0)
 
         # Kinematics and spawn position
@@ -10255,7 +11052,7 @@ class WormEnvironment:
         matured_eggs_count = 0
         egg_cooldown = self.egg_cooldown
 
-        chunk_size = 20 if diag_logger is not None else max_frames
+        chunk_size = 20 if diag_logger is not None else 100
 
         while not self.is_dead and self.frames_lived < max_frames:
             steps_to_run = min(chunk_size, max_frames - self.frames_lived)
@@ -10280,13 +11077,12 @@ class WormEnvironment:
                 self.blueprint.bots_sensor_nodes, self.blueprint.bots_sensor_angles, self.blueprint.bots_sensor_radii,
                 self.blueprint.hot_sensor_indices, self.blueprint.cold_sensor_indices,
                 self.activations, self.weights, self.inputs, self.calcium, self.vesicles,
-                self.traces, self.node_traces, self.astrocyte_gaba, self.ambient_gaba, self.dopamine,
+                self.node_traces, self.astrocyte_gaba, self.ambient_gaba, self.dopamine,
                 self.serotonin, self.norepinephrine, self.acetylcholine, self.melatonin,
                 self.allowed_node_mask, self.resurrected_nodes, self.resurrected_domains, self.coma_counter,
                 self.refractory_timers, self.node_to_domain, self.signals, self.blueprint.node_signs,
                 self.neuron_fatigue, self.synaptic_tags,
                 self.csr_indices, self.csr_indptr, self.csc_indices, self.csc_indptr,
-                self.neurogenesis_events,
                 self.blueprint.num_neurons, self.max_astrocyte_gaba, self.blueprint.gaba_recovery_rate,
                 self.blueprint.gaba_atp_tax, self.blueprint.calcium_spike, self.blueprint.calcium_decay,
                 self.blueprint.vesicle_depletion_rate, self.blueprint.vesicle_recovery_rate,
@@ -10300,8 +11096,7 @@ class WormEnvironment:
                 self.adenosine_pool, self.metabolic_waste, self.blueprint.idx_pain_int,
                 self.blueprint.idx_eye_l, self.blueprint.idx_eye_r, self.vlpo_state, self.blueprint.idx_cpg_pacemaker, self.blueprint.idx_stomach_cramp,
                 self.blueprint.idx_touch_l, self.blueprint.idx_touch_r, self.blueprint.idx_pain_l, self.blueprint.idx_pain_r,
-                self.blueprint.idx_smell_food_l_1, self.blueprint.idx_smell_food_l_2, self.blueprint.idx_smell_food_r_1, self.blueprint.idx_smell_food_r_2,
-                self.blueprint.idx_smell_bird_l_1, self.blueprint.idx_smell_bird_r_1, self.blueprint.motor_domain_mask,
+                self.blueprint.motor_domain_mask,
                 self.blueprint.coma_threshold, self.blueprint.seizure_threshold, self.blueprint.toxic_threshold, self.blueprint.sleep_threshold,
                 self.worm_cpg, self.blueprint.neuron_type, self.blueprint.distance_buffer, self.blueprint.r_max,
                 self.blueprint.node_biophysics_type,
@@ -10318,13 +11113,24 @@ class WormEnvironment:
                 min_x, max_x, min_y, max_y,
                 food_eaten_count, bird_attack_count, matured_eggs_count, egg_cooldown,
                 self.blueprint.fear_domains_mask,
-                self.nitric_oxide
+                self.nitric_oxide,
+                getattr(self.blueprint, 'visual_domains_mask', None),
+                getattr(self.blueprint, 'abgc_domains_mask', None),
+                getattr(self.blueprint, 'dg_domains_mask', None),
+                self.phylogenetic_mask,
+                self.ecb_2ag
             )
 
             self.frames_lived += steps_done
             self.is_dead = is_dead
             self.death_reason_code = death_code
             self.egg_cooldown = egg_cooldown
+
+            # Catastrophic neurodegeneration: terminate early if heavily brain damaged
+            if not self.is_dead and self.active_neuron_health_mean < self.brain_damage_threshold:
+                self.is_dead = True
+                self.death_reason_code = 7
+                break
 
             if diag_logger and self.frames_lived % 20 == 0:
                 diag_logger.log_diagnostic_frame(self, self.blueprint, self.frames_lived)
@@ -10337,6 +11143,7 @@ class WormEnvironment:
             elif self.death_reason_code == 4: self.death_reason = "Brain Dead"
             elif self.death_reason_code == 5: self.death_reason = "The mind was strong, but the body was weak"
             elif self.death_reason_code == 6: self.death_reason = "Catatonic Stupor"
+            elif self.death_reason_code == 7: self.death_reason = "Heavily Brain Damaged"
             else: self.death_reason = "Unknown Matrix Glitch"
 
         # Harmonic Diminishing Returns for Food
@@ -10376,17 +11183,17 @@ class WormEnvironment:
             return float(np.mean(self.neuron_health[self.allowed_node_mask]))
         return float(np.mean(self.neuron_health))
 
-    def step_visual(self, fast_mode=True):
+    def step_visual(self):
         """Sequential in-process pipeline: Step 1 - Visual & Sensory Processing."""
         eye_l = self.blueprint.idx_eye_l if hasattr(self.blueprint, 'idx_eye_l') else 0
         eye_r = self.blueprint.idx_eye_r if hasattr(self.blueprint, 'idx_eye_r') else eye_l + 1
         return self.inputs[eye_l:eye_r + 1]
 
-    def step_cognitive(self, fast_mode=True):
+    def step_cognitive(self):
         """Sequential in-process pipeline: Step 2 - Cognitive Core Processing."""
         return self.activations
 
-    def step_motor(self, fast_mode=True):
+    def step_motor(self):
         """Sequential in-process pipeline: Step 3 - Motor Hub & Actuator Processing."""
         return self.is_dead, self.death_reason, False, False
 
@@ -10397,18 +11204,16 @@ class WormEnvironment:
         Executes unified sequential evaluation in-process, eliminating
         multi-process OS scheduling bottlenecks during evolutionary training.
         """
-        self.step_visual(fast_mode=fast_mode)
-        self.step_cognitive(fast_mode=fast_mode)
-        self.step_motor(fast_mode=fast_mode)
+        self.step_visual()
+        self.step_cognitive()
+        self.step_motor()
         return self.step(fast_mode=fast_mode)
 
     def step(self, fast_mode=True):
         if self.is_dead: 
             return self.is_dead, self.death_reason, False, False
 
-        if len(self.neurogenesis_events) > 0:
-            self.compile_sparse_matrices()
-
+        prev_resurrected = self.resurrected_nodes.copy() if not fast_mode else None
         previous_hp = self.worm_health[0]
 
         (
@@ -10432,13 +11237,12 @@ class WormEnvironment:
             self.blueprint.bots_sensor_nodes, self.blueprint.bots_sensor_angles, self.blueprint.bots_sensor_radii,
             self.blueprint.hot_sensor_indices, self.blueprint.cold_sensor_indices,
             self.activations, self.weights, self.inputs, self.calcium, self.vesicles, 
-            self.traces, self.node_traces, self.astrocyte_gaba, self.ambient_gaba, self.dopamine, 
+            self.node_traces, self.astrocyte_gaba, self.ambient_gaba, self.dopamine, 
             self.serotonin, self.norepinephrine, self.acetylcholine, self.melatonin,
             self.allowed_node_mask, self.resurrected_nodes, self.resurrected_domains, self.coma_counter, 
             self.refractory_timers, self.node_to_domain, self.signals, self.blueprint.node_signs, 
             self.neuron_fatigue, self.synaptic_tags,
             self.csr_indices, self.csr_indptr, self.csc_indices, self.csc_indptr,
-            self.neurogenesis_events,
             self.blueprint.num_neurons, self.max_astrocyte_gaba, self.blueprint.gaba_recovery_rate, 
             self.blueprint.gaba_atp_tax, self.blueprint.calcium_spike, self.blueprint.calcium_decay, 
             self.blueprint.vesicle_depletion_rate, self.blueprint.vesicle_recovery_rate, 
@@ -10452,8 +11256,7 @@ class WormEnvironment:
             self.adenosine_pool, self.metabolic_waste, self.blueprint.idx_pain_int,
             self.blueprint.idx_eye_l, self.blueprint.idx_eye_r, self.vlpo_state, self.blueprint.idx_cpg_pacemaker, self.blueprint.idx_stomach_cramp,
             self.blueprint.idx_touch_l, self.blueprint.idx_touch_r, self.blueprint.idx_pain_l, self.blueprint.idx_pain_r,
-            self.blueprint.idx_smell_food_l_1, self.blueprint.idx_smell_food_l_2, self.blueprint.idx_smell_food_r_1, self.blueprint.idx_smell_food_r_2,
-            self.blueprint.idx_smell_bird_l_1, self.blueprint.idx_smell_bird_r_1, self.blueprint.motor_domain_mask,
+            self.blueprint.motor_domain_mask,
             self.blueprint.coma_threshold, self.blueprint.seizure_threshold, self.blueprint.toxic_threshold, self.blueprint.sleep_threshold, 
             self.worm_cpg, self.blueprint.neuron_type, self.blueprint.distance_buffer, self.blueprint.r_max, 
             self.blueprint.node_biophysics_type,
@@ -10465,7 +11268,14 @@ class WormEnvironment:
             self.bite_power, self.has_bite_actuator, self.idx_bite, self.bite_force,
             self.rem_ach, self.satiety_cck, self.satiety_leptin, self.satiety_ghrelin, self.a1_receptors,
             self.blueprint.fear_domains_mask,
-            self.nitric_oxide
+            self.nitric_oxide,
+            getattr(self.blueprint, 'visual_domains_mask', None),
+            getattr(self.blueprint, 'abgc_domains_mask', None),
+            getattr(self.blueprint, 'dg_domains_mask', None),
+            self.phylogenetic_mask,
+            self.ecb_2ag,
+            self.domain_ip3,
+            self.domain_lactate
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door
@@ -10478,7 +11288,7 @@ class WormEnvironment:
             syncytium_step(
                 self.num_domains, self.blueprint.syncytium_adjacency,
                 self.dopamine, self.serotonin, self.norepinephrine, self.acetylcholine,
-                self.ambient_gaba, self.adenosine_pool,
+                self.adenosine_pool,
                 self.stomach, self.max_stomach, self.vlpo_state,
                 6,
                 self.domain_calcium, self.blueprint.seizure_threshold,
@@ -10491,14 +11301,15 @@ class WormEnvironment:
         p_emb = self.physio_dna[18]
         p_juv = self.physio_dna[19]
         if self.frames_lived == int(p_emb):
-            pruned_count, surviving_count = apply_the_harrowing(
+            pruned_count, _ = apply_the_harrowing(
                 self.blueprint.num_neurons,
                 self.weights,
                 self.synaptic_tags,
                 self.node_traces,
                 self.blueprint.protected_nodes_mask,
                 eligibility_threshold=0.05,
-                min_coordination=0.04
+                min_coordination=0.04,
+                phylogenetic_mask=self.phylogenetic_mask
             )
             if pruned_count > 0:
                 self.compile_sparse_matrices()
@@ -10514,7 +11325,12 @@ class WormEnvironment:
         REPRODUCTIVE_TAX = 0.35 * self.max_stomach
 
         MIN_MATURATION_AGE = int(p_emb + p_juv)  # Stage 3 Adult Lifecycle
-        if self.frames_lived >= MIN_MATURATION_AGE and self.stomach[0] >= SURPLUS_THRESHOLD and self.satiety_leptin[0] >= 0.70 and self.egg_cooldown <= 0:
+        intero_unlocked = (
+            (self.blueprint.idx_sated >= 0 and self.allowed_node_mask[self.blueprint.idx_sated]) or
+            (self.blueprint.idx_hunger_hypothalamus >= 0 and self.allowed_node_mask[self.blueprint.idx_hunger_hypothalamus])
+        )
+        leptin_ok = (self.satiety_leptin[0] >= 0.70) if intero_unlocked else True
+        if self.frames_lived >= MIN_MATURATION_AGE and self.stomach[0] >= SURPLUS_THRESHOLD and leptin_ok and self.egg_cooldown <= 0:
             self.stomach[0] -= REPRODUCTIVE_TAX
             self.egg_cooldown = 250  # Enforce resting period between clutches
 
@@ -10561,6 +11377,10 @@ class WormEnvironment:
         else:
             self.inputs[self.blueprint.idx_pain_int] = 0.0
 
+        if not self.is_dead and self.active_neuron_health_mean < self.brain_damage_threshold:
+            self.is_dead = True
+            self.death_reason_code = 7
+
         if self.is_dead:
             if self.death_reason_code == 0: self.death_reason = "Immortality Achieved"
             elif self.death_reason_code == 1: self.death_reason = "Paralyzed"
@@ -10569,13 +11389,14 @@ class WormEnvironment:
             elif self.death_reason_code == 4: self.death_reason = "Brain Dead"
             elif self.death_reason_code == 5: self.death_reason = "The mind was strong, but the body was weak"
             elif self.death_reason_code == 6: self.death_reason = "Catatonic Stupor"
+            elif self.death_reason_code == 7: self.death_reason = "Heavily Brain Damaged"
             else: self.death_reason = "Unknown Matrix Glitch"
 
         self.neurogenesis_events.clear()
-        if not fast_mode:
-            revived = np.where(self.resurrected_nodes)[0]
-            for idx in revived:
-                self.neurogenesis_events.append((int(idx), int(self.resurrected_domains[idx])))
+        if not fast_mode and prev_resurrected is not None:
+            newly_revived = np.where(self.resurrected_nodes & ~prev_resurrected)[0]
+            for idx in newly_revived:
+                self.neurogenesis_events.append((int(idx), int(self.resurrected_domains[idx]), int(self.frames_lived)))
 
         self.frames_lived += 1
         return self.is_dead, self.death_reason, meal_triggered, bird_attacking
@@ -10645,7 +11466,7 @@ class TelemetryLogger:
 
                 if len(domain_nodes) > 0:
                     avg_calc = float(np.mean(env.calcium[domain_nodes]))
-                    avg_trace = float(np.mean(env.traces[domain_nodes]))
+                    avg_trace = float(np.mean(env.node_traces[domain_nodes]))
                     avg_health = float(np.mean(env.neuron_health[domain_nodes]))
 
                     log_file.write(
@@ -10693,14 +11514,11 @@ class TelemetryLogger:
             living_count = int(np.sum(node_health > 0.0))
 
             # Excitotoxicity Early-Warning Risk Flag
-            is_risk = False
             risk_level = "NORMAL"
             if max_ca >= (p_apoptosis * 0.85):
-                is_risk = True
                 risk_level = "CRITICAL_CALCIUM"
                 self.excitotoxicity_warnings.append((d, d_name, max_ca, ei_ratio, "RUNAWAY_CALCIUM"))
             elif ei_ratio > 10.0 and max_ca > 0.80:
-                is_risk = True
                 risk_level = "HIGH_EI_IMBALANCE"
                 self.excitotoxicity_warnings.append((d, d_name, max_ca, ei_ratio, "HIGH_EI_IMBALANCE"))
 
@@ -10862,6 +11680,7 @@ class TelemetryLogger:
 
         return {
             "ei_metrics": ei_metrics,
+            "global_max_ca": global_max_ca,
             "gradient_metrics": grad_metrics,
             "atp_metrics": atp_metrics,
             "excitotoxicity_warnings": list(self.excitotoxicity_warnings),
@@ -11394,3 +12213,907 @@ SZ_ADOPT_EGG_HDR = struct.calcsize(FMT_ADOPT_EGG_HDR)  # 19 Bytes
 FMT_GLOBAL_STATE_HDR = '<B 4I 4f'
 SZ_GLOBAL_STATE_HDR = struct.calcsize(FMT_GLOBAL_STATE_HDR)  # 33 Bytes
 
+
+========================================
+FILE: partitions/cognitive_core.py
+========================================
+
+# partitions/cognitive_core.py
+import argparse
+import time
+import sys
+import math
+import numpy as np
+
+from models.organism import OrganismBlueprint
+from core.curriculum import Curriculum
+from core.genetics import generate_dna
+from core.physiology_engine import (
+    brain_step, 
+    syncytium_step, 
+    compile_sparse_matrices_numba,
+    apply_pcdh_culling,
+    apply_the_harrowing
+)
+from core.physics_engine import calculate_olfactory_signals, calculate_thermal_sensors
+from systems.ipc_shm import (
+    OrganismSharedMemory,
+    RING_BUFFER_DEPTH,
+    MAX_FOODS,
+    MAX_BIRDS,
+    MAX_AXON_VIS,
+    MAX_AXON_COG
+)
+
+def attach_to_gateway(client_id: int, timeout: float = 10.0) -> OrganismSharedMemory:
+    start = time.time()
+    print(f"🧠 Cognitive Core awaiting Gateway SHM for Organism #{client_id}...", end="", flush=True)
+    while time.time() - start < timeout:
+        try:
+            shm = OrganismSharedMemory(client_id=client_id, create=False)
+            print(" Connected!")
+            return shm
+        except FileNotFoundError:
+            print(".", end="", flush=True)
+            time.sleep(0.5)
+    print("\n❌ Timed out waiting for Master Gateway.")
+    sys.exit(1)
+
+def run_cognitive_core():
+    parser = argparse.ArgumentParser(description="Cognitive Core Microservice")
+    parser.add_argument('--id', type=int, default=1, help="Client organism ID.")
+    parser.add_argument('--schema', type=str, default="species_org_v7_2.json", help="Blueprint JSON path.")
+    parser.add_argument('--dna', type=str, default="", help="Optional champion DNA .npz file.")
+    parser.add_argument('--tier', type=int, default=0, help="Curriculum Tier.")
+    parser.add_argument('--axon-delay', type=int, default=2, help="Conduction delay frames from retina.")
+    args = parser.parse_args()
+
+    shm_ctx = attach_to_gateway(client_id=args.id, timeout=10.0)
+
+    # 1. Load Blueprint and Curriculum
+    print(f"📖 Loading OrganismBlueprint from {args.schema}...")
+    blueprint = OrganismBlueprint(args.schema)
+    curriculum = Curriculum(blueprint=blueprint)
+
+    num_neurons = blueprint.num_neurons
+    num_domains = blueprint.num_domains
+    num_motors = len(blueprint.motor_nodes)
+
+    # 2. DNA Initialization
+    if args.dna:
+        try:
+            dna_data = np.load(args.dna)
+            current_dna = dna_data['weights'] if 'weights' in dna_data else dna_data['dna']
+            print(f"📄 Loaded champion DNA from {args.dna}")
+        except Exception as e:
+            print(f"⚠️ Failed to load {args.dna} ({e}). Generating fresh DNA.")
+            current_dna = generate_dna(blueprint, curriculum, args.tier)
+    else:
+        current_dna = generate_dna(blueprint, curriculum, args.tier)
+        print("🌱 Generated fresh DNA.")
+
+    weights = np.abs(current_dna[:blueprint.synapse_count]).copy()
+    physio_dna = current_dna[blueprint.synapse_count:].copy()
+    worm_cpg = max(1, int(physio_dna[2]))
+    p_decay_rate = physio_dna[1]
+
+    # 3. Pre-allocate Static Biological Memory Buffers
+    activations = np.zeros(num_neurons, dtype=np.float64)
+    inputs = np.zeros(num_neurons, dtype=np.float64)
+    calcium = np.zeros(num_neurons, dtype=np.float64)
+    vesicles = np.full(num_neurons, blueprint.max_vesicle_pool, dtype=np.float64)
+    node_traces = np.zeros(num_neurons, dtype=np.float64)
+
+    astrocyte_gaba = np.full(num_domains, blueprint.max_astrocyte_gaba, dtype=np.float64)
+    ambient_gaba = np.zeros(num_domains, dtype=np.float64)
+    dopamine = np.zeros(num_domains, dtype=np.float64)
+    serotonin = np.zeros(num_domains, dtype=np.float64)
+    norepinephrine = np.zeros(num_domains, dtype=np.float64)
+    acetylcholine = np.ones(num_domains, dtype=np.float64)
+    domain_calcium = np.zeros(num_domains, dtype=np.float64)
+    domain_potassium = np.full(num_domains, 4.0, dtype=np.float64)
+    domain_lactate = np.full(num_domains, 1.5, dtype=np.float64)
+    domain_ip3 = np.zeros(num_domains, dtype=np.float64)
+    melatonin = np.zeros(1, dtype=np.float64)
+    coma_counter = np.zeros(1, dtype=np.int64)
+    refractory_timers = np.zeros(num_neurons, dtype=np.float64)
+    signals = np.zeros(num_neurons, dtype=np.float64)
+    adenosine_pool = np.zeros(num_domains, dtype=np.float64)
+    metabolic_waste = np.zeros(num_neurons, dtype=np.float64)
+    vlpo_state = np.zeros(1, dtype=np.int32)
+    stomach = np.array([1000.0], dtype=np.float64)
+    neuron_health = np.ones(num_neurons, dtype=np.float64)
+    neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
+    synaptic_tags = np.zeros(blueprint.synapse_count, dtype=np.float64)
+    vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
+    sac_ach = np.zeros(num_neurons, dtype=np.float64)
+    sac_gaba = np.zeros(num_neurons, dtype=np.float64)
+    nitric_oxide = np.zeros(num_neurons, dtype=np.float64)
+    circadian_phase = np.zeros(1, dtype=np.float64)
+    # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
+    rem_ach = np.zeros(1, dtype=np.float64)
+    satiety_cck = np.zeros(1, dtype=np.float64)
+    satiety_leptin = np.full(1, 0.5, dtype=np.float64)
+    satiety_ghrelin = np.zeros(1, dtype=np.float64)
+    a1_receptors = np.zeros(num_domains, dtype=np.float64)
+
+    resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
+    resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
+    allowed_node_mask = np.zeros(num_neurons, dtype=np.bool_)
+    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(args.tier)
+    allowed_node_mask[allowed_nodes] = True
+    tier_mask_2d = np.outer(allowed_node_mask, allowed_node_mask)
+    flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
+
+    phylogenetic_mask = np.zeros(num_neurons, dtype=np.bool_)
+    if args.tier > 0:
+        ancestor_nodes = curriculum.get_all_unlocked_nodes_up_to(args.tier - 1)
+        phylogenetic_mask[ancestor_nodes] = True
+    neuron_health[~allowed_node_mask] = 0.0
+
+    # Map node indices to astrocyte domain
+    node_to_domain = np.zeros(num_neurons, dtype=np.int32)
+    for domain_idx, nodes in enumerate(blueprint.astrocyte_domains):
+        for node in nodes:
+            node_to_domain[node] = domain_idx
+
+    # Compile Sparse CSR/CSC Matrices natively
+    csr_indices = np.zeros(blueprint.synapse_count, dtype=np.int32)
+    csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+    csc_indices = np.zeros(blueprint.synapse_count, dtype=np.int32)
+    csc_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+    culled_count = apply_pcdh_culling(
+        num_neurons,
+        weights,
+        neuron_health,
+        blueprint.distance_buffer,
+        blueprint.protected_nodes_mask,
+        blueprint.node_biophysics_type,
+        r_crowd=3.5,
+        crowd_capacity=6,
+        survival_coeff=0.08,
+        phylogenetic_mask=phylogenetic_mask
+    )
+
+    if culled_count > 0:
+        print(f"✂️ Stage 1 Pcdhγ Culling: Pruned {culled_count} overcrowded/uninnervated nodes.")
+
+    compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr)
+    print(f"✅ Sparse matrices compiled using physiology_engine.py for {num_neurons} nodes.")
+
+    local_axon_cog = np.zeros(MAX_AXON_COG, dtype=np.float64)
+    accumulated_intents = np.zeros(num_motors, dtype=np.float64)
+
+    last_processed_tick = -1
+    frames_lived = 0
+    previous_stomach = 1000.0
+
+    print("⚡ Cognitive Core operational. Sub-frame temporal loop ready.")
+
+    try:
+        while True:
+            for slot in range(RING_BUFFER_DEPTH):
+                sensory_slot = shm_ctx.sensory_ring[slot]
+                current_tick = int(sensory_slot[0])
+
+                if current_tick > last_processed_tick:
+                    last_processed_tick = current_tick
+                    # 0. Retrieve Axonal Visual Buffer with Conduction Delay (t - τ) % K
+                    delayed_slot = (current_tick - args.axon_delay) % RING_BUFFER_DEPTH
+                    axon_vis_delayed = shm_ctx.axon_vis_ring[delayed_slot]
+                    
+                    # 1. Unpack Spatial Coordinates and Sensory Scalars
+                    w_x = sensory_slot[2]
+                    w_y = sensory_slot[3]
+                    w_angle = sensory_slot[4]
+                    stomach[0] = sensory_slot[5]
+                    sun_intensity = sensory_slot[7]
+                    sun_x = sensory_slot[8]
+                    sun_y = sensory_slot[9]
+                    ambient_temp = sensory_slot[10]
+                    touch_l_b = sensory_slot[11] > 0.5
+                    touch_r_b = sensory_slot[12] > 0.5
+                    pain_l_b = sensory_slot[13] > 0.5
+                    pain_r_b = sensory_slot[14] > 0.5
+                    bird_attacking_b = sensory_slot[15] > 0.5
+                    meal_triggered_b = sensory_slot[16] > 0.5
+
+                    num_foods = int(sensory_slot[17])
+                    num_birds = int(sensory_slot[18])
+                    num_other_worms = int(sensory_slot[19])
+
+                    # Unpack Foods Array
+                    foods_x = np.zeros(num_foods, dtype=np.float64)
+                    foods_y = np.zeros(num_foods, dtype=np.float64)
+                    offset = 20
+                    for f in range(num_foods):
+                        foods_x[f] = sensory_slot[offset + (f * 2)]
+                        foods_y[f] = sensory_slot[offset + (f * 2) + 1]
+
+                    # Unpack Birds Array
+                    birds_x = np.zeros(num_birds, dtype=np.float64)
+                    birds_y = np.zeros(num_birds, dtype=np.float64)
+                    offset = 20 + (MAX_FOODS * 2)
+                    for b in range(num_birds):
+                        birds_x[b] = sensory_slot[offset + (b * 2)]
+                        birds_y[b] = sensory_slot[offset + (b * 2) + 1]
+
+                    # Unpack Other Worms Array
+                    other_worms_x = np.zeros(num_other_worms, dtype=np.float64)
+                    other_worms_y = np.zeros(num_other_worms, dtype=np.float64)
+                    offset = 20 + (MAX_FOODS * 2) + (MAX_BIRDS * 2)
+                    for ow in range(num_other_worms):
+                        other_worms_x[ow] = sensory_slot[offset + (ow * 2)]
+                        other_worms_y[ow] = sensory_slot[offset + (ow * 2) + 1]
+
+                    # 2. Reset and Recompute Sensory Inputs (physics_engine.py)
+                    inputs.fill(0.0)
+                    # Inject 64-channel retinotopic stream from Visual Partition
+                    for v_i in range(min(MAX_AXON_VIS, num_neurons)):
+                        inputs[v_i] += axon_vis_delayed[v_i]
+                    
+                    # Food Olfactory
+                    if len(blueprint.food_sensor_nodes) > 0 and num_foods > 0:
+                        calculate_olfactory_signals(
+                            w_x, w_y, w_angle, blueprint.head_radius,
+                            foods_x, foods_y, np.ones(num_foods, dtype=np.bool_),
+                            blueprint.food_sensor_nodes, blueprint.food_sensor_angles, blueprint.food_sensor_radii,
+                            300.0, inputs
+                        )
+
+                    # Bird Olfactory
+                    if len(blueprint.bird_sensor_nodes) > 0 and num_birds > 0:
+                        calculate_olfactory_signals(
+                            w_x, w_y, w_angle, blueprint.head_radius,
+                            birds_x, birds_y, np.ones(num_birds, dtype=np.bool_),
+                            blueprint.bird_sensor_nodes, blueprint.bird_sensor_angles, blueprint.bird_sensor_radii,
+                            300.0, inputs
+                        )
+
+                    # Conspecifics Olfactory
+                    if hasattr(blueprint, 'bots_sensor_nodes') and len(blueprint.bots_sensor_nodes) > 0 and num_other_worms > 0:
+                        calculate_olfactory_signals(
+                            w_x, w_y, w_angle, blueprint.head_radius,
+                            other_worms_x, other_worms_y, np.ones(num_other_worms, dtype=np.bool_),
+                            blueprint.bots_sensor_nodes, blueprint.bots_sensor_angles, blueprint.bots_sensor_radii,
+                            300.0, inputs
+                        )
+
+                    # Thermal Receptors
+                    calculate_thermal_sensors(
+                        ambient_temp, inputs,
+                        blueprint.hot_sensor_indices, blueprint.cold_sensor_indices
+                    )
+                    # Inject 64-channel retinotopic stream from Visual Partition
+                    for v_i in range(min(MAX_AXON_VIS, num_neurons)):
+                        inputs[v_i] += axon_vis_delayed[v_i]
+                    
+                    # Photoreceptor Vector
+                    dx = sun_x - w_x
+                    dy = sun_y - w_y
+                    dist_to_sun = math.sqrt(dx * dx + dy * dy)
+                    light_power = max(0.0, 1.0 - (dist_to_sun / 600.0)) * sun_intensity
+                    if light_power > 0.0:
+                        ang_to_sun = math.atan2(dy, dx)
+                        rel_ang = (ang_to_sun - w_angle + math.pi) % (2.0 * math.pi) - math.pi
+                        if blueprint.idx_eye_l >= 0:
+                            inputs[blueprint.idx_eye_l] = light_power * max(0.0, math.cos(rel_ang - (math.pi / 4.0)))
+                        if blueprint.idx_eye_r >= 0:
+                            inputs[blueprint.idx_eye_r] = light_power * max(0.0, math.cos(rel_ang + (math.pi / 4.0)))
+
+                    # Tactile and Nociceptive Afferents
+                    if blueprint.idx_touch_l >= 0: inputs[blueprint.idx_touch_l] = 1.0 if touch_l_b else 0.0
+                    if blueprint.idx_touch_r >= 0: inputs[blueprint.idx_touch_r] = 1.0 if touch_r_b else 0.0
+                    if blueprint.idx_pain_l >= 0: inputs[blueprint.idx_pain_l] = 1.0 if pain_l_b else 0.0
+                    if blueprint.idx_pain_r >= 0: inputs[blueprint.idx_pain_r] = 1.0 if pain_r_b else 0.0
+                    if blueprint.idx_pain_int >= 0: inputs[blueprint.idx_pain_int] = 1.0 if bird_attacking_b else 0.0
+
+                    # Ascending Spinothalamic Tract (Bifurcated Nociceptive Routing Branch 2: Amygdala Trauma Encoding)
+                    spinothalamic_pain = max(
+                        inputs[blueprint.idx_pain_int] if blueprint.idx_pain_int >= 0 else 0.0,
+                        inputs[blueprint.idx_pain_l] if blueprint.idx_pain_l >= 0 else 0.0,
+                        inputs[blueprint.idx_pain_r] if blueprint.idx_pain_r >= 0 else 0.0
+                    )
+                    if blueprint.idx_amygdala_cea >= 0:
+                        inputs[blueprint.idx_amygdala_cea] = spinothalamic_pain
+                    if blueprint.idx_amygdala_bla >= 0:
+                        inputs[blueprint.idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
+
+                    # Interoception
+                    stomach_ratio = max(0.0, min(1.0, stomach[0] / blueprint.max_stomach))
+                    if blueprint.idx_hunger_hypothalamus >= 0:
+                        if stomach_ratio < 0.45:
+                            inputs[blueprint.idx_hunger_hypothalamus] = min(1.0, (0.45 - stomach_ratio) / 0.30)
+                        else:
+                            inputs[blueprint.idx_hunger_hypothalamus] = 0.0
+                    if blueprint.idx_sated >= 0:
+                        if stomach_ratio > 0.50:
+                            inputs[blueprint.idx_sated] = min(1.0, (stomach_ratio - 0.50) / 0.35)
+                        else:
+                            inputs[blueprint.idx_sated] = 0.0
+                    if hasattr(blueprint, 'idx_stomach_cramp') and blueprint.idx_stomach_cramp >= 0:
+                        if stomach_ratio < 0.10:
+                            inputs[blueprint.idx_stomach_cramp] = min(1.0, (0.10 - stomach_ratio) / 0.08)
+                        else:
+                            inputs[blueprint.idx_stomach_cramp] = 0.0
+
+                    # Dopamine surge upon feeding
+                    if meal_triggered_b or (stomach[0] > previous_stomach):
+                        if satiety_cck is not None:
+                            satiety_cck[0] = min(1.0, satiety_cck[0] + 0.35)
+                        orexin_level = max(0.0, min(1.0, (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35)))
+                        desperation_mult = 1.0 + (orexin_level * 2.0)
+                        dopamine[:] += ((3.0 / num_domains) * desperation_mult)
+                    previous_stomach = stomach[0]
+
+                    # 3. ROUTER A: 6 Sub-frame Fast Integration Steps (brain_step)
+                    accumulated_intents.fill(0.0)
+
+                    for _ in range(6):
+                        frames_lived += 1
+
+                        if worm_cpg > 0 and hasattr(blueprint, 'idx_cpg_pacemaker') and blueprint.idx_cpg_pacemaker >= 0:
+                            inputs[blueprint.idx_cpg_pacemaker] = math.sin(frames_lived * (2.0 * math.pi / float(worm_cpg)))
+
+                        brain_step(
+                            frames_lived,
+                            activations, weights, inputs, neuron_health,
+                            calcium, vesicles, node_traces,
+                            astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+                            stomach, blueprint.max_stomach,
+                            allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+                            refractory_timers, node_to_domain,
+                            signals, blueprint.node_signs,
+                            adenosine_pool, metabolic_waste,
+                            neuron_fatigue, synaptic_tags,
+                            csr_indices, csr_indptr, csc_indices, csc_indptr,
+                            blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
+                            vesicular_zinc,
+                            sac_ach, sac_gaba,
+                            num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
+                            blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
+                            blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,
+                            num_domains, blueprint.trace_decay, p_decay_rate,
+                            blueprint.flat_domains, blueprint.domain_offsets, blueprint.max_vesicle_pool,
+                            physio_dna,
+                            blueprint.flat_anatomy_mask, flat_tier_mask,
+                            blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
+                            blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
+                            blueprint.idx_eye_l, blueprint.idx_eye_r,
+                            vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
+                            blueprint.motor_domain_mask,
+                            blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
+                            circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
+                            rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
+                            nitric_oxide,
+                            getattr(blueprint, 'idx_stomach_cramp', -1),
+                            getattr(blueprint, 'visual_domains_mask', None),
+                            getattr(blueprint, 'abgc_domains_mask', None),
+                            getattr(blueprint, 'dg_domains_mask', None),
+                            getattr(blueprint, 'idx_bite', -1)
+                        )
+
+                        # Accumulate neuromuscular Ca2+ twitch-tetanus contractile tension across sub-steps
+                        for m_i, node_id in enumerate(blueprint.motor_nodes):
+                            if vlpo_state[0] == 0 and allowed_node_mask[node_id] and neuron_health[node_id] > 0.0:
+                                twitch_onset = (0.65 if refractory_timers[node_id] == 0.0 else 0.22) * activations[node_id]
+                                m_tension = min(1.0, max(calcium[node_id] / 0.90, twitch_onset))
+                            else:
+                                m_tension = 0.0
+                            accumulated_intents[m_i] += m_tension
+
+                    # 3B. CULMINATION OF STAGE 1: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
+                    if frames_lived >= 150 and not getattr(args, '_harrowed', False):
+                        args._harrowed = True
+                        harrow_pruned, harrow_surv = apply_the_harrowing(
+                            num_neurons, weights, synaptic_tags, node_traces, blueprint.protected_nodes_mask,
+                            phylogenetic_mask=phylogenetic_mask
+                        )
+                        if harrow_pruned > 0:
+                            compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr)
+                            print(f"✂️ The Harrowing (Frame {frames_lived}): Pruned {harrow_pruned} uncoordinated synapses ({harrow_surv} surviving).")
+
+                    # 4. ROUTER B: Astrocytic Metabolic Diffusion (syncytium_step)
+                    for d in range(num_domains):
+                        d_nodes = blueprint.astrocyte_domains[d] if d < len(blueprint.astrocyte_domains) else []
+                        if len(d_nodes) > 0:
+                            domain_calcium[d] = float(np.mean(calcium[d_nodes]))
+
+                    syncytium_step(
+                        num_domains, blueprint.syncytium_adjacency,
+                        dopamine, serotonin, norepinephrine, acetylcholine,
+                        adenosine_pool,
+                        stomach, blueprint.max_stomach, vlpo_state,
+                        6,
+                        domain_calcium, blueprint.seizure_threshold,
+                        domain_potassium, domain_lactate, domain_ip3
+                    )
+
+                    # 5. Export Activations & Interoception to Axon Ring Buffer
+                    local_axon_cog.fill(0.0)
+
+                    # Channels 0-31: Hidden neuron activations
+                    for i in range(min(32, num_neurons)):
+                        local_axon_cog[i] = activations[i]
+
+                    # Channels 32-47: Averaged motor activations across the 6 sub-frames
+                    for m_i in range(num_motors):
+                        if 32 + m_i < MAX_AXON_COG:
+                            local_axon_cog[32 + m_i] = accumulated_intents[m_i] / 6.0
+
+                    # Channels 48-55: Interoception & Sleep telemetry
+                    local_axon_cog[48] = float(vlpo_state[0])
+                    local_axon_cog[49] = np.mean(dopamine)
+                    local_axon_cog[50] = np.mean(serotonin)
+                    local_axon_cog[51] = np.mean(calcium)
+
+                    # Zero-copy write to Cognitive Axonal Ring Buffer
+                    shm_ctx.axon_cog_ring[slot][:] = local_axon_cog[:]
+
+                    if current_tick % 25 == 0:
+                        active_count = np.count_nonzero(activations > 0.05)
+                        avg_ca = np.mean(calcium)
+                        avg_ves = np.mean(vesicles)
+                        m_activations = [f"{local_axon_cog[32 + m]:.2f}" for m in range(min(num_motors, 5))]
+                        print(
+                            f"   [Cognitive #{args.id}] Tick {current_tick:04d} | "
+                            f"Active Nodes: {active_count:02d}/{num_neurons} | "
+                            f"Ca2+: {avg_ca:.3f} | Vesicles: {avg_ves:.2f} | "
+                            f"Motors: [{', '.join(m_activations)}] | "
+                            f"DA: {np.mean(dopamine):.3f} | 5HT: {np.mean(serotonin):.3f}"
+                        )
+
+            time.sleep(0.002)
+
+    except KeyboardInterrupt:
+        print("\n🛑 Cognitive Core shutting down...")
+    finally:
+        shm_ctx.close()
+
+if __name__ == "__main__":
+    run_cognitive_core()
+
+========================================
+FILE: partitions/motor_hub.py
+========================================
+
+# partitions/motor_hub.py
+import argparse
+import time
+import sys
+import numpy as np
+
+from models.organism import OrganismBlueprint
+from systems.ipc_shm import OrganismSharedMemory, RING_BUFFER_DEPTH
+
+def attach_to_gateway(client_id: int, timeout: float = 10.0) -> OrganismSharedMemory:
+    start = time.time()
+    print(f"🦾 Motor Hub awaiting Gateway SHM for Organism #{client_id}...", end="", flush=True)
+    while time.time() - start < timeout:
+        try:
+            shm = OrganismSharedMemory(client_id=client_id, create=False)
+            print(" Connected!")
+            return shm
+        except FileNotFoundError:
+            print(".", end="", flush=True)
+            time.sleep(0.5)
+    print("\n❌ Timed out waiting for Master Gateway.")
+    sys.exit(1)
+
+def run_motor_hub():
+    parser = argparse.ArgumentParser(description="Motor Hub Microservice (CPG, Spinal Reflex Loops & Actuator Drive)")
+    parser.add_argument('--id', type=int, default=1, help="Client organism ID.")
+    parser.add_argument('--schema', type=str, default="species_org_v7_3.json", help="Blueprint JSON path.")
+    parser.add_argument('--axon-delay', type=int, default=1, help="Axonal conduction delay frames.")
+    parser.add_argument('--dna', type=str, default="champions/tier_0_best.npz", help="Path to champion DNA npz.")
+    args = parser.parse_args()
+
+    shm_ctx = attach_to_gateway(client_id=args.id, timeout=10.0)
+
+    # 1. Load Blueprint and Dynamically Derive Motor Grouping Indices
+    print(f"📖 Loading OrganismBlueprint from {args.schema}...")
+    blueprint = OrganismBlueprint(args.schema)
+    num_motors = len(blueprint.motor_nodes)
+    bite_motor_idx = blueprint.bite_motor_idx
+
+    # Dynamically derive left and right slot indices within motor_nodes
+    motor_l_indices = [i for i, n in enumerate(blueprint.motor_nodes) if n in blueprint.motor_l]
+    motor_r_indices = [i for i, n in enumerate(blueprint.motor_nodes) if n in blueprint.motor_r]
+
+    labels = blueprint.get_node_labels()
+    motor_labels = [labels.get(m, f"M_{m}") for m in blueprint.motor_nodes]
+    print(f"🧬 Mapped {num_motors} actuators: {motor_labels}")
+    print(f"   Left Thrusters  (Slots): {motor_l_indices}")
+    print(f"   Right Thrusters (Slots): {motor_r_indices}")
+    print(f"   Bite Actuator   (Slot) : {bite_motor_idx}")
+
+    # 2. Extract CPG Pacemaker Period from Champion DNA or Schema Default
+    worm_cpg = 16
+    if args.dna:
+        try:
+            dna_data = np.load(args.dna)
+            current_dna = dna_data['weights'] if 'weights' in dna_data else dna_data['dna']
+            physio_dna = current_dna[blueprint.synapse_count:].copy()
+            if len(physio_dna) > 2:
+                worm_cpg = max(1, int(physio_dna[2]))
+            print(f"🧬 Loaded CPG period from DNA: {worm_cpg} ticks")
+        except Exception as e:
+            worm_cpg = max(1, int(blueprint.raw_json.get("cpg_period", 16)))
+            print(f"⚠️ Could not load DNA ({e}), using default CPG period: {worm_cpg} ticks")
+    else:
+        worm_cpg = max(1, int(blueprint.raw_json.get("cpg_period", 16)))
+
+    # 3. Initialize Grey Matter (Type 0 Canonical LIF) Reflex Interneuron State
+    v_tactile_l = 0.0
+    v_tactile_r = 0.0
+    tau_tactile = 0.5  # Membrane potential decay factor
+
+    last_processed_tick = -1
+    print("⚡ Motor Hub operational: CPG pacemaker, Grey Matter reflex loops & spinal pain withdrawal active.")
+
+    try:
+        while True:
+            for slot in range(RING_BUFFER_DEPTH):
+                sensory_slot = shm_ctx.sensory_ring[slot]
+                current_tick = int(sensory_slot[0])
+
+                if current_tick > last_processed_tick:
+                    last_processed_tick = current_tick
+
+                    # Ingest direct tactile and nociceptive afferents from sensory_slot
+                    touch_l = float(sensory_slot[11])
+                    touch_r = float(sensory_slot[12])
+                    pain_l = float(sensory_slot[13])
+                    pain_r = float(sensory_slot[14])
+                    bird_attacking = float(sensory_slot[15])
+
+                    # Read delayed cognitive axonal buffer: (t - τ) % K
+                    delayed_slot = (current_tick - args.axon_delay) % RING_BUFFER_DEPTH
+                    axon_cog_delayed = shm_ctx.axon_cog_ring[delayed_slot]
+                    egress_slot = shm_ctx.egress_ring[slot]
+
+                    # Read interoception telemetry from Cognitive Core
+                    is_asleep = int(axon_cog_delayed[48])
+
+                    # Egress layout: [0: is_asleep, 1: sleep_stage, 2: num_motors, 3..3+num_motors: motors]
+                    egress_slot[0] = float(is_asleep)
+                    egress_slot[1] = float(is_asleep)
+                    egress_slot[2] = float(num_motors)
+
+                    if is_asleep:
+                        # Sleep state: motor outputs and spinal reflexes silenced by thalamic/brainstem gating
+                        v_tactile_l = 0.0
+                        v_tactile_r = 0.0
+                        for m_idx in range(num_motors):
+                            egress_slot[3 + m_idx] = 0.0
+                    else:
+                        # =================================================================
+                        # 1. CENTRAL PATTERN GENERATOR (CPG Pacemaker Oscillator)
+                        # =================================================================
+                        # Rhythmic pacemaker (idx_cpg_pacemaker) runs directly inside Motor Hub
+                        # driving locomotion thrusters with zero cognitive brain latency
+                        cpg_phase = current_tick * (2.0 * np.pi / float(worm_cpg))
+                        cpg_osc = float(np.sin(cpg_phase))
+                        cpg_amp = 0.25
+                        cpg_drive_l = cpg_amp * max(0.0, cpg_osc)
+                        cpg_drive_r = cpg_amp * max(0.0, -cpg_osc)
+
+                        # =================================================================
+                        # 2. GREY MATTER REFLEX INTERNEURONS (Tactile Obstacle Avoidance)
+                        # =================================================================
+                        # Ingest tactile afferents via a localized pool of Grey Matter (Type 0)
+                        # interneurons, executing instantaneous obstacle avoidance while
+                        # preserving the Blood-Brain Barrier
+                        v_tactile_l = (v_tactile_l * tau_tactile) + (touch_l * 0.8)
+                        v_tactile_r = (v_tactile_r * tau_tactile) + (touch_r * 0.8)
+
+                        reflex_delta_l = 0.0
+                        reflex_delta_r = 0.0
+
+                        if v_tactile_l >= 0.4 and v_tactile_r >= 0.4:
+                            # Symmetrical collision: brake both thrusters
+                            reflex_delta_l = -0.5
+                            reflex_delta_r = -0.5
+                        elif v_tactile_l >= 0.4:
+                            # Left obstacle: brake ipsilateral thrusters, boost contralateral (turn right)
+                            reflex_delta_l = -0.5
+                            reflex_delta_r = +0.35
+                        elif v_tactile_r >= 0.4:
+                            # Right obstacle: brake ipsilateral thrusters, boost contralateral (turn left)
+                            reflex_delta_r = -0.5
+                            reflex_delta_l = +0.35
+
+                        # =================================================================
+                        # 3. BIFURCATED NOCICEPTIVE ROUTING (Spinal Withdrawal Reflex Arc)
+                        # =================================================================
+                        # Branch 1: Immediate local emergency escape reflex arc within Motor Hub (τ = 0)
+                        # (Branch 2: Ascending spinothalamic tract targets Cognitive Core for Amygdala trauma)
+                        withdrawal_active = False
+                        withdrawal_l = 0.0
+                        withdrawal_r = 0.0
+
+                        if bird_attacking > 0.0 or (pain_l > 0.0 and pain_r > 0.0):
+                            # Acute predation attack or bilateral tissue trauma: maximum bilateral dart escape
+                            withdrawal_active = True
+                            withdrawal_l = 1.0
+                            withdrawal_r = 1.0
+                        elif pain_l > 0.0:
+                            # Left noxious impact: sharp contralateral escape whip away from damage
+                            withdrawal_active = True
+                            withdrawal_l = 0.0
+                            withdrawal_r = 1.0
+                        elif pain_r > 0.0:
+                            # Right noxious impact: sharp contralateral escape whip away from damage
+                            withdrawal_active = True
+                            withdrawal_l = 1.0
+                            withdrawal_r = 0.0
+
+                        # =================================================================
+                        # 4. MOTOR INTENT SYNTHESIS & EGRESS DISPATCH
+                        # =================================================================
+                        # Synthesize high-level cognitive commands, autonomous CPG rhythm,
+                        # and spinal reflex modulations
+                        for m_idx in range(num_motors):
+                            raw_cog = float(axon_cog_delayed[32 + m_idx])
+
+                            if m_idx == bite_motor_idx:
+                                # Bite actuator governed by cognitive feeding/foraging intent;
+                                # silenced during nociceptive withdrawal
+                                if withdrawal_active:
+                                    egress_slot[3 + m_idx] = 0.0
+                                else:
+                                    egress_slot[3 + m_idx] = max(0.0, min(1.0, raw_cog))
+                            elif m_idx in motor_l_indices:
+                                if withdrawal_active:
+                                    egress_slot[3 + m_idx] = withdrawal_l
+                                else:
+                                    m_val = raw_cog + cpg_drive_l + reflex_delta_l
+                                    egress_slot[3 + m_idx] = max(0.0, min(1.0, m_val))
+                            elif m_idx in motor_r_indices:
+                                if withdrawal_active:
+                                    egress_slot[3 + m_idx] = withdrawal_r
+                                else:
+                                    m_val = raw_cog + cpg_drive_r + reflex_delta_r
+                                    egress_slot[3 + m_idx] = max(0.0, min(1.0, m_val))
+                            else:
+                                if withdrawal_active:
+                                    egress_slot[3 + m_idx] = 1.0
+                                else:
+                                    egress_slot[3 + m_idx] = max(0.0, min(1.0, raw_cog))
+
+                    if current_tick % 25 == 0:
+                        l_vals = [f"{egress_slot[3 + m]:.2f}" for m in motor_l_indices]
+                        r_vals = [f"{egress_slot[3 + m]:.2f}" for m in motor_r_indices]
+                        bite_val = f"{egress_slot[3 + bite_motor_idx]:.2f}" if 0 <= bite_motor_idx < num_motors else "N/A"
+                        status_str = "Zzz..." if is_asleep else ("WITHDRAW!" if withdrawal_active else "Cruising")
+                        print(
+                            f"   [Motor #{args.id}] Tick {current_tick:04d} | "
+                            f"L: [{', '.join(l_vals)}] | R: [{', '.join(r_vals)}] | Bite: {bite_val} | "
+                            f"State: {status_str}"
+                        )
+
+            time.sleep(0.002)
+
+    except KeyboardInterrupt:
+        print("\n🛑 Motor Hub shutting down...")
+    finally:
+        shm_ctx.close()
+
+if __name__ == "__main__":
+    run_motor_hub()
+
+========================================
+FILE: partitions/visual_partition.py
+========================================
+
+# partitions/visual_partition.py
+import argparse
+import time
+import sys
+import numpy as np
+
+from core.vision_engine import calculate_retinotopic_vision
+from systems.ipc_shm import (
+    OrganismSharedMemory,
+    RING_BUFFER_DEPTH,
+    MAX_FOODS,
+    MAX_BIRDS,
+    MAX_AXON_VIS
+)
+
+def attach_to_gateway(client_id: int, timeout: float = 10.0) -> OrganismSharedMemory:
+    start = time.time()
+    print(f"👁️ Visual Partition awaiting Gateway SHM for Organism #{client_id}...", end="", flush=True)
+    while time.time() - start < timeout:
+        try:
+            shm = OrganismSharedMemory(client_id=client_id, create=False)
+            print(" Connected!")
+            return shm
+        except FileNotFoundError:
+            print(".", end="", flush=True)
+            time.sleep(0.5)
+    print("\n❌ Timed out waiting for Master Gateway.")
+    sys.exit(1)
+
+def run_visual_partition():
+    parser = argparse.ArgumentParser(description="Retinotopic Visual Partition (Reusing Native Vision Engine)")
+    parser.add_argument('--id', type=int, default=1, help="Client organism ID.")
+    parser.add_argument('--env-width', type=float, default=1000.0, help="Arena width.")
+    parser.add_argument('--env-height', type=float, default=800.0, help="Arena height.")
+    args = parser.parse_args()
+
+    shm_ctx = attach_to_gateway(client_id=args.id, timeout=10.0)
+
+    # Pre-allocated arrays for zero-allocation raycasting (8x8 = 64 channels)
+    retina_inputs = np.zeros(MAX_AXON_VIS, dtype=np.float64)
+    foods_active_buf = np.ones(MAX_FOODS, dtype=np.bool_)
+    birds_active_buf = np.ones(MAX_BIRDS, dtype=np.bool_)
+
+    last_processed_tick = -1
+    print(f"⚡ Visual Partition operational. Raycasting 8x8 retinotopic vision via vision_engine.py...")
+
+    try:
+        while True:
+            for slot in range(RING_BUFFER_DEPTH):
+                sensory_slot = shm_ctx.sensory_ring[slot]
+                current_tick = int(sensory_slot[0])
+
+                if current_tick > last_processed_tick:
+                    last_processed_tick = current_tick
+
+                    # 1. Unpack Spatial Coordinates & Entity Counts
+                    w_x = sensory_slot[2]
+                    w_y = sensory_slot[3]
+                    w_angle = sensory_slot[4]
+                    num_foods = int(sensory_slot[17])
+                    num_birds = int(sensory_slot[18])
+
+                    # 2. Extract Foods Array
+                    foods_x = np.zeros(num_foods, dtype=np.float64)
+                    foods_y = np.zeros(num_foods, dtype=np.float64)
+                    f_offset = 20
+                    for f in range(num_foods):
+                        foods_x[f] = sensory_slot[f_offset + (f * 2)]
+                        foods_y[f] = sensory_slot[f_offset + (f * 2) + 1]
+
+                    # 3. Extract Birds Array
+                    birds_x = np.zeros(num_birds, dtype=np.float64)
+                    birds_y = np.zeros(num_birds, dtype=np.float64)
+                    b_offset = 20 + (MAX_FOODS * 2)
+                    for b in range(num_birds):
+                        birds_x[b] = sensory_slot[b_offset + (b * 2)]
+                        birds_y[b] = sensory_slot[b_offset + (b * 2) + 1]
+
+                    # 4. Execute Native Raycaster from core/vision_engine.py
+                    retina_inputs.fill(0.0)
+                    if num_foods > 0 or num_birds > 0:
+                        calculate_retinotopic_vision(
+                            w_x, w_y, w_angle,
+                            0.0,    # Eye offset angle (forward-facing)
+                            90.0,   # Field of view (degrees)
+                            8, 8,   # Resolution (8x8 = 64 pixels)
+                            0,      # Start node index in inputs
+                            foods_x, foods_y, foods_active_buf[:num_foods], 5.0, # Food hit radius
+                            birds_x, birds_y, birds_active_buf[:num_birds], 8.0, # Bird hit radius
+                            args.env_width, args.env_height,
+                            retina_inputs
+                        )
+                        # Müller Glia Direct Optical Waveguiding: Photon funneling to photoreceptor outer segments
+                        retina_inputs = np.clip(retina_inputs * 1.15, 0.0, 1.0)
+
+                    # 5. Zero-Copy Write into Axonal Delay Buffer
+                    shm_ctx.axon_vis_ring[slot][:] = retina_inputs[:]
+
+                    if current_tick % 25 == 0:
+                        active_pixels = np.count_nonzero(retina_inputs > 0.01)
+                        max_lum = np.max(retina_inputs) if active_pixels > 0 else 0.0
+                        print(
+                            f"   [Visual #{args.id}] Tick {current_tick:04d} | "
+                            f"Retina Active: {active_pixels:02d}/64 | Peak Drive: {max_lum:.2f}"
+                        )
+
+            time.sleep(0.002)
+
+    except KeyboardInterrupt:
+        print("\n🛑 Visual Partition shutting down...")
+    finally:
+        shm_ctx.close()
+
+if __name__ == "__main__":
+    run_visual_partition()
+
+========================================
+FILE: systems/ipc_shm.py
+========================================
+
+# systems/ipc_shm.py
+import numpy as np
+from multiprocessing import shared_memory
+from multiprocessing import resource_tracker
+
+# Fixed topology constants
+RING_BUFFER_DEPTH = 16  # K frames of axonal / sensory delay history
+MAX_FOODS = 64
+MAX_BIRDS = 16
+MAX_OTHER_WORMS = 16
+MAX_MOTORS = 8
+MAX_AXON_VIS = 64        # Retinotopic projection nodes to cognitive core
+MAX_AXON_COG = 64        # Cognitive projection nodes to motor hub
+
+SENSORY_SCALARS_COUNT = 20
+SENSORY_BUFFER_STRIDE = (
+    SENSORY_SCALARS_COUNT
+    + (MAX_FOODS * 2)
+    + (MAX_BIRDS * 2)
+    + (MAX_OTHER_WORMS * 2)
+)
+
+EGRESS_BUFFER_STRIDE = 3 + MAX_MOTORS + 3
+
+def _detach_from_tracker(shm_obj: shared_memory.SharedMemory):
+    """
+    Prevents the local process resource_tracker from monitoring an attached SHM block.
+    This stops spurious leak warnings and prevents consumer processes from unlinking
+    memory owned by the Gateway during exit.
+    """
+    try:
+        resource_tracker.unregister(shm_obj._name, "shared_memory")
+    except Exception:
+        pass
+
+class OrganismSharedMemory:
+    """Manages POSIX shared memory allocations and NumPy buffer views for IPC."""
+
+    def __init__(self, client_id: int, create: bool = False):
+        self.client_id = client_id
+        self.create = create
+        self.name_sensory = f"alife_sensory_shm_{client_id}"
+        self.name_axon_vis = f"alife_axon_vis_shm_{client_id}"
+        self.name_axon_cog = f"alife_axon_cog_shm_{client_id}"
+        self.name_egress = f"alife_egress_shm_{client_id}"
+
+        self.sensory_bytes = RING_BUFFER_DEPTH * SENSORY_BUFFER_STRIDE * 8
+        self.axon_vis_bytes = RING_BUFFER_DEPTH * MAX_AXON_VIS * 8
+        self.axon_cog_bytes = RING_BUFFER_DEPTH * MAX_AXON_COG * 8
+        self.egress_bytes = RING_BUFFER_DEPTH * EGRESS_BUFFER_STRIDE * 8
+
+        if create:
+            self.shm_sensory = shared_memory.SharedMemory(create=True, size=self.sensory_bytes, name=self.name_sensory)
+            self.shm_axon_vis = shared_memory.SharedMemory(create=True, size=self.axon_vis_bytes, name=self.name_axon_vis)
+            self.shm_axon_cog = shared_memory.SharedMemory(create=True, size=self.axon_cog_bytes, name=self.name_axon_cog)
+            self.shm_egress = shared_memory.SharedMemory(create=True, size=self.egress_bytes, name=self.name_egress)
+        else:
+            self.shm_sensory = shared_memory.SharedMemory(name=self.name_sensory)
+            self.shm_axon_vis = shared_memory.SharedMemory(name=self.name_axon_vis)
+            self.shm_axon_cog = shared_memory.SharedMemory(name=self.name_axon_cog)
+            self.shm_egress = shared_memory.SharedMemory(name=self.name_egress)
+
+            # Untrack consumer attachments from this process's tracker
+            for shm in (self.shm_sensory, self.shm_axon_vis, self.shm_axon_cog, self.shm_egress):
+                _detach_from_tracker(shm)
+
+        # Map 1D and 2D ndarray views with zero copies
+        self.sensory_ring = np.ndarray((RING_BUFFER_DEPTH, SENSORY_BUFFER_STRIDE), dtype=np.float64, buffer=self.shm_sensory.buf)
+        self.axon_vis_ring = np.ndarray((RING_BUFFER_DEPTH, MAX_AXON_VIS), dtype=np.float64, buffer=self.shm_axon_vis.buf)
+        self.axon_cog_ring = np.ndarray((RING_BUFFER_DEPTH, MAX_AXON_COG), dtype=np.float64, buffer=self.shm_axon_cog.buf)
+        self.egress_ring = np.ndarray((RING_BUFFER_DEPTH, EGRESS_BUFFER_STRIDE), dtype=np.float64, buffer=self.shm_egress.buf)
+
+        if create:
+            self.sensory_ring.fill(0.0)
+            self.axon_vis_ring.fill(0.0)
+            self.axon_cog_ring.fill(0.0)
+            self.egress_ring.fill(0.0)
+
+    def close(self):
+        self.shm_sensory.close()
+        self.shm_axon_vis.close()
+        self.shm_axon_cog.close()
+        self.shm_egress.close()
+
+    def unlink(self):
+        if self.create:
+            for shm in (self.shm_sensory, self.shm_axon_vis, self.shm_axon_cog, self.shm_egress):
+                try:
+                    shm.unlink()
+                except FileNotFoundError:
+                    pass
