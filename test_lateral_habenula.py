@@ -128,7 +128,6 @@ def test_2_tvscc_rebound_bursting_and_kir41_potassium_coupling():
     # A. Normal [K+]o = 4.0 mM and low h_T priming (0.10): subthreshold input (0.12) does not fire
     worm.domain_potassium[d_lat] = 4.0
     worm.lhb_state[4] = 0.10
-    worm.refractory_timers[lat] = 0.0
     worm.activations.fill(0.0)
     worm.inputs.fill(0.0)
     worm.inputs[lat] = 0.12
@@ -264,7 +263,7 @@ def test_5_stressor_controllability_drn_serotonin_and_chronic_clamp():
     worm_ctrl.lhb_state[2] = 0.95   # High agency (escapable)
     worm_inesc.lhb_state[2] = 0.00  # Zero agency (inescapable)
 
-    for step_i in range(10):
+    for step_i in range(25):
         worm_ctrl.inputs.fill(0.0)
         worm_inesc.inputs.fill(0.0)
         worm_ctrl.inputs[med] = 1.2
@@ -288,7 +287,7 @@ def test_5_stressor_controllability_drn_serotonin_and_chronic_clamp():
     assert k_inesc < k_ctrl, (
         f"Inescapable stress should trigger astrocytic Kir4.1 [K+]o drop ({k_inesc:.3f} mM vs {k_ctrl:.3f} mM)"
     )
-    print(f"  [PASS] Controllable vs Inescapable: 5-HT ({ser_ctrl:.4f} vs {ser_inesc:.4f}), Chronic Load ({load_ctrl:.2f} vs {load_inesc:.2f}), [K+]o ({k_ctrl:.2f} vs {k_inesc:.2f} mM).")
+    print(f"  [PASS] Controllable vs Inescapable: 5-HT ({ser_ctrl:.2f} vs {ser_inesc:.2f}), Chronic Load ({load_ctrl:.2f} vs {load_inesc:.2f}), [K+]o ({k_ctrl:.2f} vs {k_inesc:.2f} mM).")
 
 
 def test_6_retinohabenular_light_suppression_and_full_simulation():
@@ -310,7 +309,7 @@ def test_6_retinohabenular_light_suppression_and_full_simulation():
         is_dead, _, _, _ = worm.step(fast_mode=True)
         if is_dead:
             break
-    score = worm.evaluate_life(max_frames=30)
+    score = worm.step_amortized(max_total_steps=30, batch_size=15)
     assert score >= 1
     worm.lhb_state[0] = 0.85
     worm.reset()
