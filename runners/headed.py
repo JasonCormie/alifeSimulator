@@ -484,6 +484,8 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
             base_color = (150, intensity, 150)
             
         tactile_nodes = getattr(env.blueprint, 'tactile_sensor_nodes', np.array([getattr(env.blueprint, 'idx_touch_l', -1), getattr(env.blueprint, 'idx_touch_r', -1)]))
+        idx_lhb_lat = getattr(env.blueprint, 'idx_lhb_lateral', -1)
+        idx_lhb_med = getattr(env.blueprint, 'idx_lhb_medial', -1)
         if i in tactile_nodes and env.inputs[i] > 0.1: 
             base_color = (200, 200, 255) 
         elif hasattr(env.blueprint, 'idx_pain_l') and i in [env.blueprint.idx_pain_l, getattr(env.blueprint, 'idx_pain_r', -1), getattr(env.blueprint, 'idx_stomach_cramp', -1), getattr(env.blueprint, 'idx_pain_int', -1)] and env.inputs[i] > 0.1: 
@@ -492,11 +494,21 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
             base_color = (255, 100, 100) 
         elif hasattr(env.blueprint, 'idx_amygdala_cea') and i == env.blueprint.idx_amygdala_cea and env.activations[env.blueprint.idx_amygdala_cea] > env.physio_dna[10]: 
             base_color = (255, 100, 100) 
+        elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
+            h_t_val = float(env.lhb_state[1]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 1 else 0.0
+            if activations[i] > 0.5 or env.inputs[i] > 0.25:
+                base_color = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
+            elif env.inputs[i] < -0.1 or h_t_val > 0.45:
+                base_color = (135, 95, 255)   # Hyperpolarized / CaV3.1 T-Type Primed (Rebound Violet-Blue)
+            else:
+                base_color = (195, 115, 210)  # Resting LHb (Rose-Violet)
 
         node_rad = max(3, min(8, spacing_x // 6))
         pygame.draw.circle(screen, base_color, (x, y), node_rad)
         if activations[i] > 0.5 or env.inputs[i] > 0.5:
             pygame.draw.circle(screen, (255, 255, 255), (x, y), max(1, node_rad // 2))
+        if hasattr(env, 'ecb_2ag') and env.ecb_2ag[i] > 0.15:
+            pygame.draw.circle(screen, (255, 210, 50), (x, y), node_rad + 3, width=1)
 
         labels_dict = blueprint.get_node_labels()
         if i in labels_dict:
@@ -508,6 +520,7 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
             elif "pain" in lbl_text or "cramp" in lbl_text: color = (255, 50, 50)  
             elif "out" in lbl_text: color = (255, 255, 255)        
             elif "amyg" in lbl_text: color = (255, 120, 120)       
+            elif "lhb" in lbl_text: color = (255, 140, 220)
             elif lbl_text in ["hunger", "sated", "cpg"]: color = (255, 200, 100) 
 
             y_offset = 20 if "out" in lbl_text else -30
@@ -534,19 +547,24 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     cx = (mb_w - 1) / 2.0
     cy = (mb_h - 1) / 2.0
     u_center = surface.get_width() // 2
-    v_base = 620
+    v_base = 535 if (ISO_COLLAPSE_ALL and mb_w <= 16) else 620
 
     if mb_w <= 16:
-        scale_xy = 21.0
-        scale_z = 15.0
-        node_rad = 4
+        if ISO_COLLAPSE_ALL:
+            scale_xy = 30.0
+            scale_z = 15.0
+            node_rad = 7
+        else:
+            scale_xy = 21.0
+            scale_z = 15.0
+            node_rad = 4
     else:
         scale_xy = 11.0
         scale_z = 12.0
         node_rad = 3
 
     font_mono = get_cached_font(10, bold=True, mono=True)
-    lbl_font_iso = get_cached_font(9, bold=False, mono=True)
+    lbl_font_iso = get_cached_font(11 if ISO_COLLAPSE_ALL else 9, bold=False, mono=True)
 
     def project_iso_point(x, y, z):
         x_c = x - cx
@@ -875,8 +893,10 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
     # 6. Neuron Nodes (Sorted Back-to-Front)
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
+    idx_lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
+    idx_lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
     env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
-    physio_dna = getattr(env, 'physio_dna', np.full(20, 0.5)) if env is not None else np.full(20, 0.5)
+    physio_dna = getattr(env, 'physio_dna', np.full(24, 0.5)) if env is not None else np.full(24, 0.5)
 
     for depth, i in node_depths:
         if not is_node_visible(i): continue
@@ -898,6 +918,14 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             base_color = (255, 100, 100)
         elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
             base_color = (255, 100, 100)
+        elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
+            h_t_val = float(env.lhb_state[1]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > 1) else 0.0
+            if activations[i] > 0.5 or env_inputs[i] > 0.25:
+                base_color = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
+            elif env_inputs[i] < -0.1 or h_t_val > 0.45:
+                base_color = (135, 95, 255)   # Hyperpolarized / CaV3.1 T-Type Primed (Rebound Violet-Blue)
+            else:
+                base_color = (195, 115, 210)  # Resting LHb (Rose-Violet)
 
         pygame.draw.circle(surface, base_color, (u, v), node_rad)
 
@@ -909,6 +937,9 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             border_col = (0, int(calc_intensity * 255), int(calc_intensity * 255))
             pygame.draw.circle(surface, border_col, (u, v), node_rad + 2, width=1)
 
+        if env is not None and hasattr(env, 'ecb_2ag') and env.ecb_2ag[i] > 0.15:
+            pygame.draw.circle(surface, (255, 210, 50), (u, v), node_rad + 4, width=1)
+
     # 7. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
     if env is not None and hasattr(env, 'dopamine'):
         chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
@@ -917,8 +948,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                 continue
             u_pod, v_pod = project_iso_point(*domain_centers[d])[:2]
             levels = [env.dopamine[d], env.serotonin[d], env.norepinephrine[d], env.acetylcholine[d]]
-            bar_w = 2
-            max_h = 8
+            bar_w = 3 if ISO_COLLAPSE_ALL else 2
+            max_h = 11 if ISO_COLLAPSE_ALL else 8
             total_w = 4 * bar_w + 3
             pod_x = u_pod - total_w // 2
             pod_y = v_pod + 5
@@ -961,9 +992,10 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             elif "pain" in lbl_text or "cramp" in lbl_text: col = (255, 50, 50)
             elif "out" in lbl_text: col = (255, 255, 255)
             elif "amyg" in lbl_text: col = (255, 120, 120)
+            elif "lhb" in lbl_text: col = (255, 140, 220)
             elif lbl_text in ["hunger", "sated", "cpg"]: col = (255, 200, 100)
 
-            y_offset = 12 if "out" in lbl_text else -16
+            y_offset = (15 if ISO_COLLAPSE_ALL else 12) if "out" in lbl_text else (-19 if ISO_COLLAPSE_ALL else -16)
             lbl_surf = lbl_font_iso.render(lbl_text, True, col)
             surface.blit(lbl_surf, (u - lbl_surf.get_width() // 2, v + y_offset))
 
@@ -975,7 +1007,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     vis_l_str = "ON" if ISO_SHOW_CARD_VIS_L and not ISO_COLLAPSE_ALL else "GHOST"
     vis_r_str = "ON" if ISO_SHOW_CARD_VIS_R and not ISO_COLLAPSE_ALL else "GHOST"
     cog_str = "ON" if ISO_SHOW_CARD_COG_DG and not ISO_COLLAPSE_ALL else "GHOST"
-    hud_text = f"[1] VIS_L: {vis_l_str}   [2] VIS_R: {vis_r_str}   [3] COG_DG: {cog_str}   [0] Motherboard Only   [Q/E] Orbit: {ISO_ORBIT_ANGLE}°   [I] 3D Iso"
+    mb_mode_str = "Motherboard Only (ZOOMED)" if ISO_COLLAPSE_ALL else "Motherboard Only"
+    hud_text = f"[1] VIS_L: {vis_l_str}   [2] VIS_R: {vis_r_str}   [3] COG_DG: {cog_str}   [0] {mb_mode_str}   [Q/E] Orbit: {ISO_ORBIT_ANGLE}°   [I] 3D Iso"
     hud_s = font_mono.render(hud_text, True, (180, 220, 250))
     surface.blit(hud_s, (hud_rect.centerx - hud_s.get_width() // 2, hud_rect.centery - hud_s.get_height() // 2))
 
@@ -983,7 +1016,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     leg_rect = pygame.Rect(20, surface.get_height() - 65, surface.get_width() - 40, 32)
     pygame.draw.rect(surface, (22, 28, 38), leg_rect, border_radius=6)
     pygame.draw.rect(surface, (45, 60, 80), leg_rect, width=1, border_radius=6)
-    leg_text = "LEGEND: [Square] = 16-Pin Slot Bus | (Dot) = Spiking + Ca2+ Border | Lines = Synapses (Green=Exc, Red=Inh, White=Sens/Motor)"
+    leg_text = "LEGEND: [Square] = 16-Pin Bus | (Dot) = Spike + Ca2+ + 2-AG Gold Ring | LHb = Magenta(Burst)/Violet(Primed)"
     leg_s = font_mono.render(leg_text, True, (160, 180, 200))
     surface.blit(leg_s, (leg_rect.centerx - leg_s.get_width() // 2, leg_rect.centery - leg_s.get_height() // 2))
 
@@ -1032,10 +1065,13 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     f_mono_title = get_cached_font(11, bold=True, mono=True)
     f_mono_sub = get_cached_font(9, bold=False, mono=True)
     f_mono_pin = get_cached_font(8, bold=True, mono=True)
-    f_dom_tag = get_cached_font(8, bold=True, mono=True)
-    f_node_lbl = get_cached_font(8, bold=False, mono=True)
+    f_dom_tag = get_cached_font(10 if ISO_COLLAPSE_ALL else 8, bold=True, mono=True)
+    f_node_lbl = get_cached_font(10 if ISO_COLLAPSE_ALL else 8, bold=False, mono=True)
 
-    # Board configurations and bounding boxes (420 x 396 px each)
+    mb_rect = pygame.Rect(25, 146, 850, 802) if ISO_COLLAPSE_ALL else pygame.Rect(455, 552, 420, 396)
+    mb_title = "[0] MOTHERBOARD (16x16) • MOTOR CHASSIS (ZOOMED FULL-BOARD VIEW)" if ISO_COLLAPSE_ALL else "[0] MOTHERBOARD (16x16) • MOTOR CHASSIS"
+
+    # Board configurations and bounding boxes (420 x 396 px each, or 850 x 802 px when Motherboard Only Zoomed)
     board_configs = {
         "CARD_VIS_L": {
             "title": "[1] CARD_VIS_L (16x16) • RETINO-TECTAL",
@@ -1065,9 +1101,9 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_COG_DG
         },
         "MOTHERBOARD": {
-            "title": "[0] MOTHERBOARD (16x16) • MOTOR CHASSIS",
-            "badge": "3-SLOT MAINBOARD",
-            "rect": pygame.Rect(455, 552, 420, 396),
+            "title": mb_title,
+            "badge": "3-SLOT MAINBOARD (2X ZOOM)" if ISO_COLLAPSE_ALL else "3-SLOT MAINBOARD",
+            "rect": mb_rect,
             "accent": (100, 255, 180),
             "bus_label": "SLOT RECEPTACLES (N / W / E)",
             "edge": "MOTHERBOARD",
@@ -1075,11 +1111,18 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         }
     }
 
-    step_x = 22.0
-    step_y = 21.0
-    grid_w = 15 * step_x
-    off_x = (420 - grid_w) / 2.0  # 45 px
-    off_y = 34.0                  # below 26px header
+    if ISO_COLLAPSE_ALL:
+        step_x = 48.0
+        step_y = 45.0
+        grid_w = 15 * step_x
+        off_x = (850 - grid_w) / 2.0  # 65 px
+        off_y = 58.0                  # below header + north bus pins
+    else:
+        step_x = 22.0
+        step_y = 21.0
+        grid_w = 15 * step_x
+        off_x = (420 - grid_w) / 2.0  # 45 px
+        off_y = 34.0                  # below 26px header
 
     # Calculate exact screen coordinates for all neurons
     node_screen_pos = {}
@@ -1126,13 +1169,15 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     vis_l_str = "ON" if board_configs["CARD_VIS_L"]["active"] else "GHOST"
     vis_r_str = "ON" if board_configs["CARD_VIS_R"]["active"] else "GHOST"
     cog_str = "ON" if board_configs["CARD_COG_DG"]["active"] else "GHOST"
-    mb_str = "ON (COLLAPSED)" if ISO_COLLAPSE_ALL else "ON"
+    mb_str = "ZOOMED FULL-BOARD" if ISO_COLLAPSE_ALL else "ON"
     hud_text = f"[1] VIS_L: {vis_l_str} (16x16)   [2] VIS_R: {vis_r_str} (16x16)   [3] COG_DG: {cog_str} (16x16)   [0] MOTHERBOARD: {mb_str}   [I] 2D Flat Mode"
     hud_surf = f_mono_title.render(hud_text, True, (190, 225, 255))
     surface.blit(hud_surf, (hud_rect.centerx - hud_surf.get_width() // 2, hud_rect.centery - hud_surf.get_height() // 2))
 
     # 2. Draw Board Containers & PCB chassis
     for b_name, b_info in board_configs.items():
+        if ISO_COLLAPSE_ALL and b_name != "MOTHERBOARD":
+            continue
         rect = b_info["rect"]
         is_active = b_info["active"]
 
@@ -1215,8 +1260,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         cy = (min_y + max_y) // 2
         domain_centers[d_idx] = (cx, cy)
 
-        pad_x = 9
-        pad_y = 8
+        pad_x = 18 if ISO_COLLAPSE_ALL else 9
+        pad_y = 16 if ISO_COLLAPSE_ALL else 8
         rect = pygame.Rect(min_x - pad_x, min_y - pad_y, (max_x - min_x) + pad_x * 2, (max_y - min_y) + pad_y * 2)
         domain_rects[d_idx] = rect
 
@@ -1294,11 +1339,13 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         surface.blit(tag_s, (rect.x + 6, rect.y + 3))
 
     # 5. Neuron Nodes & Calcium Halos
-    node_rad = 5
+    node_rad = 8 if ISO_COLLAPSE_ALL else 5
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
+    idx_lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
+    idx_lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
     labels_dict = blueprint.get_node_labels()
     env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
-    physio_dna = getattr(env, 'physio_dna', np.full(20, 0.5)) if env is not None else np.full(20, 0.5)
+    physio_dna = getattr(env, 'physio_dna', np.full(24, 0.5)) if env is not None else np.full(24, 0.5)
 
     for i in range(blueprint.num_neurons):
         card = blueprint.get_node_card(i)
@@ -1321,6 +1368,14 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             base_col = (255, 100, 100)
         elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
             base_col = (255, 100, 100)
+        elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
+            h_t_val = float(env.lhb_state[1]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > 1) else 0.0
+            if activations[i] > 0.5 or env_inputs[i] > 0.25:
+                base_col = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
+            elif env_inputs[i] < -0.1 or h_t_val > 0.45:
+                base_col = (135, 95, 255)   # Hyperpolarized / CaV3.1 T-Type Primed (Rebound Violet-Blue)
+            else:
+                base_col = (195, 115, 210)  # Resting LHb (Rose-Violet)
 
         pygame.draw.circle(surface, base_col, (x, y), node_rad)
 
@@ -1332,13 +1387,16 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             c_col = (0, int(c_int * 255), int(c_int * 255))
             pygame.draw.circle(surface, c_col, (x, y), node_rad + 2, width=1)
 
+        if env is not None and hasattr(env, 'ecb_2ag') and env.ecb_2ag[i] > 0.15:
+            pygame.draw.circle(surface, (255, 210, 50), (x, y), node_rad + 4, width=1)
+
     # 6. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
     if env is not None and hasattr(env, 'dopamine'):
         chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
         for d_idx, (cx, cy) in domain_centers.items():
             levels = [env.dopamine[d_idx], env.serotonin[d_idx], env.norepinephrine[d_idx], env.acetylcholine[d_idx]]
-            bar_w = 2
-            max_h = 7
+            bar_w = 4 if ISO_COLLAPSE_ALL else 2
+            max_h = 13 if ISO_COLLAPSE_ALL else 7
             total_w = 4 * bar_w + 3
             pod_x = cx - total_w // 2
             pod_y = cy - max_h // 2
@@ -1393,12 +1451,13 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             elif "pain" in lbl_text or "cramp" in lbl_text: col = (255, 50, 50)
             elif "out" in lbl_text: col = (255, 255, 255)
             elif "amyg" in lbl_text: col = (255, 120, 120)
+            elif "lhb" in lbl_text: col = (255, 140, 220)
             elif lbl_text in ["hunger", "sated", "cpg"]: col = (255, 200, 100)
 
             if "out" in lbl_text:
-                y_offset = 10 if (i % 2 == 0) else 18
+                y_offset = (14 if (i % 2 == 0) else 24) if ISO_COLLAPSE_ALL else (10 if (i % 2 == 0) else 18)
             else:
-                y_offset = -12 if (i % 2 == 0) else -21
+                y_offset = (-16 if (i % 2 == 0) else -26) if ISO_COLLAPSE_ALL else (-12 if (i % 2 == 0) else -21)
 
             lbl_surf = f_node_lbl.render(lbl_text, True, col)
             badge_bg = pygame.Rect(x - lbl_surf.get_width() // 2 - 2, y + y_offset - 1, lbl_surf.get_width() + 4, lbl_surf.get_height() + 2)
@@ -1409,7 +1468,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     leg_rect = pygame.Rect(20, 958, surface.get_width() - 40, 26)
     pygame.draw.rect(surface, (20, 26, 36), leg_rect, border_radius=5)
     pygame.draw.rect(surface, (45, 60, 80), leg_rect, width=1, border_radius=5)
-    leg_text = "4 BOARDS (16x16 EACH) | [I] 3D Iso | [1/2/3/0] Toggle Cards | Green=Exc Synapse, Red=Inh, Gold=Bus Highway"
+    leg_text = "MOTHERBOARD ZOOMED (16x16) | [0] Restore 4-Board View | [I] 3D Iso | Gold Halo=2-AG | LHb=Magenta/Violet" if ISO_COLLAPSE_ALL else "4 BOARDS (16x16 EACH) | [I] 3D Iso | [1/2/3] Toggle Cards | [0] Zoom Motherboard | Gold Halo=2-AG"
     leg_surf = f_mono_sub.render(leg_text, True, (160, 190, 215))
     surface.blit(leg_surf, (leg_rect.centerx - leg_surf.get_width() // 2, leg_rect.centery - leg_surf.get_height() // 2))
 
@@ -1566,6 +1625,15 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         bla_val = fear_val
         cea_val = fear_val * 0.9
         sated_val = max(0.0, min(1.0, stomach / max_stomach))
+        lhb_lat_val = 0.0
+        lhb_med_val = 0.0
+        lhb_expect = 0.0
+        lhb_ht = 0.0
+        lhb_k_mm = 3.0
+        mean_2ag = 0.0
+        max_2ag = 0.0
+        mean_ip3 = 0.0
+        mean_lactate = 0.5
         
         cpg_period = int(getattr(blueprint, 'cpg_period', 16))
         cpg_phase = tick * (2.0 * math.pi / float(cpg_period))
@@ -1628,11 +1696,23 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         idx_sated = getattr(blueprint, 'idx_sated', -1)
         idx_bla = getattr(blueprint, 'idx_amygdala_bla', -1)
         idx_cea = getattr(blueprint, 'idx_amygdala_cea', -1)
+        idx_lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
+        idx_lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
         
         hunger_val = float(env.inputs[idx_hunger]) if idx_hunger >= 0 else max(0.0, 1.0 - stomach / max_stomach)
         sated_val = float(env.inputs[idx_sated]) if idx_sated >= 0 else max(0.0, min(1.0, stomach / max_stomach))
         bla_val = float(env.activations[idx_bla]) if idx_bla >= 0 else 0.0
         cea_val = float(env.activations[idx_cea]) if idx_cea >= 0 else 0.0
+        lhb_lat_val = float(env.activations[idx_lhb_lat]) if idx_lhb_lat >= 0 else 0.0
+        lhb_med_val = float(env.activations[idx_lhb_med]) if idx_lhb_med >= 0 else 0.0
+        lhb_expect = float(env.lhb_state[0]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 0 else 0.0
+        lhb_ht = float(env.lhb_state[1]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 1 else 0.0
+        lhb_dom = int(blueprint.neuron_domain_map[idx_lhb_lat]) if (idx_lhb_lat >= 0 and hasattr(blueprint, 'neuron_domain_map')) else (8 if blueprint.num_domains > 8 else 0)
+        lhb_k_mm = float(env.domain_potassium[lhb_dom]) if hasattr(env, 'domain_potassium') and len(env.domain_potassium) > lhb_dom else 3.0
+        mean_2ag = float(np.mean(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
+        max_2ag = float(np.max(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
+        mean_ip3 = float(np.mean(env.astrocyte_ip3)) if hasattr(env, 'astrocyte_ip3') else 0.0
+        mean_lactate = float(np.mean(env.lactate_shuttle)) if hasattr(env, 'lactate_shuttle') else 0.5
         sleep_pressure = min(1.0, float(np.mean(env.adenosine_pool)) / 200.0)
         
         cpg_period = int(getattr(env, 'cpg_period', 16))
@@ -1738,12 +1818,15 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     draw_metric_bar(dash_surface, mid_x, 526, 250, 16, sleep_pressure, 1.0, (100, 180, 255), f"Adenosine Somnogen: {sleep_pressure*100:.1f}%")
     dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if sleep_pressure > 0.6 else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
 
-    dash_surface.blit(sub_font.render("LIMBIC AFFECT & INTEROCEPTION", True, (180, 215, 255)), (r_x, 408))
-    draw_metric_bar(dash_surface, r_x, 432, 290, 16, bla_val, 1.0, (255, 120, 60), f"Amygdala BLA (Fear Memory Trace): {bla_val*100:.1f}%")
-    draw_metric_bar(dash_surface, r_x, 466, 290, 16, cea_val, 1.0, (255, 60, 60), f"Amygdala CeA (Flight/Freezing Gate): {cea_val*100:.1f}%")
-    draw_metric_bar(dash_surface, r_x, 500, 290, 16, hunger_val, 1.0, (255, 180, 50), f"Hypothalamus Hunger Drive: {hunger_val*100:.1f}%")
-    draw_metric_bar(dash_surface, r_x, 534, 290, 16, sated_val, 1.0, (80, 220, 120), f"Sated Caloric Satisfaction: {sated_val*100:.1f}%")
-    dash_surface.blit(small_font.render("STC Consolidation: Dopamine PRPs Capture Eligibility Tags", True, (130, 160, 180)), (r_x, 570))
+    dash_surface.blit(sub_font.render("LIMBIC AFFECT, LHb ANTI-REWARD & GLIOTRANSMISSION", True, (180, 215, 255)), (r_x, 408))
+    draw_metric_bar(dash_surface, r_x, 430, 290, 15, max(bla_val, cea_val), 1.0, (255, 90, 60), f"Amygdala BLA/CeA: {bla_val*100:.0f}% / {cea_val*100:.0f}%")
+    lhb_peak = max(lhb_lat_val, lhb_med_val)
+    lhb_bar_col = (255, 65, 185) if lhb_peak > 0.5 else ((135, 95, 255) if lhb_ht > 0.45 else (195, 115, 210))
+    draw_metric_bar(dash_surface, r_x, 460, 290, 15, lhb_peak, 1.0, lhb_bar_col, f"LHbL/M Anti-Reward: {lhb_lat_val*100:.0f}% / {lhb_med_val*100:.0f}%")
+    draw_metric_bar(dash_surface, r_x, 490, 290, 15, hunger_val, 1.0, (255, 180, 50), f"Hypothalamus Hunger Drive: {hunger_val*100:.1f}%")
+    draw_metric_bar(dash_surface, r_x, 520, 290, 15, sated_val, 1.0, (80, 220, 120), f"Sated Caloric Satisfaction: {sated_val*100:.1f}%")
+    dash_surface.blit(small_font.render(f"LHb V_exp:{lhb_expect:.2f} | CaV3.1 h_T:{lhb_ht:.2f} | [K+]o:{lhb_k_mm:.2f}mM", True, (235, 165, 235)), (r_x, 548))
+    dash_surface.blit(small_font.render(f"eCB 2-AG Max:{max_2ag:.2f} | Astro IP3:{mean_ip3:.2f} | Lac:{mean_lactate:.2f}", True, (255, 215, 110)), (r_x, 568))
 
     # Panel 3: MOTOR HUB
     p3_rect = pygame.Rect(10, 674, width - 20, 296)
@@ -2062,6 +2145,8 @@ def run_main_visualizer():
       Dopamine     : {da:.3f} (Reward/LTP)
       Serotonin    : {se:.3f} (Patience/LTD)
       Norepinephrine:{ne:.3f} (Panic/Vasomotion)
+      2-AG / Astro : 2-AG Mean/Max: {np.mean(env.ecb_2ag):.3f}/{np.max(env.ecb_2ag):.3f} | IP3 Mean: {np.mean(env.astrocyte_ip3):.3f} | Lactate Mean: {np.mean(env.lactate_shuttle):.3f}
+      LHb Anti-Rwd : V_expect: {env.lhb_state[0]:.3f} | h_T: {env.lhb_state[1]:.3f} | R_recent: {env.lhb_state[2]:.3f} | [K+]o Min/Max: {np.min(env.domain_potassium):.2f}/{np.max(env.domain_potassium):.2f} mM
     """
                     f.write(log_str)
                     f.write("-" * 50 + "\n")

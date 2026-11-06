@@ -27,7 +27,11 @@ BIOPHYSICS_NAMES = {
     2: "SAC_AMACRINE",
     3: "DG_GRANULE",
     4: "HILAR_MOSSY",
-    5: "CPG_BURST"
+    5: "CPG_BURST",
+    6: "SC_WFV_LOOMING",
+    7: "SC_PREMOTOR_VEC",
+    8: "SC_FIXATION_OPN",
+    9: "LHB_ANTIREWARD"
 }
 
 def get_node_partition(node_id, partitions):
@@ -85,7 +89,7 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
 
         # Schema Mismatch Auto-Resolution:
         expected_len = num_synapses + len(blueprint.physio_start)
-        if len(dna) != expected_len:
+        if not (num_synapses <= len(dna) <= expected_len):
             print(f"⚠️ Schema Discrepancy Detected:")
             print(f"   DNA array has {len(dna):,} entries, but '{species_file}' expects {expected_len:,} ({num_neurons} neurons).")
             # Auto-detect matching species file
@@ -93,7 +97,8 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
             for cand_path in sorted(glob.glob("species*.json"), reverse=True):
                 try:
                     cand_bp = OrganismBlueprint(cand_path, seed=lineage_seed)
-                    if cand_bp.synapse_count + len(cand_bp.physio_start) == len(dna):
+                    cand_max = cand_bp.synapse_count + len(cand_bp.physio_start)
+                    if cand_bp.synapse_count <= len(dna) <= cand_max:
                         print(f"   💡 Auto-switched to matching species blueprint: '{cand_path}' ({cand_bp.num_neurons} neurons).\n")
                         species_file = cand_path
                         blueprint = cand_bp
@@ -226,6 +231,9 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
             print(f"  🧠 DG Sparse Coding     : {len(dg_nodes)} Granule Cells enforced <=10% firing ceiling & Tsodyks-Markram detonation.")
         if len(mc_nodes) > 0:
             print(f"  ⚡ Hilar Mossy Cells    : {len(mc_nodes)} MCs with EIF dynamics, adaptive threshold & wide-field basket inhibition.")
+        lhb_nodes = np.where(b_types == 9)[0]
+        if len(lhb_nodes) > 0:
+            print(f"  🛑 LHb Anti-Reward Hub  : {len(lhb_nodes)} epithalamic VGLUT2+ burst nodes (T-VSCC + NMDAR rebound, Kir4.1 [K+]o coupled).")
         print()
 
         # --- 5. THE RETINA SHIELD & BLOOD-BRAIN BARRIER AUDIT ---
@@ -274,6 +282,21 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
             print("  ✅ Motor Actuator Isolation Intact: 0 recurrent motor-to-motor synapses.")
         else:
             print(f"  ❌ MOTOR LATCH LEAK: {motor_to_motor_synapses} direct motor-to-motor synapses (risks positive feedback latch)!")
+
+        # Check 4: Rule 12 Lateral Habenula (LHbL / LHbM) Epithalamic Isolation & Unidirectional Routing
+        lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
+        lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
+        if lhb_lat >= 0 and lhb_med >= 0:
+            lhb_motor_leaks = 0
+            for n_lhb in (lhb_lat, lhb_med):
+                for m_node in motor_set:
+                    if structural_weights[n_lhb, m_node] != 0 or structural_weights[m_node, n_lhb] != 0:
+                        lhb_motor_leaks += 1
+            rev_lhb = (structural_weights[lhb_lat, lhb_med] != 0.0)
+            if lhb_motor_leaks == 0 and not rev_lhb:
+                print("  ✅ Epithalamic LHb Isolation Intact: 0 direct motor leaks & unidirectional LHbM->LHbL enforced.")
+            else:
+                print(f"  ❌ LHB CIRCUIT LEAK: {lhb_motor_leaks} motor leaks, reverse LHbL->LHbM={rev_lhb}!")
 
         self_connections = np.sum(np.diag(structural_weights) != 0.0)
         if self_connections == 0:
@@ -466,6 +489,10 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
             elif i == 17: flag = "[Hunger Veto / Fear Override]"
             elif i == 18: flag = "[Embryonic Development Period]"
             elif i == 19: flag = "[Juvenile Plasticity Period / Critical Window]"
+            elif i == 20: flag = "[DAGLα On-Demand Postsynaptic 2-AG Synthesis (DSI/DSE)]"
+            elif i == 21: flag = "[MAGL Presynaptic & Glial 2-AG Hydrolysis Clearance]"
+            elif i == 22: flag = "[Tac1+ LHbL Reward-Omission Negative RPE Gain]"
+            elif i == 23: flag = "[Disynaptic LHbL->RMTg->VTA Dopamine Brake & DRN Gate]"
             print(f"  -> {label:<28}: {val:>8.4f}  {flag}")
         print()
 
