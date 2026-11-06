@@ -157,7 +157,7 @@ graph TD
 
 ## **Part 2: Genomic Architecture & Evolution**
 
-### **2.1 The 22-Gene Unified Physiology Genome**
+### **2.1 The 24-Gene Unified Physiology Genome**
 Instead of evolving discrete threshold variables individually, the engine packs all physiological, metabolic, and ontogenetic constants into a single `physio_dna` array. This array is subjected to mutation pressure alongside the synaptic weights:
 
 1. **Hebbian Learning Rate (`physio_dna[0]`):** Rate at which STDP updates synaptic weights ($dw$).
@@ -182,6 +182,8 @@ Instead of evolving discrete threshold variables individually, the engine packs 
 20. **Juvenile Stage Duration (`gene_juvenile_duration` = `physio_dna[19]`):** Evolvable frame duration of Stage 2 juvenile critical period (NR2B $\rightarrow$ NR2A maturation).
 21. **2-AG Synthesis Rate (`physio_dna[20]`):** $k_{\text{dagl}}$, rate constant for on-demand postsynaptic 2-Arachidonoylglycerol synthesis catalyzed by $\text{DAGL}\alpha$ upon calcium elevation ($[\text{Ca}^{2+} - 0.12]$). Range $[0.05, 1.50]$, default $0.50$.
 22. **MAGL Clearance Rate (`physio_dna[21]`):** $\lambda_{\text{magl}}$, enzymatic hydrolysis decay rate of 2-AG via monoacylglycerol lipase in presynaptic terminals and astrocytes. Range $[0.05, 0.60]$, default $0.20$.
+23. **LHb Omission Gain (`physio_dna[22]`):** Gain multiplier for active reward-omission ("disappointment" negative RPE) bursts in `LHB_LATERAL` when expected reward fails to materialize. Range $[0.10, 2.00]$, default $0.75$.
+24. **RMTg GABA Brake (`physio_dna[23]`):** Efficacy of the disynaptic $\text{LHbL} \rightarrow \text{RMTg} \rightarrow \text{VTA}$ GABAergic dopamine pause and stressor-controllability gating. Range $[0.10, 2.50]$, default $1.00$.
 
 * **Genomic Purity Enforcement:** Developmental milestones and all other physiological constants must be indexed directly from `physio_dna`. Hardcoded fallbacks (`150.0`, `300.0`, `800.0`, `min_maturation_age=300.0`) are strictly banned across all simulation kernels, visualizers, and analysis scripts.
 * **Boundary Enforcement:** Any mutation to `physio_dna` is immediately clamped using `np.clip(..., PHYSIO_MIN, PHYSIO_MAX)` before execution to prevent NaN explosions.
@@ -307,6 +309,24 @@ To model activity-dependent retrograde feedback across synapses, 2-Arachidonoylg
   * **Depolarization-Induced Suppression of Excitation (DSE):** $\text{CB}_1\text{R}$ on glutamatergic terminals suppresses excitatory drive by up to 30% ($dse\_mod = \max(0.70, 1.0 - 0.30 \cdot [2\text{-AG}])$), providing homeostatic negative feedback against runaway excitation.
 * **eCB-LTD (Input-Specific Synaptic Depression):** In Section 4 (`SYNAPTIC TAGGING & NEO-HEBBIAN CAPTURE`), for tagged synapses (`synaptic_tags[w_idx] > 0.01`), sustained postsynaptic 2-AG (`ecb_2ag[j] > 0.15`) combined with coincident presynaptic eligibility activity (`node_traces[i] > 0.1`) during low-reward periods (`dopamine[d] < 0.20`) recruits calcineurin ($\text{PP2B}$) and dephosphorylates active-zone scaffolding protein $\text{RIM1}\alpha$, downscaling synaptic weight magnitude toward `0.0` (`ecb_ltd = (ecb_2ag[j] * 0.5) * node_traces[i] * effective_lr * (1.0 - 5.0 * dopamine[d])`) while preserving silent daytime-tagged engrams.
 * **Perisynaptic Astrocytic CB1 Signaling & ANLS Lactate Shuttling:** Spillover 2-AG binds astroglial $\text{CB}_1\text{R}$, triggering $G_q$-coupled $\text{PLC}\beta$-$\text{IP}_3$ cascade. Elevated astrocytic $\text{IP}_3$ stimulates glycogenolysis to fuel the Astrocyte-Neuron Lactate Shuttle (ANLS), replenishing neurotransmitter vesicle reserves ($vesicles[i]$) during high metabolic activity.
+
+### **5.6 Epithalamic Lateral Habenula (`LHB_LATERAL` & `LHB_MEDIAL`) Anti-Reward Circuit**
+The Lateral Habenula ($\text{LHb}$) serves as the brain's primary anti-reward hub (`Type 9: LHB_ANTIREWARD_BURST`), bridging reward-omission disappointment, monoaminergic suppression, and tripartite glial potassium buffering:
+* **Anatomical & Curriculum Split ($\text{LHbM} \rightarrow \text{LHbL}$):**
+  * **`LHB_LATERAL` (Unlocked in Tier 3 `PHASE 3: RESOURCE MANAGEMENT`):** Receives value-expectation signals and projects to the GABAergic Rostromedial Tegmental Nucleus ($\text{RMTg}$) to disynaptically pause VTA dopamine.
+  * **`LHB_MEDIAL` (Unlocked in Tier 4 `PHASE 4: THE PREY`):** Receives limbic/nociceptive stress and circadian (`SCN_CLOCK`) inputs, projects unidirectionally to `LHB_LATERAL`, and regulates the Dorsal Raphe Nucleus ($\text{DRN}$) serotonin surge.
+* **Hyperpolarization-First $\text{T-VSCC} + \text{NMDAR}$ Rebound Bursting & $\text{Kir4.1}$ $[\text{K}^+]_o$ Coupling:**
+  * $\text{LHb}$ neurons are $\text{VGLUT2}^+$ glutamatergic cells lacking local GABA interneurons (exempt from local domain `ambient_gaba` shunting).
+  * Hyperpolarization or astrocytic $\text{Kir4.1}$-mediated drops in `domain_potassium` ($[\text{K}^+]_o < 4.0\text{ mM}$) de-inactivate low-threshold T-type $\text{Ca}^{2+}$ channels ($h_T$), lowering the firing threshold and driving high-calcium $\text{T-VSCC} + \text{NMDAR}$ bursts.
+* **Active Omission Learning $\rightarrow$ $\text{RMTg}$ Dopamine Pause $\rightarrow$ `eCB-LTD`:**
+  * When high reward expectation ($V_{\text{expect}} > 0.20$) coupled with an active jaw strike (`OUT_BITE`) or vanished food cue fails to yield a meal, `LHB_LATERAL` fires a phasic negative-RPE burst scaled by **Gene 22 (`LHb Omission Gain`)**.
+  * This burst recruits the **Gene 23 (`RMTg GABA Brake`)** to rapidly pause `dopamine[d]` below `0.20`, directly unlocking Section 4 `eCB-LTD` to depress the unrewarded active foraging synapses.
+* **Reciprocal $\text{VTA} \rightarrow \text{LHb}$ Suppression & Active Avoidance Relief:**
+  * Acute reward ingestion (`SATED` / `CCK`) inhibits `LHB_LATERAL` and `LHB_MEDIAL`.
+  * Successful active avoidance of a predicted threat ($T_{\text{expect}} > 0.30$ with zero pain and active motor agency) hyperpolarizes `LHB_LATERAL` below baseline, disinhibiting VTA dopamine to broadcast a positive safety relief pulse.
+* **Stressor Controllability Gating & Retinohabenular Daylight Resilience:**
+  * High motor agency during stress recruits top-down $\text{vmPFC} \rightarrow \text{DRN}$ GABA inhibition (`controllability_gate`), attenuating the serotonin flood and preventing chronic $\text{Kir4.1}$ potassium hyper-clearance.
+  * Inescapable stress drives unchecked $\text{LHbM}$ bursting, lowers `domain_potassium`, and clamps `tonic_serotonin` recovery in Section 8—recoverable through sleep or bright daylight (`SCN_CLOCK` / ipRGC photic inhibition).
 
 ---
 

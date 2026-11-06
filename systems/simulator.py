@@ -118,7 +118,11 @@ def fast_physics_step(
     phylogenetic_mask=None,
     ecb_2ag=None,
     domain_ip3=None,
-    domain_lactate=None
+    domain_lactate=None,
+    idx_lhb_lateral=-1,
+    idx_lhb_medial=-1,
+    lhb_state=None,
+    domain_potassium=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -217,21 +221,73 @@ def fast_physics_step(
     if idx_pain_r >= 0:
         inputs[idx_pain_r] = 1.0 if pain_r else 0.0
 
+    if idx_lhb_lateral >= 0:
+        inputs[idx_lhb_lateral] = 0.0
+    if idx_lhb_medial >= 0:
+        inputs[idx_lhb_medial] = 0.0
+
     if bird_attacking:
         inputs[idx_pain_int] = 1.0
-        dopamine[:] = np.maximum(0.0, dopamine - 2.0)
+        p_rmtg = physio_dna[23] if len(physio_dna) > 23 else 1.0
+        if idx_lhb_lateral >= 0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+            inputs[idx_lhb_lateral] = 1.5
+            dopamine[:] = np.maximum(0.0, dopamine - (1.2 * p_rmtg))
+        else:
+            dopamine[:] = np.maximum(0.0, dopamine - (2.0 * p_rmtg))
+        if idx_lhb_medial >= 0 and allowed_node_mask[idx_lhb_medial] and neuron_health[idx_lhb_medial] > 0.0:
+            inputs[idx_lhb_medial] = 1.5
         for h in range(num_neurons):
             if neuron_health[h] > 0.0:
                 neuron_health[h] = max(0.0, neuron_health[h] - 0.30)
     else:
         inputs[idx_pain_int] = 0.0
 
-    # Ascending Spinothalamic Tract (Bifurcated Nociceptive Routing Branch 2: Amygdala Trauma Encoding)
+    # Ascending Spinothalamic Tract (Bifurcated Nociceptive Routing Branch 2: Amygdala & Epithalamic LHb)
     spinothalamic_pain = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
     if idx_amygdala_cea >= 0:
         inputs[idx_amygdala_cea] = spinothalamic_pain
     if idx_amygdala_bla >= 0:
         inputs[idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
+
+    # Epithalamic Lateral Habenula (LHbL / LHbM) Expectation & Agency State Update
+    if lhb_state is not None and len(lhb_state) >= 6:
+        food_cue = 0.0
+        for f_idx in range(len(food_sensor_nodes)):
+            f_node = food_sensor_nodes[f_idx]
+            if 0 <= f_node < num_neurons and inputs[f_node] > food_cue:
+                food_cue = inputs[f_node]
+
+        bird_cue = 0.0
+        for b_idx in range(len(bird_sensor_nodes)):
+            b_node = bird_sensor_nodes[b_idx]
+            if 0 <= b_node < num_neurons and inputs[b_node] > bird_cue:
+                bird_cue = inputs[b_node]
+
+        prev_v_expect = lhb_state[0]
+        bite_effort = bite_power if has_bite_actuator else 0.0
+        if meal_triggered:
+            # Reward delivery inhibits LHbL & LHbM (VTA -> LHb GABAergic suppression)
+            lhb_state[0] = prev_v_expect * 0.25
+            if idx_lhb_lateral >= 0:
+                inputs[idx_lhb_lateral] = -0.60
+            if idx_lhb_medial >= 0:
+                inputs[idx_lhb_medial] = -0.45
+        else:
+            # Active Omission Learning ("Disappointment" Negative RPE):
+            # Unrewarded jaw strike or sudden loss of strong expected food cue excites LHbL
+            is_omission = (prev_v_expect > 0.20 and bite_effort > 0.35) or (prev_v_expect > 0.45 and food_cue < 0.05)
+            if is_omission and spinothalamic_pain == 0.0:
+                p_omission = physio_dna[22] if len(physio_dna) > 22 else 0.75
+                if idx_lhb_lateral >= 0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+                    inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], min(1.5, p_omission * prev_v_expect * 1.25))
+                lhb_state[0] = (prev_v_expect * 0.65) + (0.08 * food_cue)
+            else:
+                lhb_state[0] = min(1.0, (prev_v_expect * 0.96) + (0.08 * food_cue) + (0.05 * bite_effort))
+
+        threat_drive = max(bird_cue, spinothalamic_pain)
+        lhb_state[1] = min(1.0, (lhb_state[1] * 0.96) + (0.15 * threat_drive))
+        exertion_norm = min(1.0, (abs(motor_l) + abs(motor_r)) * 0.5)
+        lhb_state[2] = min(1.0, (lhb_state[2] * 0.92) + (0.08 * exertion_norm))
 
     if meal_triggered:
         if satiety_cck is not None:
@@ -285,7 +341,11 @@ def fast_physics_step(
         idx_bite,
         ecb_2ag,
         domain_ip3,
-        domain_lactate
+        domain_lactate,
+        idx_lhb_lateral,
+        idx_lhb_medial,
+        lhb_state,
+        domain_potassium
     )
 
     if vlpo_state[0] == 1:
@@ -481,7 +541,10 @@ def run_amortized_headless_kernel(
     abgc_domains_mask=None,
     dg_domains_mask=None,
     phylogenetic_mask=None,
-    ecb_2ag=None
+    ecb_2ag=None,
+    idx_lhb_lateral=-1,
+    idx_lhb_medial=-1,
+    lhb_state=None
 ):
     steps_executed = 0
     is_dead = False
@@ -553,7 +616,11 @@ def run_amortized_headless_kernel(
             phylogenetic_mask,
             ecb_2ag,
             domain_ip3,
-            domain_lactate
+            domain_lactate,
+            idx_lhb_lateral,
+            idx_lhb_medial,
+            lhb_state,
+            domain_potassium
         )
 
         if meal_triggered:
@@ -694,6 +761,7 @@ class WormEnvironment:
         self.sac_gaba = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.nitric_oxide = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.ecb_2ag = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
+        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25], dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
         self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
@@ -967,6 +1035,7 @@ class WormEnvironment:
         self.sac_gaba.fill(0.0)
         self.nitric_oxide.fill(0.0)
         self.ecb_2ag.fill(0.0)
+        self.lhb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.25, 0.25]
         self.resurrected_nodes.fill(False)
         self.resurrected_domains.fill(0)
         self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
@@ -1155,7 +1224,10 @@ class WormEnvironment:
                 getattr(self.blueprint, 'abgc_domains_mask', None),
                 getattr(self.blueprint, 'dg_domains_mask', None),
                 self.phylogenetic_mask,
-                self.ecb_2ag
+                self.ecb_2ag,
+                self.blueprint.idx_lhb_lateral,
+                self.blueprint.idx_lhb_medial,
+                self.lhb_state
             )
 
             self.frames_lived += steps_done
@@ -1312,7 +1384,11 @@ class WormEnvironment:
             self.phylogenetic_mask,
             self.ecb_2ag,
             self.domain_ip3,
-            self.domain_lactate
+            self.domain_lactate,
+            self.blueprint.idx_lhb_lateral,
+            self.blueprint.idx_lhb_medial,
+            self.lhb_state,
+            self.domain_potassium
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door

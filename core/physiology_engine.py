@@ -336,7 +336,11 @@ def brain_step(
     idx_bite=-1,
     ecb_2ag=None,
     domain_ip3=None,
-    domain_lactate=None
+    domain_lactate=None,
+    idx_lhb_lateral=-1,
+    idx_lhb_medial=-1,
+    lhb_state=None,
+    domain_potassium=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -359,6 +363,8 @@ def brain_step(
     p_juvenile_dur       = physio_dna[19]  # Gene 19: Juvenile Duration (Frames)
     p_dagl_rate          = physio_dna[20] if len(physio_dna) > 20 else 0.50 # Gene 20: 2-AG Synthesis Rate
     p_magl_decay         = physio_dna[21] if len(physio_dna) > 21 else 0.20 # Gene 21: MAGL Clearance Rate
+    p_lhb_omission_gain  = physio_dna[22] if len(physio_dna) > 22 else 0.75 # Gene 22: LHb Omission Gain
+    p_rmtg_brake         = physio_dna[23] if len(physio_dna) > 23 else 1.00 # Gene 23: RMTg GABA Brake
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -577,11 +583,109 @@ def brain_step(
             astrocyte_gaba[d] = max_astrocyte_gaba
 
     # ====================================================================
-    # A. AVERSIVE ENCODING (SEROTONIN PUNISHMENT)
+    # A. AVERSIVE ENCODING & LATERAL HABENULA EPITHALAMIC ANTI-REWARD CIRCUIT
+    # (Active Omission Learning, Disynaptic RMTg->VTA Pause & DRN Controllability)
     # ====================================================================
+    v_expect = 0.0
+    t_expect = 0.0
+    agency_level = 0.0
+    h_t_lat = 0.35
+    h_t_med = 0.35
+    if lhb_state is not None and len(lhb_state) >= 6:
+        v_expect = lhb_state[0]
+        t_expect = lhb_state[1]
+        agency_level = lhb_state[2]
+        h_t_lat = lhb_state[4]
+        h_t_med = lhb_state[5]
+
+    # 1. Reciprocal VTA -> LHb Reward Suppression (Non-canonical TH+ GABAergic pathway):
+    # Acute satiety / meal ingestion suppresses LHbL and LHbM, halting the RMTg brake
+    is_rewarded_now = (sated_drive > 0.25) or (satiety_cck is not None and satiety_cck[0] > 0.25)
+    if is_rewarded_now:
+        if 0 <= idx_lhb_lateral < num_neurons:
+            inputs[idx_lhb_lateral] = min(-0.60, inputs[idx_lhb_lateral] - 0.60)
+            activations[idx_lhb_lateral] = 0.0
+        if 0 <= idx_lhb_medial < num_neurons:
+            inputs[idx_lhb_medial] = min(-0.45, inputs[idx_lhb_medial] - 0.45)
+            activations[idx_lhb_medial] = 0.0
+        if lhb_state is not None and len(lhb_state) >= 6:
+            lhb_state[0] *= 0.35
+
+    # 2. Active Omission Learning ("Disappointment" Negative RPE, Tac1+ LHbL burst):
+    # When expected reward (v_expect > 0.20) coupled with active jaw strike (idx_bite)
+    # fails to yield a meal, LHbL fires a phasic negative-RPE burst
+    elif lhb_state is not None and len(lhb_state) >= 6 and 0 <= idx_lhb_lateral < num_neurons:
+        bite_attempt = (0 <= idx_bite < num_neurons) and (activations[idx_bite] > 0.0 or inputs[idx_bite] > 0.35)
+        if bite_attempt and v_expect > 0.20 and pain_signal == 0.0:
+            omission_drive = min(1.5, p_lhb_omission_gain * v_expect * 1.25)
+            inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], omission_drive)
+            lhb_state[0] *= 0.65
+
+    # 3. Active Avoidance Relief Signal (Suppression of LHbL -> VTA Safety Dopamine Pulse):
+    # When predicted threat (t_expect > 0.30) is actively evaded without nociceptive impact,
+    # LHbL is transiently hyperpolarized below baseline, disinhibiting VTA dopamine
+    if lhb_state is not None and len(lhb_state) >= 6:
+        cea_in = inputs[idx_amygdala_cea] if (0 <= idx_amygdala_cea < num_neurons) else 0.0
+        if t_expect > 0.30 and pain_signal == 0.0 and cea_in <= 0.0 and agency_level > 0.20:
+            relief_delta = t_expect * 0.30
+            lhb_state[1] = max(0.0, t_expect - relief_delta)
+            if 0 <= idx_lhb_lateral < num_neurons:
+                inputs[idx_lhb_lateral] = min(inputs[idx_lhb_lateral], -0.45)
+                activations[idx_lhb_lateral] = 0.0
+            relief_da = min(0.35, relief_delta * 1.20 * max(0.35, agency_level))
+            for d in range(num_domains):
+                dopamine[d] = min(5.0, dopamine[d] + relief_da)
+
+    # 4. Primary Aversive / Nociceptive Drive onto LHbM & LHbL + Unidirectional LHbM -> LHbL Feed
+    if pain_signal > 0.05:
+        if 0 <= idx_lhb_medial < num_neurons and allowed_node_mask[idx_lhb_medial] and neuron_health[idx_lhb_medial] > 0.0:
+            inputs[idx_lhb_medial] = max(inputs[idx_lhb_medial], min(1.5, pain_signal * 1.25))
+        if 0 <= idx_lhb_lateral < num_neurons and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+            inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], min(1.5, pain_signal * 1.10))
+
+    if 0 <= idx_lhb_medial < num_neurons and 0 <= idx_lhb_lateral < num_neurons:
+        if allowed_node_mask[idx_lhb_medial] and neuron_health[idx_lhb_medial] > 0.0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+            med_signal = max(activations[idx_lhb_medial], max(0.0, inputs[idx_lhb_medial]))
+            if med_signal > 0.15:
+                inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], 0.35 * med_signal)
+
+    # 5. Disynaptic LHbL -> RMTg -> VTA Dopamine Shutdown (Gene 23: p_rmtg_brake):
+    # Phasic LHbL bursts excite GABAergic RMTg neurons to pause VTA dopamine (< 0.20),
+    # directly unlocking Section 4 eCB-LTD to prune unrewarded active synapses
+    if 0 <= idx_lhb_lateral < num_neurons and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+        lat_act = max(activations[idx_lhb_lateral], max(0.0, inputs[idx_lhb_lateral]))
+        is_lat_bursting = (inputs[idx_lhb_lateral] > 0.20) or (activations[idx_lhb_lateral] > 0.0 and (calcium[idx_lhb_lateral] > 0.35 or h_t_lat > 0.45))
+        if is_lat_bursting and lat_act > 0.0:
+            burst_mult = 1.0 + (0.85 * h_t_lat) + (0.60 * calcium[idx_lhb_lateral])
+            da_pause = p_rmtg_brake * 0.55 * lat_act * burst_mult
+            for d in range(num_domains):
+                dopamine[d] = max(0.0, dopamine[d] - da_pause)
+
+    # 6. Biphasic LHbM -> DRN Serotonin Surge & Stressor Controllability Gate (vmPFC -> DRN GABA):
+    # High behavioral agency (controllable/escapable stress) recruits local DRN GABA interneurons
+    # to attenuate the 5-HT surge; inescapable stress drives full 5-HT flood and chronic Kir4.1 load
+    controllability_gate = max(0.25, 1.0 - (0.65 * agency_level * min(1.5, p_rmtg_brake)))
     if pain_signal > 0.05:
         for d in range(num_domains):
-            serotonin[d] = min(5.0, serotonin[d] + (pain_signal * 1.5))
+            serotonin[d] = min(5.0, serotonin[d] + (pain_signal * 1.5 * controllability_gate))
+
+    if 0 <= idx_lhb_medial < num_neurons and allowed_node_mask[idx_lhb_medial] and neuron_health[idx_lhb_medial] > 0.0:
+        med_act = max(activations[idx_lhb_medial], max(0.0, inputs[idx_lhb_medial]))
+        is_med_bursting = (inputs[idx_lhb_medial] > 0.20) or (activations[idx_lhb_medial] > 0.0 and (calcium[idx_lhb_medial] > 0.35 or h_t_med > 0.45))
+        if is_med_bursting and med_act > 0.15:
+            med_burst = med_act * (1.0 + (0.75 * h_t_med) + (0.50 * calcium[idx_lhb_medial]))
+            if pain_signal <= 0.05:
+                for d in range(num_domains):
+                    serotonin[d] = min(5.0, serotonin[d] + (0.35 * med_burst * controllability_gate))
+            if lhb_state is not None and len(lhb_state) >= 6:
+                lhb_state[3] = min(2.0, (lhb_state[3] * 0.995) + (0.08 * med_burst * (1.0 - 0.75 * agency_level)))
+                # Stress-upregulated astrocytic Kir4.1 hyper-clears extracellular [K+]o below 4.0 mM
+                if domain_potassium is not None and lhb_state[3] > 0.35:
+                    d_med = node_to_domain[idx_lhb_medial]
+                    domain_potassium[d_med] = max(2.6, domain_potassium[d_med] - (0.08 * lhb_state[3]))
+                    if 0 <= idx_lhb_lateral < num_neurons:
+                        d_lat = node_to_domain[idx_lhb_lateral]
+                        domain_potassium[d_lat] = max(2.6, domain_potassium[d_lat] - (0.08 * lhb_state[3]))
 
     # ====================================================================
     # B. THE SUBCORTICAL WAKEUP REFLEX (Trauma shatter)
@@ -658,6 +762,18 @@ def brain_step(
             elif b_type == 8:
                 # SC_FIXATION_OPN: Low continuous pacemaker calcium turnover
                 calcium[i] += calcium_spike * 0.25
+            elif b_type == 9:
+                # LHB_ANTIREWARD_BURST: Hyperpolarization-primed T-VSCC + NMDAR rebound burst calcium
+                h_t_val = 0.25
+                if lhb_state is not None and len(lhb_state) >= 6:
+                    if i == idx_lhb_lateral:
+                        h_t_val = lhb_state[4]
+                    elif i == idx_lhb_medial:
+                        h_t_val = lhb_state[5]
+                if h_t_val > 0.35:
+                    calcium[i] += calcium_spike * (0.60 + (0.75 * h_t_val))
+                else:
+                    calcium[i] += calcium_spike * 0.30
             elif protected_nodes_mask[i] or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp:
                 # Primary Sensory Transducers, Interoceptors & Neuromuscular Motor Actuators: Low continuous calcium turnover preventing excitotoxic apoptotic cascade
                 calcium[i] += calcium_spike * 0.20
@@ -734,6 +850,10 @@ def brain_step(
                 # Repetitive premotor drive facilitates release probability
                 u_premotor = 0.15 + 0.85 * (calcium[i] / (calcium[i] + 0.35))
                 release_attempt = activations[i] * u_premotor * vesicles[i]
+            elif b_type == 9:
+                # LHB_ANTIREWARD_BURST: High-gain VGLUT2+ burst facilitation onto RMTg and DRN
+                u_lhb = min(0.95, vesicle_depletion_rate * (1.40 + 1.40 * calcium[i]))
+                release_attempt = activations[i] * u_lhb * vesicles[i]
             else:
                 potentiation = 1.0 + calcium[i]
                 release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i] * potentiation
@@ -887,8 +1007,9 @@ def brain_step(
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
         d = node_to_domain[i]
+        is_lhb = (b_type == 9 or i == idx_lhb_lateral or i == idx_lhb_medial)
         is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_scn)
-        is_sensory = (protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero
+        is_sensory = ((protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero) and not is_lhb
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
 
         # Analog Photoreceptors (b_type == 1) do not have a refractory lockout period;
@@ -916,9 +1037,9 @@ def brain_step(
         elif b_type == 6:
             # Superficial looming detector: inhibitory corollary discharge dampens self-motion optical slip
             signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression)) * a1_attenuation
-        elif is_sensory:
-            # Primary Sensory & Interoceptive Transducers: Direct receptor potential transduction
-            # exempt from cortical global inhibition, presynaptic A1 attenuation, and phantom baseline noise
+        elif is_sensory or is_lhb:
+            # Primary Sensory, Interoceptive & Epithalamic Hub Transducers: Direct receptor potential
+            # and long-range afferent integration exempt from cortical global inhibition and baseline noise
             signal_in = inputs[i]
         elif is_motor:
             # Neuromuscular Alpha-Motoneuron Effectors: Exempt from cortical global inhibition,
@@ -996,8 +1117,10 @@ def brain_step(
                             signal_in += sig_j * w * retrograde_gain * dse_mod
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
+        # Note: The Lateral Habenula (is_lhb) is devoid of local GABAergic interneurons;
+        # its inhibitory tone is imported strictly via long-range afferents (EPN, VTA, vLGN/IGL).
         gaba_applied = 0.0
-        if not is_sensory and not is_motor and calcium[i] > p_gaba_start:
+        if not is_sensory and not is_motor and not is_lhb and calcium[i] > p_gaba_start:
             gaba_needed = (calcium[i] - p_gaba_start) * p_gaba_mult
             gaba_applied = min(astrocyte_gaba[d], gaba_needed)
             astrocyte_gaba[d] -= gaba_applied
@@ -1016,7 +1139,7 @@ def brain_step(
             stage1_progress = frames_lived / emb_dur
             # Continuous polarity inversion: +1.0 at frame 0 -> 0.0 at midpoint -> -1.0 at emb_dur
             gaba_polarity = 1.0 - (2.0 * stage1_progress)
-            if not is_sensory and not is_motor:
+            if not is_sensory and not is_motor and not is_lhb:
                 signal_in += tot_gaba * gaba_polarity
             
             # Trophic somatic growth coupled to depolarizing GABA (VGCC Ca2+ influx & trophic survival)
@@ -1027,7 +1150,7 @@ def brain_step(
             # Stage 2 Juvenile Critical Period & Stage 3 Adult Lifecycle: canonical hyperpolarizing brake
             # 5a,3a-THPROG allosterically modulates GABA_A channels to amplify juvenile inhibitory charge:
             # Interoceptive hypothalamic centers (hunger & satiety) receive physiological GABAergic inhibition under fear
-            if b_type != 1 and (not is_sensory or i == idx_hunger_hypothalamus or i == idx_sated) and not is_motor:
+            if b_type != 1 and (not is_sensory or i == idx_hunger_hypothalamus or i == idx_sated) and not is_motor and not is_lhb:
                 signal_in -= tot_gaba * gaba_allosteric_mult
         
         # Basal wear & excitotoxicity
@@ -1185,6 +1308,69 @@ def brain_step(
                 neuron_fatigue[i] = 0.0
             else:
                 next_activations[i] = 0.0
+
+        elif b_type == 9:
+            # --- LHB_ANTIREWARD_BURST (Lateral Habenula Tri-Modal Pacemaker & Rebound Bursting) ---
+            # 1. Astrocytic Kir4.1 extracellular [K+]o buffering lowers E_K, hyperpolarizing the soma
+            #    to de-inactivate low-threshold T-type Ca2+ channels (T-VSCCs / CaV3).
+            kir41_hyperclear = 0.0
+            if domain_potassium is not None:
+                kir41_hyperclear = max(0.0, min(1.0, (4.0 - domain_potassium[d]) / 1.4))
+            if lhb_state is not None and len(lhb_state) >= 6 and lhb_state[3] > 0.30:
+                kir41_hyperclear = max(kir41_hyperclear, min(1.0, lhb_state[3] * 0.50))
+
+            # 2. Hyperpolarization-First T-VSCC De-inactivation (h_T)
+            h_t = 0.25
+            if lhb_state is not None and len(lhb_state) >= 6:
+                if i == idx_lhb_lateral:
+                    h_t = lhb_state[4]
+                elif i == idx_lhb_medial:
+                    h_t = lhb_state[5]
+
+            if signal_in < 0.0 or kir41_hyperclear > 0.0:
+                h_t = min(1.0, (h_t * 0.92) + 0.20 + (0.65 * min(1.0, max(0.0, -signal_in))) + (0.55 * kir41_hyperclear))
+            else:
+                h_t = max(0.15, h_t * 0.90)
+
+            # 3. Intrinsic HCN Tonic Pacemaker & Retinohabenular (ipRGC / SCN) Photic Resilience Suppression
+            photic_drive = max(current_light, scn_signal)
+            photic_inhib = photic_drive * (0.22 if i == idx_lhb_medial else 0.14)
+            tonic_drive = (0.12 - photic_inhib) if not is_asleep else -0.10
+
+            # 4. Presynaptic 5-HT1B Resilience Brake vs. Postsynaptic 5-HT2C/TRP Depolarization
+            ser_mod = 1.0
+            ser_depol = 0.0
+            if 0.15 <= serotonin[d] <= 0.90:
+                ser_mod = 0.80
+            elif serotonin[d] > 1.80:
+                ser_depol = min(0.35, 0.18 * (serotonin[d] - 1.80))
+
+            pos_drive = max(0.0, signal_in) * ser_mod
+            neg_drive = min(0.0, signal_in)
+            rebound_nmda = (0.38 * h_t) if (h_t > 0.35 and (pos_drive > 0.05 or kir41_hyperclear > 0.15) and neg_drive > -0.15) else 0.0
+            lhb_total_drive = pos_drive + neg_drive + tonic_drive + rebound_nmda + ser_depol
+            lhb_thresh = max(0.12, (p_act_thresh * 0.55) - (0.18 * h_t) + (neuron_fatigue[i] * 0.30))
+
+            if lhb_total_drive > lhb_thresh and not is_asleep:
+                next_activations[i] = 1.0
+                if h_t > 0.35 and (pos_drive > 0.10 or kir41_hyperclear > 0.15):
+                    # High-frequency T-VSCC + NMDAR Rebound Burst Mode (zero refractory lockout)
+                    refractory_timers[i] = 0.0
+                    neuron_fatigue[i] = min(0.35, neuron_fatigue[i] + 0.03)
+                else:
+                    # Baseline Tonic Pacemaker Mode (~10-20 Hz)
+                    refractory_timers[i] = 2.0
+                    neuron_fatigue[i] = min(0.25, neuron_fatigue[i] + 0.01)
+                if not is_asleep:
+                    adenosine_pool[d] += 0.03
+            else:
+                next_activations[i] = 0.0
+
+            if lhb_state is not None and len(lhb_state) >= 6:
+                if i == idx_lhb_lateral:
+                    lhb_state[4] = h_t
+                elif i == idx_lhb_medial:
+                    lhb_state[5] = h_t
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
@@ -1806,15 +1992,23 @@ def brain_step(
     # ====================================================================
     # 8. CONTINUOUS CHEMICAL PHYSICS (Runs EVERY frame)
     # ====================================================================
+    eff_tonic_serotonin = tonic_serotonin
+    if lhb_state is not None and len(lhb_state) >= 6:
+        if is_asleep or max(current_light, scn_signal) > 0.50:
+            lhb_state[3] = max(0.0, lhb_state[3] * 0.96)
+        if lhb_state[3] > 0.60:
+            # Chronic LHb hyperactivity recruits DRN GABAergic interneurons to clamp tonic 5-HT output
+            eff_tonic_serotonin = tonic_serotonin * max(0.45, 1.0 - (0.35 * lhb_state[3]))
+
     for d in range(num_domains):
         dopamine[d] = max(0.0, dopamine[d] * 0.98)
         norepinephrine[d] = max(0.0, norepinephrine[d] * 0.99)
         
-        if serotonin[d] > tonic_serotonin:
-            serotonin[d] -= (serotonin[d] - tonic_serotonin) * (1.0 - decay_rate)
+        if serotonin[d] > eff_tonic_serotonin:
+            serotonin[d] -= (serotonin[d] - eff_tonic_serotonin) * (1.0 - decay_rate)
         else:
             if not is_asleep:
-                deficit = tonic_serotonin - serotonin[d]
+                deficit = eff_tonic_serotonin - serotonin[d]
                 if deficit > 0.0:
                     production = min(deficit, 0.005)
                     serotonin[d] += production

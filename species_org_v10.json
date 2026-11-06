@@ -226,8 +226,10 @@
             "AMYGDALA_CEA": 792,
             "SCN_CLOCK": 823,
             "HUNGER_HYPOTHALAMUS": 824,
+            "LHB_LATERAL": 825,
             "SATED": 839,
             "STOMACH_CRAMP": 840,
+            "LHB_MEDIAL": 841,
             "PAIN_INT": 855,
             "CPG_PACEMAKER": 856
         },

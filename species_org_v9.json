@@ -159,8 +159,10 @@
         },
         "interoception": {
             "SCN_CLOCK": 762,
+            "LHB_MEDIAL": 764,
             "HUNGER_HYPOTHALAMUS": 860,
             "SATED": 859,
+            "LHB_LATERAL": 858,
             "AMYGDALA_BLA": 798,
             "AMYGDALA_CEA": 863,
             "STOMACH_CRAMP": 797,

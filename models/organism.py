@@ -6,7 +6,7 @@ import math
 import json
 
 # =====================================================================
-# 22-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
+# 24-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
 # =====================================================================
 # All physiological, metabolic, and ontogenetic parameters are packed into
 # a 1D float64 array (self.physio_dna) appended to the synaptic weights in DNA.
@@ -36,6 +36,8 @@ import json
 #    19   | Juvenile Stage Duration  | Frame duration of Stage 2 juvenile critical period (NMDA maturation)
 #    20   | 2-AG Synthesis Rate      | DAGLα rate-limiting on-demand endocannabinoid synthesis gain
 #    21   | MAGL Clearance Rate      | Presynaptic/glial monoacylglycerol lipase 2-AG hydrolysis rate
+#    22   | LHb Omission Gain        | Lateral Habenula negative-RPE burst sensitivity to reward omission
+#    23   | RMTg GABA Brake          | Disynaptic LHbL->RMTg->VTA dopamine pause & controllability gate strength
 # =====================================================================
 
 PROFILE_MAP = {
@@ -47,7 +49,8 @@ PROFILE_MAP = {
     "CPG_BURST_OSCILLATOR": 5,
     "SC_WFV_LOOMING": 6,
     "SC_PREMOTOR_VECTOR": 7,
-    "SC_FIXATION_OPN": 8
+    "SC_FIXATION_OPN": 8,
+    "LHB_ANTIREWARD_BURST": 9
 }
 
 class OrganismBlueprint:
@@ -85,7 +88,12 @@ class OrganismBlueprint:
 
         self.motor_nodes = [self.resolve_node_id(v) for v in motors.values() if self.resolve_node_id(v) >= 0]
         # ---> DYNAMIC RETINA EXPANSION <---
-        self.sensory_and_cpg_nodes = [self.resolve_node_id(v) for v in intero.values() if self.resolve_node_id(v) >= 0]
+        # Epithalamic Lateral Habenula hubs (LHB_LATERAL, LHB_MEDIAL) are integrative subcortical nuclei
+        # that receive convergent network afferents rather than peripheral sensory transducers.
+        self.sensory_and_cpg_nodes = [
+            self.resolve_node_id(v) for k, v in intero.items()
+            if self.resolve_node_id(v) >= 0 and not str(k).upper().startswith("LHB_")
+        ]
         for name, idx_val in sensory.items():
             idx = self.resolve_node_id(idx_val)
             if idx >= 0:
@@ -153,6 +161,8 @@ class OrganismBlueprint:
         self.idx_amygdala_cea = self.resolve_node_id(intero.get("AMYGDALA_CEA", 5))
         self.idx_cpg_pacemaker = self.resolve_node_id(intero.get("CPG_PACEMAKER", 42))
         self.idx_scn = self.resolve_node_id(intero.get("SCN_CLOCK", 43))
+        self.idx_lhb_lateral = self.resolve_node_id(intero.get("LHB_LATERAL", -1))
+        self.idx_lhb_medial = self.resolve_node_id(intero.get("LHB_MEDIAL", -1))
 
         self.idx_eye_l = self.resolve_node_id(sensory.get("EYE_L", 25))
         self.idx_eye_r = self.resolve_node_id(sensory.get("EYE_R", 33))
@@ -302,6 +312,12 @@ class OrganismBlueprint:
             for n in nodes:
                 if n < self.num_neurons:
                     self.node_biophysics_type[n] = type_id
+
+        # Assign Lateral Habenula epithalamic burst profile (Type 9: LHB_ANTIREWARD_BURST)
+        id_lhb = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
+        for n_lhb in (self.idx_lhb_lateral, self.idx_lhb_medial):
+            if 0 <= n_lhb < self.num_neurons:
+                self.node_biophysics_type[n_lhb] = id_lhb
                     
 
 
@@ -524,6 +540,13 @@ class OrganismBlueprint:
             if self.neuron_type[i] == 0 and topology_rng.rand() < 0.30:
                 self.node_signs[i] = -1.0
 
+        # Epithalamic Lateral Habenula hubs (LHB_LATERAL, LHB_MEDIAL) are long-range VGLUT2+
+        # glutamatergic projection neurons (fasciculus retroflexus / stria medullaris)
+        for n_lhb in (self.idx_lhb_lateral, self.idx_lhb_medial):
+            if 0 <= n_lhb < self.num_neurons:
+                self.neuron_type[n_lhb] = 1
+                self.node_signs[n_lhb] = 1.0
+
         self.flat_anatomy_mask = self._generate_blood_brain_barrier()
         self.syncytium_adjacency = self._build_syncytium_matrix()
 
@@ -596,17 +619,17 @@ class OrganismBlueprint:
 
     def _build_genome_bounds(self):
         """
-        Defines the 20-gene Unified Genome boundaries.
-        Indices 0..19:
+        Defines the 24-gene Unified Genome boundaries.
+        Indices 0..23:
           0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
           5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
          10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
          15: Neuro Demand   16: GABA Fear      17: Hunger Veto    18: Embryonic Dur  19: Juvenile Dur
-         20: 2-AG Synth     21: MAGL Decay
+         20: 2-AG Synth     21: MAGL Decay     22: LHb Omission   23: RMTg Brake
         """
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20], dtype=np.float64)
+        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -806,6 +829,28 @@ class OrganismBlueprint:
                 non_vis_sensory = [n for n in self.sensory_and_cpg_nodes if n not in vis_card_nodes]
                 if len(non_vis_sensory) > 0:
                     mask[np.ix_(non_vis_sensory, vis_card_nodes)] = 0.0
+
+        # 12. Lateral Habenula Epithalamic Hub (Type 9: LHB_ANTIREWARD_BURST)
+        # - No direct neuromuscular motor excitation or retrograde motor feedback
+        # - Optical isolation from visual daughtercards (CARD_VIS_L, CARD_VIS_R)
+        # - Unidirectional intrahabenular microcircuit: LHbM (idx_lhb_medial) -> LHbL (idx_lhb_lateral) permitted (1.0),
+        #   reverse LHbL -> LHbM blocked (0.0)
+        id_lhb = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
+        lhb_nodes = np.where(self.node_biophysics_type == id_lhb)[0]
+        if len(lhb_nodes) > 0:
+            if len(self.motor_nodes) > 0:
+                mask[np.ix_(lhb_nodes, self.motor_nodes)] = 0.0
+                mask[np.ix_(self.motor_nodes, lhb_nodes)] = 0.0
+            if self.idx_bite != -1:
+                mask[lhb_nodes, self.idx_bite] = 0.0
+                mask[self.idx_bite, lhb_nodes] = 0.0
+            if hasattr(self, 'node_card_ids') and len(self.node_card_ids) == self.num_neurons:
+                vis_card_nodes = [n for n, cid in enumerate(self.node_card_ids) if cid in ("CARD_VIS_L", "CARD_VIS_R")]
+                if len(vis_card_nodes) > 0:
+                    mask[np.ix_(lhb_nodes, vis_card_nodes)] = 0.0
+            if 0 <= self.idx_lhb_medial < self.num_neurons and 0 <= self.idx_lhb_lateral < self.num_neurons:
+                mask[self.idx_lhb_medial, self.idx_lhb_lateral] = 1.0
+                mask[self.idx_lhb_lateral, self.idx_lhb_medial] = 0.0
 
         return mask.flatten()
 
@@ -1049,7 +1094,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 22-gene physiological alleles."""
+        """Returns descriptive human labels for the 24-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -1072,6 +1117,8 @@ class OrganismBlueprint:
             "Embryonic Duration (Frames)",
             "Juvenile Duration (Frames)",
             "2-AG Synthesis Rate",
-            "MAGL Clearance Rate"
+            "MAGL Clearance Rate",
+            "LHb Omission Gain",
+            "RMTg GABA Brake"
         ]
         return gene_names

@@ -80,6 +80,8 @@
             "AMYGDALA_CEA": 605,
             "STOMACH_CRAMP": 606,
             "PAIN_INT": 607,
+            "LHB_LATERAL": 638,
+            "LHB_MEDIAL": 639,
             "CPG_PACEMAKER": 896
         },
         "motors": {

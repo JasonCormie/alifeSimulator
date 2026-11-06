@@ -60,7 +60,7 @@ class Curriculum:
                     resolved.extend(range(idx, idx + 64))
                 else:
                     resolved.append(idx)
-            else:
+            elif not (str(name).startswith("LHB_") and getattr(self.blueprint, "num_neurons", 1024) < 512):
                 print(f"⚠️ Warning: Node '{name}' not found in blueprint.")
         return resolved
 
@@ -70,6 +70,9 @@ class Curriculum:
         for every named astrocyte domain independently.
         """
         all_special = set(self.blueprint.sensory_and_cpg_nodes + self.blueprint.motor_nodes)
+        for n_lhb in (getattr(self.blueprint, "idx_lhb_lateral", -1), getattr(self.blueprint, "idx_lhb_medial", -1)):
+            if n_lhb >= 0:
+                all_special.add(n_lhb)
         
         for name, nodes in self.blueprint.named_domains.items():
             # Filter out sensory and motor endpoints located within this domain
@@ -301,14 +304,14 @@ class Curriculum:
 
 
 
-        # Tier 3: Metabolic Awareness (Hunger & Satiety)
+        # Tier 3: Metabolic Awareness & Epithalamic Omission RPE (Hunger, Satiety & Lateral Habenula LHbL)
         self.tiers[3] = CurriculumTier(
             tier_id=3,
             name="PHASE 3: RESOURCE MANAGEMENT",
             score_threshold=2000,
             mutation_multiplier=0.60,
             spawn_radius=500, 
-            unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT" ]) 
+            unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT", "LHB_LATERAL" ]) 
             + self._get_hidden_slice(["INTERO"], 0.00, 0.50)
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.40, 0.50)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.50, 0.60)
@@ -321,14 +324,14 @@ class Curriculum:
             starting_yolk=1000.0
         )
         
-        # Tier 4: Dynamic Threats (Bird Smell + Amygdala)
+        # Tier 4: Dynamic Threats, Amygdala Fear & Medial Habenular Stress Gating (LHbM -> DRN)
         self.tiers[4] = CurriculumTier(
             tier_id=4,
             name="PHASE 4: THE PREY",
             score_threshold=3000,
             mutation_multiplier=0.50,
             spawn_radius=600, 
-            unlocked_nodes=self._resolve_nodes(["AMYGDALA_BLA", "AMYGDALA_CEA", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"]) 
+            unlocked_nodes=self._resolve_nodes(["AMYGDALA_BLA", "AMYGDALA_CEA", "LHB_MEDIAL", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"]) 
             + self._get_hidden_slice(["AMYGDALA"], 0.0, 0.50)
             + self._get_hidden_slice(["INTERO"], 0.50, 0.70)
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.50, 0.70)
