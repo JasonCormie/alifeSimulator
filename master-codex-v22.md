@@ -288,9 +288,9 @@ To prevent continuous inputs from locking neurons in permanent seizure states, s
 * **Monoamine Reuptake:** Transporters (DAT, SERT, NET) reabsorb ~80% of released monoamines intact, heavily discounting synthesis costs.
 * **Metabolic Waste:** Waste is generated exclusively by Basal Protein Turnover and Excitotoxic Stress ($Ca^{2+} > \text{p\_apoptosis\_calc}$).
 
-### **5.3 Opponent Learning: Dopamine (LTP) vs. Serotonin (LTD)**
+### **5.3 Opponent Learning: Dopamine (LTP) vs. Bipartite Serotonin ($\text{5-HT}_{1\text{A}}$ Pruning & $\text{5-HT}_{2\text{A}}$ REBUS)**
 * **Dopamine "Wanting" Wave:** Released upon feeding when hungry. Triggers Neo-Hebbian LTP. Decays slowly (~2% per frame), creating an exploratory drive following food ingestion.
-* **Serotonin Aversive Punishment:** Spikes proportionally to physical damage (`pain_signal * 1.5`). Directly triggers LTD by depressing synaptic weights with high traces, actively unlearning motor actions leading to injury.
+* **Bipartite Serotonergic Plasticity:** Calm daylight tonic serotonin spares `synaptic_tags`-marked engrams for reward or REM consolidation. Moderate supra-tonic aversive surges recruit high-affinity $\text{5-HT}_{1\text{A}}$ receptors to selectively prune unrewarded tagged actions, while acute crisis surges recruit low-affinity $\text{5-HT}_{2\text{A}}$ receptors to boost active-coping learning rates, elevate glial $\text{D-serine}$ STDP co-agonism, and trigger **REBUS** relaxation of entrenched priors ($|w| > 0.55$).
 
 ### **5.4 Synaptic Tagging and Capture (STC) & SHY Downscaling**
 To solve the credit assignment problem and prevent accidental reinforcement of background noise:
@@ -327,6 +327,23 @@ The Lateral Habenula ($\text{LHb}$) serves as the brain's primary anti-reward hu
 * **Stressor Controllability Gating & Retinohabenular Daylight Resilience:**
   * High motor agency during stress recruits top-down $\text{vmPFC} \rightarrow \text{DRN}$ GABA inhibition (`controllability_gate`), attenuating the serotonin flood and preventing chronic $\text{Kir4.1}$ potassium hyper-clearance.
   * Inescapable stress drives unchecked $\text{LHbM}$ bursting, lowers `domain_potassium`, and clamps `tonic_serotonin` recovery in Section 8—recoverable through sleep or bright daylight (`SCN_CLOCK` / ipRGC photic inhibition).
+
+### **5.7 Bipartite Serotonergic Coping: $\text{5-HT}_{1\text{A}}$ vs. $\text{5-HT}_{2\text{A}}$ Receptor Bifurcation**
+To capture the opposing thermodynamic, subcellular, glial, and computational roles of serotonin across tonic vs. crisis states (`Section 1.95` of [core/physiology_engine.py](file:///home/jason/projects/alife/core/physiology_engine.py)), each astrocyte domain computes receptor occupancy from `serotonin[d]`:
+* **Thermodynamic Affinity & Heterodimer Uncoupling (Genes 24 & 25):**
+  * **$\text{5-HT}_{1\text{A}}$ ($G_{i/o}$, $K_{1\text{A}} = 0.22$, $n = 1$, Gene 24 `5-HT1A Impulse Gain`):** Saturates early during calm waking and moderate stress to enforce passive patience and impulse control.
+  * **$\text{5-HT}_{2\text{A}}$ ($G_{q/11}$, $K_{2\text{A}} = 1.35$, $n = 2$, Gene 25 `5-HT2A Sensory/Plast Gain`):** Remains quiescent at tonic levels ($\sim 4.7\%$ at `5-HT = 0.30`) and surges cooperatively during acute crises (`5-HT > 1.5`).
+  * **$\text{5-HT}_{1\text{A}}\text{–5-HT}_{2\text{A}}$ Isoreceptor Allosteric Uncoupling:** High $\text{5-HT}_{2\text{A}}$ $G_q/\text{PKC}$ activation trans-inhibits $\text{5-HT}_{1\text{A}}$ coupling ($O_{1\text{A}} = g_{1\text{A}} \cdot O_{1\text{A,raw}} \cdot \max(0.20, 1.0 - 0.65 O_{2\text{A}})$), releasing locomotor motoneuron shunting during crisis escape.
+* **Subcellular Polarity, Regional Gradient & `AMYGDALA_BLA` $\text{5-HT}_{1\text{B}}$ Filter:**
+  * **AIS $\text{5-HT}_{1\text{A}}$ Gate:** Suppresses spontaneous thermal noise and raises firing thresholds (`+0.04 * eff_1a`), enriched in hippocampal allocortex (`b_type == 3, 4`).
+  * **Apical $\text{5-HT}_{2\text{A}}$ Gain & $I_{\text{sAHP}}$ Relief:** Amplifies incoming excitatory synaptic drive (`1.0 + 0.35 * eff_2a`) and suppresses spike-frequency adaptation (`neuron_fatigue`), enriched in visual and tectal columns (`is_vis_domain`, `b_type == 6, 7, 8`).
+  * **Presynaptic `BLA` $\text{5-HT}_{1\text{B}}$ Filter & Corticolimbic Moderation:** Clamps glutamatergic EPSCs onto `AMYGDALA_BLA` by up to $\sim 55\%$ while moderating `perceived_threat` via postsynaptic $\text{5-HT}_{1\text{A}}$ and top-down cortical $\text{5-HT}_{2\text{A}}$ tone.
+* **Tripartite Astrocytic Divergence:**
+  * **$\text{5-HT}_{1\text{A}}$ Glial Neuroprotection:** Stimulates retrograde $\text{S100B}$ trophic support in Section 5 and accelerates non-retinal `metabolic_waste` clearance ($\text{EAAT2}/\text{Nrf2}$) in Section 6.
+  * **$\text{5-HT}_{2\text{A}}$ Glial Excitation:** Triggers `domain_ip3` $\text{Ca}^{2+}$ waves, $\text{ANLS}$ `domain_lactate` glycogenolysis, $\text{PLC}\beta$ `2-AG` synergy, visual GAT modulation, and $\text{D-serine}$ NMDAR STDP co-agonism.
+* **REBUS Prior Relaxation & $\text{DRN}$ Feedback Loops:**
+  * **REBUS (`eff_2a_j > 0.25`):** Gently relaxes rigid, unrewarded high-magnitude priors ($|w| > 0.55$) toward $\pm 0.55$ during waking crises without erasing moderate or newly formed weights.
+  * **$\text{DRN}$ Homeostasis:** Somatodendritic $\text{5-HT}_{1\text{A}}$ autoreceptors pace basal synthesis when `serotonin <= eff_tonic_serotonin`, while cortical $\text{5-HT}_{2\text{A}} \rightarrow \text{DRN GABA}$ feedback accelerates post-surge SERT clearance.
 
 ---
 

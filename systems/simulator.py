@@ -345,7 +345,8 @@ def fast_physics_step(
         idx_lhb_lateral,
         idx_lhb_medial,
         lhb_state,
-        domain_potassium
+        domain_potassium,
+        idx_amygdala_bla
     )
 
     if vlpo_state[0] == 1:
@@ -699,12 +700,11 @@ def run_amortized_headless_kernel(
                     matured_eggs_count += 1
                     eggs_active[e_idx] = False
 
-        # Damage & Pain Feedback
+        # Damage & Pain Feedback (Nociceptive 5-HT surge across [0.0, 5.0] is handled in brain_step Section 1.9)
         damage_taken = previous_hp - worm_health[0]
         if damage_taken > 0.0:
             pain_signal = min(1.0, damage_taken / 10.0)
             inputs[idx_pain_int] = pain_signal
-            serotonin[:] = np.minimum(2.0, serotonin + pain_signal)
             norepinephrine[:] = np.minimum(2.0, norepinephrine + (pain_signal * 2.0))
             stomach[0] = max(0.0, stomach[0] - 4.0)
         else:
@@ -1484,7 +1484,6 @@ class WormEnvironment:
         if damage_taken > 0:
             pain_signal = min(1.0, damage_taken / 10.0)
             self.inputs[self.blueprint.idx_pain_int] = pain_signal
-            self.serotonin[:] = np.minimum(2.0, self.serotonin + pain_signal)
             self.norepinephrine[:] = np.minimum(2.0, self.norepinephrine + (pain_signal * 2.0))
             self.stomach[0] = max(0.0, self.stomach[0] - 4.0)
         else:

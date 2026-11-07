@@ -1523,7 +1523,11 @@ BIOPHYSICS_NAMES = {
     2: "SAC_AMACRINE",
     3: "DG_GRANULE",
     4: "HILAR_MOSSY",
-    5: "CPG_BURST"
+    5: "CPG_BURST",
+    6: "SC_WFV_LOOMING",
+    7: "SC_PREMOTOR_VEC",
+    8: "SC_FIXATION_OPN",
+    9: "LHB_ANTIREWARD"
 }
 
 def get_node_partition(node_id, partitions):
@@ -1581,7 +1585,7 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
 
         # Schema Mismatch Auto-Resolution:
         expected_len = num_synapses + len(blueprint.physio_start)
-        if len(dna) != expected_len:
+        if not (num_synapses <= len(dna) <= expected_len):
             print(f"⚠️ Schema Discrepancy Detected:")
             print(f"   DNA array has {len(dna):,} entries, but '{species_file}' expects {expected_len:,} ({num_neurons} neurons).")
             # Auto-detect matching species file
@@ -1589,7 +1593,8 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
             for cand_path in sorted(glob.glob("species*.json"), reverse=True):
                 try:
                     cand_bp = OrganismBlueprint(cand_path, seed=lineage_seed)
-                    if cand_bp.synapse_count + len(cand_bp.physio_start) == len(dna):
+                    cand_max = cand_bp.synapse_count + len(cand_bp.physio_start)
+                    if cand_bp.synapse_count <= len(dna) <= cand_max:
                         print(f"   💡 Auto-switched to matching species blueprint: '{cand_path}' ({cand_bp.num_neurons} neurons).\n")
                         species_file = cand_path
                         blueprint = cand_bp
@@ -1722,6 +1727,9 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
             print(f"  🧠 DG Sparse Coding     : {len(dg_nodes)} Granule Cells enforced <=10% firing ceiling & Tsodyks-Markram detonation.")
         if len(mc_nodes) > 0:
             print(f"  ⚡ Hilar Mossy Cells    : {len(mc_nodes)} MCs with EIF dynamics, adaptive threshold & wide-field basket inhibition.")
+        lhb_nodes = np.where(b_types == 9)[0]
+        if len(lhb_nodes) > 0:
+            print(f"  🛑 LHb Anti-Reward Hub  : {len(lhb_nodes)} epithalamic VGLUT2+ burst nodes (T-VSCC + NMDAR rebound, Kir4.1 [K+]o coupled).")
         print()
 
         # --- 5. THE RETINA SHIELD & BLOOD-BRAIN BARRIER AUDIT ---
@@ -1770,6 +1778,21 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
             print("  ✅ Motor Actuator Isolation Intact: 0 recurrent motor-to-motor synapses.")
         else:
             print(f"  ❌ MOTOR LATCH LEAK: {motor_to_motor_synapses} direct motor-to-motor synapses (risks positive feedback latch)!")
+
+        # Check 4: Rule 12 Lateral Habenula (LHbL / LHbM) Epithalamic Isolation & Unidirectional Routing
+        lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
+        lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
+        if lhb_lat >= 0 and lhb_med >= 0:
+            lhb_motor_leaks = 0
+            for n_lhb in (lhb_lat, lhb_med):
+                for m_node in motor_set:
+                    if structural_weights[n_lhb, m_node] != 0 or structural_weights[m_node, n_lhb] != 0:
+                        lhb_motor_leaks += 1
+            rev_lhb = (structural_weights[lhb_lat, lhb_med] != 0.0)
+            if lhb_motor_leaks == 0 and not rev_lhb:
+                print("  ✅ Epithalamic LHb Isolation Intact: 0 direct motor leaks & unidirectional LHbM->LHbL enforced.")
+            else:
+                print(f"  ❌ LHB CIRCUIT LEAK: {lhb_motor_leaks} motor leaks, reverse LHbL->LHbM={rev_lhb}!")
 
         self_connections = np.sum(np.diag(structural_weights) != 0.0)
         if self_connections == 0:
@@ -1962,6 +1985,10 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
             elif i == 17: flag = "[Hunger Veto / Fear Override]"
             elif i == 18: flag = "[Embryonic Development Period]"
             elif i == 19: flag = "[Juvenile Plasticity Period / Critical Window]"
+            elif i == 20: flag = "[DAGLα On-Demand Postsynaptic 2-AG Synthesis (DSI/DSE)]"
+            elif i == 21: flag = "[MAGL Presynaptic & Glial 2-AG Hydrolysis Clearance]"
+            elif i == 22: flag = "[Tac1+ LHbL Reward-Omission Negative RPE Gain]"
+            elif i == 23: flag = "[Disynaptic LHbL->RMTg->VTA Dopamine Brake & DRN Gate]"
             print(f"  -> {label:<28}: {val:>8.4f}  {flag}")
         print()
 
@@ -2080,7 +2107,7 @@ class Curriculum:
                     resolved.extend(range(idx, idx + 64))
                 else:
                     resolved.append(idx)
-            else:
+            elif not (str(name).startswith("LHB_") and getattr(self.blueprint, "num_neurons", 1024) < 512):
                 print(f"⚠️ Warning: Node '{name}' not found in blueprint.")
         return resolved
 
@@ -2090,6 +2117,9 @@ class Curriculum:
         for every named astrocyte domain independently.
         """
         all_special = set(self.blueprint.sensory_and_cpg_nodes + self.blueprint.motor_nodes)
+        for n_lhb in (getattr(self.blueprint, "idx_lhb_lateral", -1), getattr(self.blueprint, "idx_lhb_medial", -1)):
+            if n_lhb >= 0:
+                all_special.add(n_lhb)
         
         for name, nodes in self.blueprint.named_domains.items():
             # Filter out sensory and motor endpoints located within this domain
@@ -2321,14 +2351,14 @@ class Curriculum:
 
 
 
-        # Tier 3: Metabolic Awareness (Hunger & Satiety)
+        # Tier 3: Metabolic Awareness & Epithalamic Omission RPE (Hunger, Satiety & Lateral Habenula LHbL)
         self.tiers[3] = CurriculumTier(
             tier_id=3,
             name="PHASE 3: RESOURCE MANAGEMENT",
             score_threshold=2000,
             mutation_multiplier=0.60,
             spawn_radius=500, 
-            unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT" ]) 
+            unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT", "LHB_LATERAL" ]) 
             + self._get_hidden_slice(["INTERO"], 0.00, 0.50)
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.40, 0.50)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.50, 0.60)
@@ -2341,14 +2371,14 @@ class Curriculum:
             starting_yolk=1000.0
         )
         
-        # Tier 4: Dynamic Threats (Bird Smell + Amygdala)
+        # Tier 4: Dynamic Threats, Amygdala Fear & Medial Habenular Stress Gating (LHbM -> DRN)
         self.tiers[4] = CurriculumTier(
             tier_id=4,
             name="PHASE 4: THE PREY",
             score_threshold=3000,
             mutation_multiplier=0.50,
             spawn_radius=600, 
-            unlocked_nodes=self._resolve_nodes(["AMYGDALA_BLA", "AMYGDALA_CEA", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"]) 
+            unlocked_nodes=self._resolve_nodes(["AMYGDALA_BLA", "AMYGDALA_CEA", "LHB_MEDIAL", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"]) 
             + self._get_hidden_slice(["AMYGDALA"], 0.0, 0.50)
             + self._get_hidden_slice(["INTERO"], 0.50, 0.70)
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.50, 0.70)
@@ -3773,7 +3803,11 @@ def brain_step(
     idx_bite=-1,
     ecb_2ag=None,
     domain_ip3=None,
-    domain_lactate=None
+    domain_lactate=None,
+    idx_lhb_lateral=-1,
+    idx_lhb_medial=-1,
+    lhb_state=None,
+    domain_potassium=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -3796,6 +3830,8 @@ def brain_step(
     p_juvenile_dur       = physio_dna[19]  # Gene 19: Juvenile Duration (Frames)
     p_dagl_rate          = physio_dna[20] if len(physio_dna) > 20 else 0.50 # Gene 20: 2-AG Synthesis Rate
     p_magl_decay         = physio_dna[21] if len(physio_dna) > 21 else 0.20 # Gene 21: MAGL Clearance Rate
+    p_lhb_omission_gain  = physio_dna[22] if len(physio_dna) > 22 else 0.75 # Gene 22: LHb Omission Gain
+    p_rmtg_brake         = physio_dna[23] if len(physio_dna) > 23 else 1.00 # Gene 23: RMTg GABA Brake
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -4014,11 +4050,109 @@ def brain_step(
             astrocyte_gaba[d] = max_astrocyte_gaba
 
     # ====================================================================
-    # A. AVERSIVE ENCODING (SEROTONIN PUNISHMENT)
+    # A. AVERSIVE ENCODING & LATERAL HABENULA EPITHALAMIC ANTI-REWARD CIRCUIT
+    # (Active Omission Learning, Disynaptic RMTg->VTA Pause & DRN Controllability)
     # ====================================================================
+    v_expect = 0.0
+    t_expect = 0.0
+    agency_level = 0.0
+    h_t_lat = 0.35
+    h_t_med = 0.35
+    if lhb_state is not None and len(lhb_state) >= 6:
+        v_expect = lhb_state[0]
+        t_expect = lhb_state[1]
+        agency_level = lhb_state[2]
+        h_t_lat = lhb_state[4]
+        h_t_med = lhb_state[5]
+
+    # 1. Reciprocal VTA -> LHb Reward Suppression (Non-canonical TH+ GABAergic pathway):
+    # Acute satiety / meal ingestion suppresses LHbL and LHbM, halting the RMTg brake
+    is_rewarded_now = (sated_drive > 0.25) or (satiety_cck is not None and satiety_cck[0] > 0.25)
+    if is_rewarded_now:
+        if 0 <= idx_lhb_lateral < num_neurons:
+            inputs[idx_lhb_lateral] = min(-0.60, inputs[idx_lhb_lateral] - 0.60)
+            activations[idx_lhb_lateral] = 0.0
+        if 0 <= idx_lhb_medial < num_neurons:
+            inputs[idx_lhb_medial] = min(-0.45, inputs[idx_lhb_medial] - 0.45)
+            activations[idx_lhb_medial] = 0.0
+        if lhb_state is not None and len(lhb_state) >= 6:
+            lhb_state[0] *= 0.35
+
+    # 2. Active Omission Learning ("Disappointment" Negative RPE, Tac1+ LHbL burst):
+    # When expected reward (v_expect > 0.20) coupled with active jaw strike (idx_bite)
+    # fails to yield a meal, LHbL fires a phasic negative-RPE burst
+    elif lhb_state is not None and len(lhb_state) >= 6 and 0 <= idx_lhb_lateral < num_neurons:
+        bite_attempt = (0 <= idx_bite < num_neurons) and (activations[idx_bite] > 0.0 or inputs[idx_bite] > 0.35)
+        if bite_attempt and v_expect > 0.20 and pain_signal == 0.0:
+            omission_drive = min(1.5, p_lhb_omission_gain * v_expect * 1.25)
+            inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], omission_drive)
+            lhb_state[0] *= 0.65
+
+    # 3. Active Avoidance Relief Signal (Suppression of LHbL -> VTA Safety Dopamine Pulse):
+    # When predicted threat (t_expect > 0.30) is actively evaded without nociceptive impact,
+    # LHbL is transiently hyperpolarized below baseline, disinhibiting VTA dopamine
+    if lhb_state is not None and len(lhb_state) >= 6:
+        cea_in = inputs[idx_amygdala_cea] if (0 <= idx_amygdala_cea < num_neurons) else 0.0
+        if t_expect > 0.30 and pain_signal == 0.0 and cea_in <= 0.0 and agency_level > 0.20:
+            relief_delta = t_expect * 0.30
+            lhb_state[1] = max(0.0, t_expect - relief_delta)
+            if 0 <= idx_lhb_lateral < num_neurons:
+                inputs[idx_lhb_lateral] = min(inputs[idx_lhb_lateral], -0.45)
+                activations[idx_lhb_lateral] = 0.0
+            relief_da = min(0.35, relief_delta * 1.20 * max(0.35, agency_level))
+            for d in range(num_domains):
+                dopamine[d] = min(5.0, dopamine[d] + relief_da)
+
+    # 4. Primary Aversive / Nociceptive Drive onto LHbM & LHbL + Unidirectional LHbM -> LHbL Feed
+    if pain_signal > 0.05:
+        if 0 <= idx_lhb_medial < num_neurons and allowed_node_mask[idx_lhb_medial] and neuron_health[idx_lhb_medial] > 0.0:
+            inputs[idx_lhb_medial] = max(inputs[idx_lhb_medial], min(1.5, pain_signal * 1.25))
+        if 0 <= idx_lhb_lateral < num_neurons and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+            inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], min(1.5, pain_signal * 1.10))
+
+    if 0 <= idx_lhb_medial < num_neurons and 0 <= idx_lhb_lateral < num_neurons:
+        if allowed_node_mask[idx_lhb_medial] and neuron_health[idx_lhb_medial] > 0.0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+            med_signal = max(activations[idx_lhb_medial], max(0.0, inputs[idx_lhb_medial]))
+            if med_signal > 0.15:
+                inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], 0.35 * med_signal)
+
+    # 5. Disynaptic LHbL -> RMTg -> VTA Dopamine Shutdown (Gene 23: p_rmtg_brake):
+    # Phasic LHbL bursts excite GABAergic RMTg neurons to pause VTA dopamine (< 0.20),
+    # directly unlocking Section 4 eCB-LTD to prune unrewarded active synapses
+    if 0 <= idx_lhb_lateral < num_neurons and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+        lat_act = max(activations[idx_lhb_lateral], max(0.0, inputs[idx_lhb_lateral]))
+        is_lat_bursting = (inputs[idx_lhb_lateral] > 0.20) or (activations[idx_lhb_lateral] > 0.0 and (calcium[idx_lhb_lateral] > 0.35 or h_t_lat > 0.45))
+        if is_lat_bursting and lat_act > 0.0:
+            burst_mult = 1.0 + (0.85 * h_t_lat) + (0.60 * calcium[idx_lhb_lateral])
+            da_pause = p_rmtg_brake * 0.55 * lat_act * burst_mult
+            for d in range(num_domains):
+                dopamine[d] = max(0.0, dopamine[d] - da_pause)
+
+    # 6. Biphasic LHbM -> DRN Serotonin Surge & Stressor Controllability Gate (vmPFC -> DRN GABA):
+    # High behavioral agency (controllable/escapable stress) recruits local DRN GABA interneurons
+    # to attenuate the 5-HT surge; inescapable stress drives full 5-HT flood and chronic Kir4.1 load
+    controllability_gate = max(0.25, 1.0 - (0.65 * agency_level * min(1.5, p_rmtg_brake)))
     if pain_signal > 0.05:
         for d in range(num_domains):
-            serotonin[d] = min(5.0, serotonin[d] + (pain_signal * 1.5))
+            serotonin[d] = min(5.0, serotonin[d] + (pain_signal * 1.5 * controllability_gate))
+
+    if 0 <= idx_lhb_medial < num_neurons and allowed_node_mask[idx_lhb_medial] and neuron_health[idx_lhb_medial] > 0.0:
+        med_act = max(activations[idx_lhb_medial], max(0.0, inputs[idx_lhb_medial]))
+        is_med_bursting = (inputs[idx_lhb_medial] > 0.20) or (activations[idx_lhb_medial] > 0.0 and (calcium[idx_lhb_medial] > 0.35 or h_t_med > 0.45))
+        if is_med_bursting and med_act > 0.15:
+            med_burst = med_act * (1.0 + (0.75 * h_t_med) + (0.50 * calcium[idx_lhb_medial]))
+            if pain_signal <= 0.05:
+                for d in range(num_domains):
+                    serotonin[d] = min(5.0, serotonin[d] + (0.35 * med_burst * controllability_gate))
+            if lhb_state is not None and len(lhb_state) >= 6:
+                lhb_state[3] = min(2.0, (lhb_state[3] * 0.995) + (0.08 * med_burst * (1.0 - 0.75 * agency_level)))
+                # Stress-upregulated astrocytic Kir4.1 hyper-clears extracellular [K+]o below 4.0 mM
+                if domain_potassium is not None and lhb_state[3] > 0.35:
+                    d_med = node_to_domain[idx_lhb_medial]
+                    domain_potassium[d_med] = max(2.6, domain_potassium[d_med] - (0.08 * lhb_state[3]))
+                    if 0 <= idx_lhb_lateral < num_neurons:
+                        d_lat = node_to_domain[idx_lhb_lateral]
+                        domain_potassium[d_lat] = max(2.6, domain_potassium[d_lat] - (0.08 * lhb_state[3]))
 
     # ====================================================================
     # B. THE SUBCORTICAL WAKEUP REFLEX (Trauma shatter)
@@ -4095,6 +4229,18 @@ def brain_step(
             elif b_type == 8:
                 # SC_FIXATION_OPN: Low continuous pacemaker calcium turnover
                 calcium[i] += calcium_spike * 0.25
+            elif b_type == 9:
+                # LHB_ANTIREWARD_BURST: Hyperpolarization-primed T-VSCC + NMDAR rebound burst calcium
+                h_t_val = 0.25
+                if lhb_state is not None and len(lhb_state) >= 6:
+                    if i == idx_lhb_lateral:
+                        h_t_val = lhb_state[4]
+                    elif i == idx_lhb_medial:
+                        h_t_val = lhb_state[5]
+                if h_t_val > 0.35:
+                    calcium[i] += calcium_spike * (0.60 + (0.75 * h_t_val))
+                else:
+                    calcium[i] += calcium_spike * 0.30
             elif protected_nodes_mask[i] or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp:
                 # Primary Sensory Transducers, Interoceptors & Neuromuscular Motor Actuators: Low continuous calcium turnover preventing excitotoxic apoptotic cascade
                 calcium[i] += calcium_spike * 0.20
@@ -4171,6 +4317,10 @@ def brain_step(
                 # Repetitive premotor drive facilitates release probability
                 u_premotor = 0.15 + 0.85 * (calcium[i] / (calcium[i] + 0.35))
                 release_attempt = activations[i] * u_premotor * vesicles[i]
+            elif b_type == 9:
+                # LHB_ANTIREWARD_BURST: High-gain VGLUT2+ burst facilitation onto RMTg and DRN
+                u_lhb = min(0.95, vesicle_depletion_rate * (1.40 + 1.40 * calcium[i]))
+                release_attempt = activations[i] * u_lhb * vesicles[i]
             else:
                 potentiation = 1.0 + calcium[i]
                 release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i] * potentiation
@@ -4324,8 +4474,9 @@ def brain_step(
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
         d = node_to_domain[i]
+        is_lhb = (b_type == 9 or i == idx_lhb_lateral or i == idx_lhb_medial)
         is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_scn)
-        is_sensory = (protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero
+        is_sensory = ((protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero) and not is_lhb
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
 
         # Analog Photoreceptors (b_type == 1) do not have a refractory lockout period;
@@ -4353,9 +4504,9 @@ def brain_step(
         elif b_type == 6:
             # Superficial looming detector: inhibitory corollary discharge dampens self-motion optical slip
             signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression)) * a1_attenuation
-        elif is_sensory:
-            # Primary Sensory & Interoceptive Transducers: Direct receptor potential transduction
-            # exempt from cortical global inhibition, presynaptic A1 attenuation, and phantom baseline noise
+        elif is_sensory or is_lhb:
+            # Primary Sensory, Interoceptive & Epithalamic Hub Transducers: Direct receptor potential
+            # and long-range afferent integration exempt from cortical global inhibition and baseline noise
             signal_in = inputs[i]
         elif is_motor:
             # Neuromuscular Alpha-Motoneuron Effectors: Exempt from cortical global inhibition,
@@ -4433,8 +4584,10 @@ def brain_step(
                             signal_in += sig_j * w * retrograde_gain * dse_mod
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
+        # Note: The Lateral Habenula (is_lhb) is devoid of local GABAergic interneurons;
+        # its inhibitory tone is imported strictly via long-range afferents (EPN, VTA, vLGN/IGL).
         gaba_applied = 0.0
-        if not is_sensory and not is_motor and calcium[i] > p_gaba_start:
+        if not is_sensory and not is_motor and not is_lhb and calcium[i] > p_gaba_start:
             gaba_needed = (calcium[i] - p_gaba_start) * p_gaba_mult
             gaba_applied = min(astrocyte_gaba[d], gaba_needed)
             astrocyte_gaba[d] -= gaba_applied
@@ -4453,7 +4606,7 @@ def brain_step(
             stage1_progress = frames_lived / emb_dur
             # Continuous polarity inversion: +1.0 at frame 0 -> 0.0 at midpoint -> -1.0 at emb_dur
             gaba_polarity = 1.0 - (2.0 * stage1_progress)
-            if not is_sensory and not is_motor:
+            if not is_sensory and not is_motor and not is_lhb:
                 signal_in += tot_gaba * gaba_polarity
             
             # Trophic somatic growth coupled to depolarizing GABA (VGCC Ca2+ influx & trophic survival)
@@ -4464,7 +4617,7 @@ def brain_step(
             # Stage 2 Juvenile Critical Period & Stage 3 Adult Lifecycle: canonical hyperpolarizing brake
             # 5a,3a-THPROG allosterically modulates GABA_A channels to amplify juvenile inhibitory charge:
             # Interoceptive hypothalamic centers (hunger & satiety) receive physiological GABAergic inhibition under fear
-            if b_type != 1 and (not is_sensory or i == idx_hunger_hypothalamus or i == idx_sated) and not is_motor:
+            if b_type != 1 and (not is_sensory or i == idx_hunger_hypothalamus or i == idx_sated) and not is_motor and not is_lhb:
                 signal_in -= tot_gaba * gaba_allosteric_mult
         
         # Basal wear & excitotoxicity
@@ -4622,6 +4775,69 @@ def brain_step(
                 neuron_fatigue[i] = 0.0
             else:
                 next_activations[i] = 0.0
+
+        elif b_type == 9:
+            # --- LHB_ANTIREWARD_BURST (Lateral Habenula Tri-Modal Pacemaker & Rebound Bursting) ---
+            # 1. Astrocytic Kir4.1 extracellular [K+]o buffering lowers E_K, hyperpolarizing the soma
+            #    to de-inactivate low-threshold T-type Ca2+ channels (T-VSCCs / CaV3).
+            kir41_hyperclear = 0.0
+            if domain_potassium is not None:
+                kir41_hyperclear = max(0.0, min(1.0, (4.0 - domain_potassium[d]) / 1.4))
+            if lhb_state is not None and len(lhb_state) >= 6 and lhb_state[3] > 0.30:
+                kir41_hyperclear = max(kir41_hyperclear, min(1.0, lhb_state[3] * 0.50))
+
+            # 2. Hyperpolarization-First T-VSCC De-inactivation (h_T)
+            h_t = 0.25
+            if lhb_state is not None and len(lhb_state) >= 6:
+                if i == idx_lhb_lateral:
+                    h_t = lhb_state[4]
+                elif i == idx_lhb_medial:
+                    h_t = lhb_state[5]
+
+            if signal_in < 0.0 or kir41_hyperclear > 0.0:
+                h_t = min(1.0, (h_t * 0.92) + 0.20 + (0.65 * min(1.0, max(0.0, -signal_in))) + (0.55 * kir41_hyperclear))
+            else:
+                h_t = max(0.15, h_t * 0.90)
+
+            # 3. Intrinsic HCN Tonic Pacemaker & Retinohabenular (ipRGC / SCN) Photic Resilience Suppression
+            photic_drive = max(current_light, scn_signal)
+            photic_inhib = photic_drive * (0.22 if i == idx_lhb_medial else 0.14)
+            tonic_drive = (0.12 - photic_inhib) if not is_asleep else -0.10
+
+            # 4. Presynaptic 5-HT1B Resilience Brake vs. Postsynaptic 5-HT2C/TRP Depolarization
+            ser_mod = 1.0
+            ser_depol = 0.0
+            if 0.15 <= serotonin[d] <= 0.90:
+                ser_mod = 0.80
+            elif serotonin[d] > 1.80:
+                ser_depol = min(0.35, 0.18 * (serotonin[d] - 1.80))
+
+            pos_drive = max(0.0, signal_in) * ser_mod
+            neg_drive = min(0.0, signal_in)
+            rebound_nmda = (0.38 * h_t) if (h_t > 0.35 and (pos_drive > 0.05 or kir41_hyperclear > 0.15) and neg_drive > -0.15) else 0.0
+            lhb_total_drive = pos_drive + neg_drive + tonic_drive + rebound_nmda + ser_depol
+            lhb_thresh = max(0.12, (p_act_thresh * 0.55) - (0.18 * h_t) + (neuron_fatigue[i] * 0.30))
+
+            if lhb_total_drive > lhb_thresh and not is_asleep:
+                next_activations[i] = 1.0
+                if h_t > 0.35 and (pos_drive > 0.10 or kir41_hyperclear > 0.15):
+                    # High-frequency T-VSCC + NMDAR Rebound Burst Mode (zero refractory lockout)
+                    refractory_timers[i] = 0.0
+                    neuron_fatigue[i] = min(0.35, neuron_fatigue[i] + 0.03)
+                else:
+                    # Baseline Tonic Pacemaker Mode (~10-20 Hz)
+                    refractory_timers[i] = 2.0
+                    neuron_fatigue[i] = min(0.25, neuron_fatigue[i] + 0.01)
+                if not is_asleep:
+                    adenosine_pool[d] += 0.03
+            else:
+                next_activations[i] = 0.0
+
+            if lhb_state is not None and len(lhb_state) >= 6:
+                if i == idx_lhb_lateral:
+                    lhb_state[4] = h_t
+                elif i == idx_lhb_medial:
+                    lhb_state[5] = h_t
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
@@ -4827,10 +5043,12 @@ def brain_step(
                         synaptic_tags[w_idx] *= 0.9
 
                     # eCB-LTD: Endocannabinoid-Mediated Long-Term Depression
-                    # Sustained postsynaptic 2-AG with coincident presynaptic spikes during non-reward periods
-                    # dephosphorylates active-zone scaffolding RIM1alpha, depressing unreinforced synapses
-                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and dopamine[d] < 0.20:
-                        ecb_ltd = (ecb_2ag[j] * 0.5) * effective_lr * (1.0 - (dopamine[d] * 5.0))
+                    # Sustained postsynaptic 2-AG with coincident presynaptic activity (node_traces[i] > 0.1)
+                    # during non-reward periods recruits calcineurin (PP2B) to dephosphorylate
+                    # active-zone scaffolding RIM1alpha, depressing unreinforced active synapses
+                    # while sparing silent daytime-tagged engrams.
+                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and node_traces[i] > 0.1 and dopamine[d] < 0.20:
+                        ecb_ltd = (ecb_2ag[j] * 0.5) * node_traces[i] * effective_lr * (1.0 - (dopamine[d] * 5.0))
                         if ecb_ltd > 0.00005:
                             if w > 0.0: w = max(0.0, w - ecb_ltd)
                             else: w = min(0.0, w + ecb_ltd)
@@ -5241,15 +5459,23 @@ def brain_step(
     # ====================================================================
     # 8. CONTINUOUS CHEMICAL PHYSICS (Runs EVERY frame)
     # ====================================================================
+    eff_tonic_serotonin = tonic_serotonin
+    if lhb_state is not None and len(lhb_state) >= 6:
+        if is_asleep or max(current_light, scn_signal) > 0.50:
+            lhb_state[3] = max(0.0, lhb_state[3] * 0.96)
+        if lhb_state[3] > 0.60:
+            # Chronic LHb hyperactivity recruits DRN GABAergic interneurons to clamp tonic 5-HT output
+            eff_tonic_serotonin = tonic_serotonin * max(0.45, 1.0 - (0.35 * lhb_state[3]))
+
     for d in range(num_domains):
         dopamine[d] = max(0.0, dopamine[d] * 0.98)
         norepinephrine[d] = max(0.0, norepinephrine[d] * 0.99)
         
-        if serotonin[d] > tonic_serotonin:
-            serotonin[d] -= (serotonin[d] - tonic_serotonin) * (1.0 - decay_rate)
+        if serotonin[d] > eff_tonic_serotonin:
+            serotonin[d] -= (serotonin[d] - eff_tonic_serotonin) * (1.0 - decay_rate)
         else:
             if not is_asleep:
-                deficit = tonic_serotonin - serotonin[d]
+                deficit = eff_tonic_serotonin - serotonin[d]
                 if deficit > 0.0:
                     production = min(deficit, 0.005)
                     serotonin[d] += production
@@ -5734,7 +5960,7 @@ import math
 import json
 
 # =====================================================================
-# 22-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
+# 24-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
 # =====================================================================
 # All physiological, metabolic, and ontogenetic parameters are packed into
 # a 1D float64 array (self.physio_dna) appended to the synaptic weights in DNA.
@@ -5764,6 +5990,8 @@ import json
 #    19   | Juvenile Stage Duration  | Frame duration of Stage 2 juvenile critical period (NMDA maturation)
 #    20   | 2-AG Synthesis Rate      | DAGLα rate-limiting on-demand endocannabinoid synthesis gain
 #    21   | MAGL Clearance Rate      | Presynaptic/glial monoacylglycerol lipase 2-AG hydrolysis rate
+#    22   | LHb Omission Gain        | Lateral Habenula negative-RPE burst sensitivity to reward omission
+#    23   | RMTg GABA Brake          | Disynaptic LHbL->RMTg->VTA dopamine pause & controllability gate strength
 # =====================================================================
 
 PROFILE_MAP = {
@@ -5775,7 +6003,8 @@ PROFILE_MAP = {
     "CPG_BURST_OSCILLATOR": 5,
     "SC_WFV_LOOMING": 6,
     "SC_PREMOTOR_VECTOR": 7,
-    "SC_FIXATION_OPN": 8
+    "SC_FIXATION_OPN": 8,
+    "LHB_ANTIREWARD_BURST": 9
 }
 
 class OrganismBlueprint:
@@ -5813,7 +6042,12 @@ class OrganismBlueprint:
 
         self.motor_nodes = [self.resolve_node_id(v) for v in motors.values() if self.resolve_node_id(v) >= 0]
         # ---> DYNAMIC RETINA EXPANSION <---
-        self.sensory_and_cpg_nodes = [self.resolve_node_id(v) for v in intero.values() if self.resolve_node_id(v) >= 0]
+        # Epithalamic Lateral Habenula hubs (LHB_LATERAL, LHB_MEDIAL) are integrative subcortical nuclei
+        # that receive convergent network afferents rather than peripheral sensory transducers.
+        self.sensory_and_cpg_nodes = [
+            self.resolve_node_id(v) for k, v in intero.items()
+            if self.resolve_node_id(v) >= 0 and not str(k).upper().startswith("LHB_")
+        ]
         for name, idx_val in sensory.items():
             idx = self.resolve_node_id(idx_val)
             if idx >= 0:
@@ -5881,6 +6115,8 @@ class OrganismBlueprint:
         self.idx_amygdala_cea = self.resolve_node_id(intero.get("AMYGDALA_CEA", 5))
         self.idx_cpg_pacemaker = self.resolve_node_id(intero.get("CPG_PACEMAKER", 42))
         self.idx_scn = self.resolve_node_id(intero.get("SCN_CLOCK", 43))
+        self.idx_lhb_lateral = self.resolve_node_id(intero.get("LHB_LATERAL", -1))
+        self.idx_lhb_medial = self.resolve_node_id(intero.get("LHB_MEDIAL", -1))
 
         self.idx_eye_l = self.resolve_node_id(sensory.get("EYE_L", 25))
         self.idx_eye_r = self.resolve_node_id(sensory.get("EYE_R", 33))
@@ -6030,6 +6266,12 @@ class OrganismBlueprint:
             for n in nodes:
                 if n < self.num_neurons:
                     self.node_biophysics_type[n] = type_id
+
+        # Assign Lateral Habenula epithalamic burst profile (Type 9: LHB_ANTIREWARD_BURST)
+        id_lhb = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
+        for n_lhb in (self.idx_lhb_lateral, self.idx_lhb_medial):
+            if 0 <= n_lhb < self.num_neurons:
+                self.node_biophysics_type[n_lhb] = id_lhb
                     
 
 
@@ -6252,6 +6494,13 @@ class OrganismBlueprint:
             if self.neuron_type[i] == 0 and topology_rng.rand() < 0.30:
                 self.node_signs[i] = -1.0
 
+        # Epithalamic Lateral Habenula hubs (LHB_LATERAL, LHB_MEDIAL) are long-range VGLUT2+
+        # glutamatergic projection neurons (fasciculus retroflexus / stria medullaris)
+        for n_lhb in (self.idx_lhb_lateral, self.idx_lhb_medial):
+            if 0 <= n_lhb < self.num_neurons:
+                self.neuron_type[n_lhb] = 1
+                self.node_signs[n_lhb] = 1.0
+
         self.flat_anatomy_mask = self._generate_blood_brain_barrier()
         self.syncytium_adjacency = self._build_syncytium_matrix()
 
@@ -6324,17 +6573,17 @@ class OrganismBlueprint:
 
     def _build_genome_bounds(self):
         """
-        Defines the 20-gene Unified Genome boundaries.
-        Indices 0..19:
+        Defines the 24-gene Unified Genome boundaries.
+        Indices 0..23:
           0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
           5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
          10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
          15: Neuro Demand   16: GABA Fear      17: Hunger Veto    18: Embryonic Dur  19: Juvenile Dur
-         20: 2-AG Synth     21: MAGL Decay
+         20: 2-AG Synth     21: MAGL Decay     22: LHb Omission   23: RMTg Brake
         """
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20], dtype=np.float64)
+        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -6534,6 +6783,28 @@ class OrganismBlueprint:
                 non_vis_sensory = [n for n in self.sensory_and_cpg_nodes if n not in vis_card_nodes]
                 if len(non_vis_sensory) > 0:
                     mask[np.ix_(non_vis_sensory, vis_card_nodes)] = 0.0
+
+        # 12. Lateral Habenula Epithalamic Hub (Type 9: LHB_ANTIREWARD_BURST)
+        # - No direct neuromuscular motor excitation or retrograde motor feedback
+        # - Optical isolation from visual daughtercards (CARD_VIS_L, CARD_VIS_R)
+        # - Unidirectional intrahabenular microcircuit: LHbM (idx_lhb_medial) -> LHbL (idx_lhb_lateral) permitted (1.0),
+        #   reverse LHbL -> LHbM blocked (0.0)
+        id_lhb = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
+        lhb_nodes = np.where(self.node_biophysics_type == id_lhb)[0]
+        if len(lhb_nodes) > 0:
+            if len(self.motor_nodes) > 0:
+                mask[np.ix_(lhb_nodes, self.motor_nodes)] = 0.0
+                mask[np.ix_(self.motor_nodes, lhb_nodes)] = 0.0
+            if self.idx_bite != -1:
+                mask[lhb_nodes, self.idx_bite] = 0.0
+                mask[self.idx_bite, lhb_nodes] = 0.0
+            if hasattr(self, 'node_card_ids') and len(self.node_card_ids) == self.num_neurons:
+                vis_card_nodes = [n for n, cid in enumerate(self.node_card_ids) if cid in ("CARD_VIS_L", "CARD_VIS_R")]
+                if len(vis_card_nodes) > 0:
+                    mask[np.ix_(lhb_nodes, vis_card_nodes)] = 0.0
+            if 0 <= self.idx_lhb_medial < self.num_neurons and 0 <= self.idx_lhb_lateral < self.num_neurons:
+                mask[self.idx_lhb_medial, self.idx_lhb_lateral] = 1.0
+                mask[self.idx_lhb_lateral, self.idx_lhb_medial] = 0.0
 
         return mask.flatten()
 
@@ -6777,7 +7048,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 22-gene physiological alleles."""
+        """Returns descriptive human labels for the 24-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -6800,7 +7071,9 @@ class OrganismBlueprint:
             "Embryonic Duration (Frames)",
             "Juvenile Duration (Frames)",
             "2-AG Synthesis Rate",
-            "MAGL Clearance Rate"
+            "MAGL Clearance Rate",
+            "LHb Omission Gain",
+            "RMTg GABA Brake"
         ]
         return gene_names
 
@@ -7336,6 +7609,8 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
             base_color = (150, intensity, 150)
             
         tactile_nodes = getattr(env.blueprint, 'tactile_sensor_nodes', np.array([getattr(env.blueprint, 'idx_touch_l', -1), getattr(env.blueprint, 'idx_touch_r', -1)]))
+        idx_lhb_lat = getattr(env.blueprint, 'idx_lhb_lateral', -1)
+        idx_lhb_med = getattr(env.blueprint, 'idx_lhb_medial', -1)
         if i in tactile_nodes and env.inputs[i] > 0.1: 
             base_color = (200, 200, 255) 
         elif hasattr(env.blueprint, 'idx_pain_l') and i in [env.blueprint.idx_pain_l, getattr(env.blueprint, 'idx_pain_r', -1), getattr(env.blueprint, 'idx_stomach_cramp', -1), getattr(env.blueprint, 'idx_pain_int', -1)] and env.inputs[i] > 0.1: 
@@ -7344,11 +7619,21 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
             base_color = (255, 100, 100) 
         elif hasattr(env.blueprint, 'idx_amygdala_cea') and i == env.blueprint.idx_amygdala_cea and env.activations[env.blueprint.idx_amygdala_cea] > env.physio_dna[10]: 
             base_color = (255, 100, 100) 
+        elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
+            h_t_val = float(env.lhb_state[1]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 1 else 0.0
+            if activations[i] > 0.5 or env.inputs[i] > 0.25:
+                base_color = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
+            elif env.inputs[i] < -0.1 or h_t_val > 0.45:
+                base_color = (135, 95, 255)   # Hyperpolarized / CaV3.1 T-Type Primed (Rebound Violet-Blue)
+            else:
+                base_color = (195, 115, 210)  # Resting LHb (Rose-Violet)
 
         node_rad = max(3, min(8, spacing_x // 6))
         pygame.draw.circle(screen, base_color, (x, y), node_rad)
         if activations[i] > 0.5 or env.inputs[i] > 0.5:
             pygame.draw.circle(screen, (255, 255, 255), (x, y), max(1, node_rad // 2))
+        if hasattr(env, 'ecb_2ag') and env.ecb_2ag[i] > 0.15:
+            pygame.draw.circle(screen, (255, 210, 50), (x, y), node_rad + 3, width=1)
 
         labels_dict = blueprint.get_node_labels()
         if i in labels_dict:
@@ -7360,6 +7645,7 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
             elif "pain" in lbl_text or "cramp" in lbl_text: color = (255, 50, 50)  
             elif "out" in lbl_text: color = (255, 255, 255)        
             elif "amyg" in lbl_text: color = (255, 120, 120)       
+            elif "lhb" in lbl_text: color = (255, 140, 220)
             elif lbl_text in ["hunger", "sated", "cpg"]: color = (255, 200, 100) 
 
             y_offset = 20 if "out" in lbl_text else -30
@@ -7386,19 +7672,24 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     cx = (mb_w - 1) / 2.0
     cy = (mb_h - 1) / 2.0
     u_center = surface.get_width() // 2
-    v_base = 620
+    v_base = 535 if (ISO_COLLAPSE_ALL and mb_w <= 16) else 620
 
     if mb_w <= 16:
-        scale_xy = 21.0
-        scale_z = 15.0
-        node_rad = 4
+        if ISO_COLLAPSE_ALL:
+            scale_xy = 30.0
+            scale_z = 15.0
+            node_rad = 7
+        else:
+            scale_xy = 21.0
+            scale_z = 15.0
+            node_rad = 4
     else:
         scale_xy = 11.0
         scale_z = 12.0
         node_rad = 3
 
     font_mono = get_cached_font(10, bold=True, mono=True)
-    lbl_font_iso = get_cached_font(9, bold=False, mono=True)
+    lbl_font_iso = get_cached_font(11 if ISO_COLLAPSE_ALL else 9, bold=False, mono=True)
 
     def project_iso_point(x, y, z):
         x_c = x - cx
@@ -7727,8 +8018,10 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
     # 6. Neuron Nodes (Sorted Back-to-Front)
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
+    idx_lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
+    idx_lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
     env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
-    physio_dna = getattr(env, 'physio_dna', np.full(20, 0.5)) if env is not None else np.full(20, 0.5)
+    physio_dna = getattr(env, 'physio_dna', np.full(24, 0.5)) if env is not None else np.full(24, 0.5)
 
     for depth, i in node_depths:
         if not is_node_visible(i): continue
@@ -7750,6 +8043,14 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             base_color = (255, 100, 100)
         elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
             base_color = (255, 100, 100)
+        elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
+            h_t_val = float(env.lhb_state[1]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > 1) else 0.0
+            if activations[i] > 0.5 or env_inputs[i] > 0.25:
+                base_color = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
+            elif env_inputs[i] < -0.1 or h_t_val > 0.45:
+                base_color = (135, 95, 255)   # Hyperpolarized / CaV3.1 T-Type Primed (Rebound Violet-Blue)
+            else:
+                base_color = (195, 115, 210)  # Resting LHb (Rose-Violet)
 
         pygame.draw.circle(surface, base_color, (u, v), node_rad)
 
@@ -7761,6 +8062,9 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             border_col = (0, int(calc_intensity * 255), int(calc_intensity * 255))
             pygame.draw.circle(surface, border_col, (u, v), node_rad + 2, width=1)
 
+        if env is not None and hasattr(env, 'ecb_2ag') and env.ecb_2ag[i] > 0.15:
+            pygame.draw.circle(surface, (255, 210, 50), (u, v), node_rad + 4, width=1)
+
     # 7. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
     if env is not None and hasattr(env, 'dopamine'):
         chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
@@ -7769,8 +8073,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                 continue
             u_pod, v_pod = project_iso_point(*domain_centers[d])[:2]
             levels = [env.dopamine[d], env.serotonin[d], env.norepinephrine[d], env.acetylcholine[d]]
-            bar_w = 2
-            max_h = 8
+            bar_w = 3 if ISO_COLLAPSE_ALL else 2
+            max_h = 11 if ISO_COLLAPSE_ALL else 8
             total_w = 4 * bar_w + 3
             pod_x = u_pod - total_w // 2
             pod_y = v_pod + 5
@@ -7813,9 +8117,10 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             elif "pain" in lbl_text or "cramp" in lbl_text: col = (255, 50, 50)
             elif "out" in lbl_text: col = (255, 255, 255)
             elif "amyg" in lbl_text: col = (255, 120, 120)
+            elif "lhb" in lbl_text: col = (255, 140, 220)
             elif lbl_text in ["hunger", "sated", "cpg"]: col = (255, 200, 100)
 
-            y_offset = 12 if "out" in lbl_text else -16
+            y_offset = (15 if ISO_COLLAPSE_ALL else 12) if "out" in lbl_text else (-19 if ISO_COLLAPSE_ALL else -16)
             lbl_surf = lbl_font_iso.render(lbl_text, True, col)
             surface.blit(lbl_surf, (u - lbl_surf.get_width() // 2, v + y_offset))
 
@@ -7827,7 +8132,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     vis_l_str = "ON" if ISO_SHOW_CARD_VIS_L and not ISO_COLLAPSE_ALL else "GHOST"
     vis_r_str = "ON" if ISO_SHOW_CARD_VIS_R and not ISO_COLLAPSE_ALL else "GHOST"
     cog_str = "ON" if ISO_SHOW_CARD_COG_DG and not ISO_COLLAPSE_ALL else "GHOST"
-    hud_text = f"[1] VIS_L: {vis_l_str}   [2] VIS_R: {vis_r_str}   [3] COG_DG: {cog_str}   [0] Motherboard Only   [Q/E] Orbit: {ISO_ORBIT_ANGLE}°   [I] 3D Iso"
+    mb_mode_str = "Motherboard Only (ZOOMED)" if ISO_COLLAPSE_ALL else "Motherboard Only"
+    hud_text = f"[1] VIS_L: {vis_l_str}   [2] VIS_R: {vis_r_str}   [3] COG_DG: {cog_str}   [0] {mb_mode_str}   [Q/E] Orbit: {ISO_ORBIT_ANGLE}°   [I] 3D Iso"
     hud_s = font_mono.render(hud_text, True, (180, 220, 250))
     surface.blit(hud_s, (hud_rect.centerx - hud_s.get_width() // 2, hud_rect.centery - hud_s.get_height() // 2))
 
@@ -7835,7 +8141,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     leg_rect = pygame.Rect(20, surface.get_height() - 65, surface.get_width() - 40, 32)
     pygame.draw.rect(surface, (22, 28, 38), leg_rect, border_radius=6)
     pygame.draw.rect(surface, (45, 60, 80), leg_rect, width=1, border_radius=6)
-    leg_text = "LEGEND: [Square] = 16-Pin Slot Bus | (Dot) = Spiking + Ca2+ Border | Lines = Synapses (Green=Exc, Red=Inh, White=Sens/Motor)"
+    leg_text = "LEGEND: [Square] = 16-Pin Bus | (Dot) = Spike + Ca2+ + 2-AG Gold Ring | LHb = Magenta(Burst)/Violet(Primed)"
     leg_s = font_mono.render(leg_text, True, (160, 180, 200))
     surface.blit(leg_s, (leg_rect.centerx - leg_s.get_width() // 2, leg_rect.centery - leg_s.get_height() // 2))
 
@@ -7884,10 +8190,13 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     f_mono_title = get_cached_font(11, bold=True, mono=True)
     f_mono_sub = get_cached_font(9, bold=False, mono=True)
     f_mono_pin = get_cached_font(8, bold=True, mono=True)
-    f_dom_tag = get_cached_font(8, bold=True, mono=True)
-    f_node_lbl = get_cached_font(8, bold=False, mono=True)
+    f_dom_tag = get_cached_font(10 if ISO_COLLAPSE_ALL else 8, bold=True, mono=True)
+    f_node_lbl = get_cached_font(10 if ISO_COLLAPSE_ALL else 8, bold=False, mono=True)
 
-    # Board configurations and bounding boxes (420 x 396 px each)
+    mb_rect = pygame.Rect(25, 146, 850, 802) if ISO_COLLAPSE_ALL else pygame.Rect(455, 552, 420, 396)
+    mb_title = "[0] MOTHERBOARD (16x16) • MOTOR CHASSIS (ZOOMED FULL-BOARD VIEW)" if ISO_COLLAPSE_ALL else "[0] MOTHERBOARD (16x16) • MOTOR CHASSIS"
+
+    # Board configurations and bounding boxes (420 x 396 px each, or 850 x 802 px when Motherboard Only Zoomed)
     board_configs = {
         "CARD_VIS_L": {
             "title": "[1] CARD_VIS_L (16x16) • RETINO-TECTAL",
@@ -7917,9 +8226,9 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_COG_DG
         },
         "MOTHERBOARD": {
-            "title": "[0] MOTHERBOARD (16x16) • MOTOR CHASSIS",
-            "badge": "3-SLOT MAINBOARD",
-            "rect": pygame.Rect(455, 552, 420, 396),
+            "title": mb_title,
+            "badge": "3-SLOT MAINBOARD (2X ZOOM)" if ISO_COLLAPSE_ALL else "3-SLOT MAINBOARD",
+            "rect": mb_rect,
             "accent": (100, 255, 180),
             "bus_label": "SLOT RECEPTACLES (N / W / E)",
             "edge": "MOTHERBOARD",
@@ -7927,11 +8236,18 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         }
     }
 
-    step_x = 22.0
-    step_y = 21.0
-    grid_w = 15 * step_x
-    off_x = (420 - grid_w) / 2.0  # 45 px
-    off_y = 34.0                  # below 26px header
+    if ISO_COLLAPSE_ALL:
+        step_x = 48.0
+        step_y = 45.0
+        grid_w = 15 * step_x
+        off_x = (850 - grid_w) / 2.0  # 65 px
+        off_y = 58.0                  # below header + north bus pins
+    else:
+        step_x = 22.0
+        step_y = 21.0
+        grid_w = 15 * step_x
+        off_x = (420 - grid_w) / 2.0  # 45 px
+        off_y = 34.0                  # below 26px header
 
     # Calculate exact screen coordinates for all neurons
     node_screen_pos = {}
@@ -7978,13 +8294,15 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     vis_l_str = "ON" if board_configs["CARD_VIS_L"]["active"] else "GHOST"
     vis_r_str = "ON" if board_configs["CARD_VIS_R"]["active"] else "GHOST"
     cog_str = "ON" if board_configs["CARD_COG_DG"]["active"] else "GHOST"
-    mb_str = "ON (COLLAPSED)" if ISO_COLLAPSE_ALL else "ON"
+    mb_str = "ZOOMED FULL-BOARD" if ISO_COLLAPSE_ALL else "ON"
     hud_text = f"[1] VIS_L: {vis_l_str} (16x16)   [2] VIS_R: {vis_r_str} (16x16)   [3] COG_DG: {cog_str} (16x16)   [0] MOTHERBOARD: {mb_str}   [I] 2D Flat Mode"
     hud_surf = f_mono_title.render(hud_text, True, (190, 225, 255))
     surface.blit(hud_surf, (hud_rect.centerx - hud_surf.get_width() // 2, hud_rect.centery - hud_surf.get_height() // 2))
 
     # 2. Draw Board Containers & PCB chassis
     for b_name, b_info in board_configs.items():
+        if ISO_COLLAPSE_ALL and b_name != "MOTHERBOARD":
+            continue
         rect = b_info["rect"]
         is_active = b_info["active"]
 
@@ -8067,8 +8385,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         cy = (min_y + max_y) // 2
         domain_centers[d_idx] = (cx, cy)
 
-        pad_x = 9
-        pad_y = 8
+        pad_x = 18 if ISO_COLLAPSE_ALL else 9
+        pad_y = 16 if ISO_COLLAPSE_ALL else 8
         rect = pygame.Rect(min_x - pad_x, min_y - pad_y, (max_x - min_x) + pad_x * 2, (max_y - min_y) + pad_y * 2)
         domain_rects[d_idx] = rect
 
@@ -8146,11 +8464,13 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         surface.blit(tag_s, (rect.x + 6, rect.y + 3))
 
     # 5. Neuron Nodes & Calcium Halos
-    node_rad = 5
+    node_rad = 8 if ISO_COLLAPSE_ALL else 5
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
+    idx_lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
+    idx_lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
     labels_dict = blueprint.get_node_labels()
     env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
-    physio_dna = getattr(env, 'physio_dna', np.full(20, 0.5)) if env is not None else np.full(20, 0.5)
+    physio_dna = getattr(env, 'physio_dna', np.full(24, 0.5)) if env is not None else np.full(24, 0.5)
 
     for i in range(blueprint.num_neurons):
         card = blueprint.get_node_card(i)
@@ -8173,6 +8493,14 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             base_col = (255, 100, 100)
         elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
             base_col = (255, 100, 100)
+        elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
+            h_t_val = float(env.lhb_state[1]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > 1) else 0.0
+            if activations[i] > 0.5 or env_inputs[i] > 0.25:
+                base_col = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
+            elif env_inputs[i] < -0.1 or h_t_val > 0.45:
+                base_col = (135, 95, 255)   # Hyperpolarized / CaV3.1 T-Type Primed (Rebound Violet-Blue)
+            else:
+                base_col = (195, 115, 210)  # Resting LHb (Rose-Violet)
 
         pygame.draw.circle(surface, base_col, (x, y), node_rad)
 
@@ -8184,13 +8512,16 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             c_col = (0, int(c_int * 255), int(c_int * 255))
             pygame.draw.circle(surface, c_col, (x, y), node_rad + 2, width=1)
 
+        if env is not None and hasattr(env, 'ecb_2ag') and env.ecb_2ag[i] > 0.15:
+            pygame.draw.circle(surface, (255, 210, 50), (x, y), node_rad + 4, width=1)
+
     # 6. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
     if env is not None and hasattr(env, 'dopamine'):
         chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
         for d_idx, (cx, cy) in domain_centers.items():
             levels = [env.dopamine[d_idx], env.serotonin[d_idx], env.norepinephrine[d_idx], env.acetylcholine[d_idx]]
-            bar_w = 2
-            max_h = 7
+            bar_w = 4 if ISO_COLLAPSE_ALL else 2
+            max_h = 13 if ISO_COLLAPSE_ALL else 7
             total_w = 4 * bar_w + 3
             pod_x = cx - total_w // 2
             pod_y = cy - max_h // 2
@@ -8245,12 +8576,13 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             elif "pain" in lbl_text or "cramp" in lbl_text: col = (255, 50, 50)
             elif "out" in lbl_text: col = (255, 255, 255)
             elif "amyg" in lbl_text: col = (255, 120, 120)
+            elif "lhb" in lbl_text: col = (255, 140, 220)
             elif lbl_text in ["hunger", "sated", "cpg"]: col = (255, 200, 100)
 
             if "out" in lbl_text:
-                y_offset = 10 if (i % 2 == 0) else 18
+                y_offset = (14 if (i % 2 == 0) else 24) if ISO_COLLAPSE_ALL else (10 if (i % 2 == 0) else 18)
             else:
-                y_offset = -12 if (i % 2 == 0) else -21
+                y_offset = (-16 if (i % 2 == 0) else -26) if ISO_COLLAPSE_ALL else (-12 if (i % 2 == 0) else -21)
 
             lbl_surf = f_node_lbl.render(lbl_text, True, col)
             badge_bg = pygame.Rect(x - lbl_surf.get_width() // 2 - 2, y + y_offset - 1, lbl_surf.get_width() + 4, lbl_surf.get_height() + 2)
@@ -8261,7 +8593,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     leg_rect = pygame.Rect(20, 958, surface.get_width() - 40, 26)
     pygame.draw.rect(surface, (20, 26, 36), leg_rect, border_radius=5)
     pygame.draw.rect(surface, (45, 60, 80), leg_rect, width=1, border_radius=5)
-    leg_text = "4 BOARDS (16x16 EACH) | [I] 3D Iso | [1/2/3/0] Toggle Cards | Green=Exc Synapse, Red=Inh, Gold=Bus Highway"
+    leg_text = "MOTHERBOARD ZOOMED (16x16) | [0] Restore 4-Board View | [I] 3D Iso | Gold Halo=2-AG | LHb=Magenta/Violet" if ISO_COLLAPSE_ALL else "4 BOARDS (16x16 EACH) | [I] 3D Iso | [1/2/3] Toggle Cards | [0] Zoom Motherboard | Gold Halo=2-AG"
     leg_surf = f_mono_sub.render(leg_text, True, (160, 190, 215))
     surface.blit(leg_surf, (leg_rect.centerx - leg_surf.get_width() // 2, leg_rect.centery - leg_surf.get_height() // 2))
 
@@ -8418,6 +8750,15 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         bla_val = fear_val
         cea_val = fear_val * 0.9
         sated_val = max(0.0, min(1.0, stomach / max_stomach))
+        lhb_lat_val = 0.0
+        lhb_med_val = 0.0
+        lhb_expect = 0.0
+        lhb_ht = 0.0
+        lhb_k_mm = 3.0
+        mean_2ag = 0.0
+        max_2ag = 0.0
+        mean_ip3 = 0.0
+        mean_lactate = 0.5
         
         cpg_period = int(getattr(blueprint, 'cpg_period', 16))
         cpg_phase = tick * (2.0 * math.pi / float(cpg_period))
@@ -8480,11 +8821,23 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         idx_sated = getattr(blueprint, 'idx_sated', -1)
         idx_bla = getattr(blueprint, 'idx_amygdala_bla', -1)
         idx_cea = getattr(blueprint, 'idx_amygdala_cea', -1)
+        idx_lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
+        idx_lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
         
         hunger_val = float(env.inputs[idx_hunger]) if idx_hunger >= 0 else max(0.0, 1.0 - stomach / max_stomach)
         sated_val = float(env.inputs[idx_sated]) if idx_sated >= 0 else max(0.0, min(1.0, stomach / max_stomach))
         bla_val = float(env.activations[idx_bla]) if idx_bla >= 0 else 0.0
         cea_val = float(env.activations[idx_cea]) if idx_cea >= 0 else 0.0
+        lhb_lat_val = float(env.activations[idx_lhb_lat]) if idx_lhb_lat >= 0 else 0.0
+        lhb_med_val = float(env.activations[idx_lhb_med]) if idx_lhb_med >= 0 else 0.0
+        lhb_expect = float(env.lhb_state[0]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 0 else 0.0
+        lhb_ht = float(env.lhb_state[1]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 1 else 0.0
+        lhb_dom = int(blueprint.neuron_domain_map[idx_lhb_lat]) if (idx_lhb_lat >= 0 and hasattr(blueprint, 'neuron_domain_map')) else (8 if blueprint.num_domains > 8 else 0)
+        lhb_k_mm = float(env.domain_potassium[lhb_dom]) if hasattr(env, 'domain_potassium') and len(env.domain_potassium) > lhb_dom else 3.0
+        mean_2ag = float(np.mean(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
+        max_2ag = float(np.max(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
+        mean_ip3 = float(np.mean(env.astrocyte_ip3)) if hasattr(env, 'astrocyte_ip3') else 0.0
+        mean_lactate = float(np.mean(env.lactate_shuttle)) if hasattr(env, 'lactate_shuttle') else 0.5
         sleep_pressure = min(1.0, float(np.mean(env.adenosine_pool)) / 200.0)
         
         cpg_period = int(getattr(env, 'cpg_period', 16))
@@ -8590,12 +8943,15 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     draw_metric_bar(dash_surface, mid_x, 526, 250, 16, sleep_pressure, 1.0, (100, 180, 255), f"Adenosine Somnogen: {sleep_pressure*100:.1f}%")
     dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if sleep_pressure > 0.6 else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
 
-    dash_surface.blit(sub_font.render("LIMBIC AFFECT & INTEROCEPTION", True, (180, 215, 255)), (r_x, 408))
-    draw_metric_bar(dash_surface, r_x, 432, 290, 16, bla_val, 1.0, (255, 120, 60), f"Amygdala BLA (Fear Memory Trace): {bla_val*100:.1f}%")
-    draw_metric_bar(dash_surface, r_x, 466, 290, 16, cea_val, 1.0, (255, 60, 60), f"Amygdala CeA (Flight/Freezing Gate): {cea_val*100:.1f}%")
-    draw_metric_bar(dash_surface, r_x, 500, 290, 16, hunger_val, 1.0, (255, 180, 50), f"Hypothalamus Hunger Drive: {hunger_val*100:.1f}%")
-    draw_metric_bar(dash_surface, r_x, 534, 290, 16, sated_val, 1.0, (80, 220, 120), f"Sated Caloric Satisfaction: {sated_val*100:.1f}%")
-    dash_surface.blit(small_font.render("STC Consolidation: Dopamine PRPs Capture Eligibility Tags", True, (130, 160, 180)), (r_x, 570))
+    dash_surface.blit(sub_font.render("LIMBIC AFFECT, LHb ANTI-REWARD & GLIOTRANSMISSION", True, (180, 215, 255)), (r_x, 408))
+    draw_metric_bar(dash_surface, r_x, 430, 290, 15, max(bla_val, cea_val), 1.0, (255, 90, 60), f"Amygdala BLA/CeA: {bla_val*100:.0f}% / {cea_val*100:.0f}%")
+    lhb_peak = max(lhb_lat_val, lhb_med_val)
+    lhb_bar_col = (255, 65, 185) if lhb_peak > 0.5 else ((135, 95, 255) if lhb_ht > 0.45 else (195, 115, 210))
+    draw_metric_bar(dash_surface, r_x, 460, 290, 15, lhb_peak, 1.0, lhb_bar_col, f"LHbL/M Anti-Reward: {lhb_lat_val*100:.0f}% / {lhb_med_val*100:.0f}%")
+    draw_metric_bar(dash_surface, r_x, 490, 290, 15, hunger_val, 1.0, (255, 180, 50), f"Hypothalamus Hunger Drive: {hunger_val*100:.1f}%")
+    draw_metric_bar(dash_surface, r_x, 520, 290, 15, sated_val, 1.0, (80, 220, 120), f"Sated Caloric Satisfaction: {sated_val*100:.1f}%")
+    dash_surface.blit(small_font.render(f"LHb V_exp:{lhb_expect:.2f} | CaV3.1 h_T:{lhb_ht:.2f} | [K+]o:{lhb_k_mm:.2f}mM", True, (235, 165, 235)), (r_x, 548))
+    dash_surface.blit(small_font.render(f"eCB 2-AG Max:{max_2ag:.2f} | Astro IP3:{mean_ip3:.2f} | Lac:{mean_lactate:.2f}", True, (255, 215, 110)), (r_x, 568))
 
     # Panel 3: MOTOR HUB
     p3_rect = pygame.Rect(10, 674, width - 20, 296)
@@ -8914,6 +9270,8 @@ def run_main_visualizer():
       Dopamine     : {da:.3f} (Reward/LTP)
       Serotonin    : {se:.3f} (Patience/LTD)
       Norepinephrine:{ne:.3f} (Panic/Vasomotion)
+      2-AG / Astro : 2-AG Mean/Max: {np.mean(env.ecb_2ag):.3f}/{np.max(env.ecb_2ag):.3f} | IP3 Mean: {np.mean(env.astrocyte_ip3):.3f} | Lactate Mean: {np.mean(env.lactate_shuttle):.3f}
+      LHb Anti-Rwd : V_expect: {env.lhb_state[0]:.3f} | h_T: {env.lhb_state[1]:.3f} | R_recent: {env.lhb_state[2]:.3f} | [K+]o Min/Max: {np.min(env.domain_potassium):.2f}/{np.max(env.domain_potassium):.2f} mM
     """
                     f.write(log_str)
                     f.write("-" * 50 + "\n")
@@ -10081,7 +10439,11 @@ def fast_physics_step(
     phylogenetic_mask=None,
     ecb_2ag=None,
     domain_ip3=None,
-    domain_lactate=None
+    domain_lactate=None,
+    idx_lhb_lateral=-1,
+    idx_lhb_medial=-1,
+    lhb_state=None,
+    domain_potassium=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -10180,21 +10542,73 @@ def fast_physics_step(
     if idx_pain_r >= 0:
         inputs[idx_pain_r] = 1.0 if pain_r else 0.0
 
+    if idx_lhb_lateral >= 0:
+        inputs[idx_lhb_lateral] = 0.0
+    if idx_lhb_medial >= 0:
+        inputs[idx_lhb_medial] = 0.0
+
     if bird_attacking:
         inputs[idx_pain_int] = 1.0
-        dopamine[:] = np.maximum(0.0, dopamine - 2.0)
+        p_rmtg = physio_dna[23] if len(physio_dna) > 23 else 1.0
+        if idx_lhb_lateral >= 0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+            inputs[idx_lhb_lateral] = 1.5
+            dopamine[:] = np.maximum(0.0, dopamine - (1.2 * p_rmtg))
+        else:
+            dopamine[:] = np.maximum(0.0, dopamine - (2.0 * p_rmtg))
+        if idx_lhb_medial >= 0 and allowed_node_mask[idx_lhb_medial] and neuron_health[idx_lhb_medial] > 0.0:
+            inputs[idx_lhb_medial] = 1.5
         for h in range(num_neurons):
             if neuron_health[h] > 0.0:
                 neuron_health[h] = max(0.0, neuron_health[h] - 0.30)
     else:
         inputs[idx_pain_int] = 0.0
 
-    # Ascending Spinothalamic Tract (Bifurcated Nociceptive Routing Branch 2: Amygdala Trauma Encoding)
+    # Ascending Spinothalamic Tract (Bifurcated Nociceptive Routing Branch 2: Amygdala & Epithalamic LHb)
     spinothalamic_pain = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
     if idx_amygdala_cea >= 0:
         inputs[idx_amygdala_cea] = spinothalamic_pain
     if idx_amygdala_bla >= 0:
         inputs[idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
+
+    # Epithalamic Lateral Habenula (LHbL / LHbM) Expectation & Agency State Update
+    if lhb_state is not None and len(lhb_state) >= 6:
+        food_cue = 0.0
+        for f_idx in range(len(food_sensor_nodes)):
+            f_node = food_sensor_nodes[f_idx]
+            if 0 <= f_node < num_neurons and inputs[f_node] > food_cue:
+                food_cue = inputs[f_node]
+
+        bird_cue = 0.0
+        for b_idx in range(len(bird_sensor_nodes)):
+            b_node = bird_sensor_nodes[b_idx]
+            if 0 <= b_node < num_neurons and inputs[b_node] > bird_cue:
+                bird_cue = inputs[b_node]
+
+        prev_v_expect = lhb_state[0]
+        bite_effort = bite_power if has_bite_actuator else 0.0
+        if meal_triggered:
+            # Reward delivery inhibits LHbL & LHbM (VTA -> LHb GABAergic suppression)
+            lhb_state[0] = prev_v_expect * 0.25
+            if idx_lhb_lateral >= 0:
+                inputs[idx_lhb_lateral] = -0.60
+            if idx_lhb_medial >= 0:
+                inputs[idx_lhb_medial] = -0.45
+        else:
+            # Active Omission Learning ("Disappointment" Negative RPE):
+            # Unrewarded jaw strike or sudden loss of strong expected food cue excites LHbL
+            is_omission = (prev_v_expect > 0.20 and bite_effort > 0.35) or (prev_v_expect > 0.45 and food_cue < 0.05)
+            if is_omission and spinothalamic_pain == 0.0:
+                p_omission = physio_dna[22] if len(physio_dna) > 22 else 0.75
+                if idx_lhb_lateral >= 0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+                    inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], min(1.5, p_omission * prev_v_expect * 1.25))
+                lhb_state[0] = (prev_v_expect * 0.65) + (0.08 * food_cue)
+            else:
+                lhb_state[0] = min(1.0, (prev_v_expect * 0.96) + (0.08 * food_cue) + (0.05 * bite_effort))
+
+        threat_drive = max(bird_cue, spinothalamic_pain)
+        lhb_state[1] = min(1.0, (lhb_state[1] * 0.96) + (0.15 * threat_drive))
+        exertion_norm = min(1.0, (abs(motor_l) + abs(motor_r)) * 0.5)
+        lhb_state[2] = min(1.0, (lhb_state[2] * 0.92) + (0.08 * exertion_norm))
 
     if meal_triggered:
         if satiety_cck is not None:
@@ -10248,7 +10662,11 @@ def fast_physics_step(
         idx_bite,
         ecb_2ag,
         domain_ip3,
-        domain_lactate
+        domain_lactate,
+        idx_lhb_lateral,
+        idx_lhb_medial,
+        lhb_state,
+        domain_potassium
     )
 
     if vlpo_state[0] == 1:
@@ -10444,7 +10862,10 @@ def run_amortized_headless_kernel(
     abgc_domains_mask=None,
     dg_domains_mask=None,
     phylogenetic_mask=None,
-    ecb_2ag=None
+    ecb_2ag=None,
+    idx_lhb_lateral=-1,
+    idx_lhb_medial=-1,
+    lhb_state=None
 ):
     steps_executed = 0
     is_dead = False
@@ -10516,7 +10937,11 @@ def run_amortized_headless_kernel(
             phylogenetic_mask,
             ecb_2ag,
             domain_ip3,
-            domain_lactate
+            domain_lactate,
+            idx_lhb_lateral,
+            idx_lhb_medial,
+            lhb_state,
+            domain_potassium
         )
 
         if meal_triggered:
@@ -10657,6 +11082,7 @@ class WormEnvironment:
         self.sac_gaba = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.nitric_oxide = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.ecb_2ag = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
+        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25], dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
         self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
@@ -10930,6 +11356,7 @@ class WormEnvironment:
         self.sac_gaba.fill(0.0)
         self.nitric_oxide.fill(0.0)
         self.ecb_2ag.fill(0.0)
+        self.lhb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.25, 0.25]
         self.resurrected_nodes.fill(False)
         self.resurrected_domains.fill(0)
         self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
@@ -11118,7 +11545,10 @@ class WormEnvironment:
                 getattr(self.blueprint, 'abgc_domains_mask', None),
                 getattr(self.blueprint, 'dg_domains_mask', None),
                 self.phylogenetic_mask,
-                self.ecb_2ag
+                self.ecb_2ag,
+                self.blueprint.idx_lhb_lateral,
+                self.blueprint.idx_lhb_medial,
+                self.lhb_state
             )
 
             self.frames_lived += steps_done
@@ -11275,7 +11705,11 @@ class WormEnvironment:
             self.phylogenetic_mask,
             self.ecb_2ag,
             self.domain_ip3,
-            self.domain_lactate
+            self.domain_lactate,
+            self.blueprint.idx_lhb_lateral,
+            self.blueprint.idx_lhb_medial,
+            self.lhb_state,
+            self.domain_potassium
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door

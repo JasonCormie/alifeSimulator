@@ -340,7 +340,8 @@ def brain_step(
     idx_lhb_lateral=-1,
     idx_lhb_medial=-1,
     lhb_state=None,
-    domain_potassium=None
+    domain_potassium=None,
+    idx_amygdala_bla=-1
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -365,6 +366,8 @@ def brain_step(
     p_magl_decay         = physio_dna[21] if len(physio_dna) > 21 else 0.20 # Gene 21: MAGL Clearance Rate
     p_lhb_omission_gain  = physio_dna[22] if len(physio_dna) > 22 else 0.75 # Gene 22: LHb Omission Gain
     p_rmtg_brake         = physio_dna[23] if len(physio_dna) > 23 else 1.00 # Gene 23: RMTg GABA Brake
+    p_5ht1a_gain         = physio_dna[24] if (len(physio_dna) > 24 and physio_dna[24] > 0.0) else 1.00 # Gene 24: 5-HT1A Impulse Gain
+    p_5ht2a_gain         = physio_dna[25] if (len(physio_dna) > 25 and physio_dna[25] > 0.0) else 1.00 # Gene 25: 5-HT2A Sensory/Plast Gain
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -678,7 +681,7 @@ def brain_step(
                 for d in range(num_domains):
                     serotonin[d] = min(5.0, serotonin[d] + (0.35 * med_burst * controllability_gate))
             if lhb_state is not None and len(lhb_state) >= 6:
-                lhb_state[3] = min(2.0, (lhb_state[3] * 0.995) + (0.08 * med_burst * (1.0 - 0.75 * agency_level)))
+                lhb_state[3] = min(2.0, (lhb_state[3] * 0.985) + (0.08 * med_burst * max(0.05, 1.0 - (0.88 * agency_level))))
                 # Stress-upregulated astrocytic Kir4.1 hyper-clears extracellular [K+]o below 4.0 mM
                 if domain_potassium is not None and lhb_state[3] > 0.35:
                     d_med = node_to_domain[idx_lhb_medial]
@@ -686,6 +689,52 @@ def brain_step(
                     if 0 <= idx_lhb_lateral < num_neurons:
                         d_lat = node_to_domain[idx_lhb_lateral]
                         domain_potassium[d_lat] = max(2.6, domain_potassium[d_lat] - (0.08 * lhb_state[3]))
+
+    # ====================================================================
+    # 1.95 SEROTONIN RECEPTOR BIFURCATION (5-HT1A vs. 5-HT2A) & GLIAL LOOP
+    # ====================================================================
+    # Thermodynamic Binding Affinity & Cooperativity:
+    # - 5-HT1A (Gi/o, high affinity Kd ~ 1-3 nM -> K_1A = 0.22, Hill n = 1):
+    #   Governs tonic passive coping, AIS impulse restraint, and astrocytic S100B/EAAT2 neuroprotection.
+    # - 5-HT2A (Gq/11, low affinity Kd ~ 10-100 nM -> K_2A = 1.35, Hill n = 2):
+    #   Recruited during acute phasic/crisis surges; drives apical dendritic gain, IP3/D-serine
+    #   gliotransmission, ANLS lactate mobilization, and REBUS relaxation of rigid priors.
+    # - 5-HT1A-5-HT2A Isoreceptor Heterodimer Allosteric Uncoupling:
+    #   High 5-HT2A Gq/PKC signaling trans-inhibits 5-HT1A Gi/o coupling, releasing passive
+    #   motor/cognitive restraint to unlock active escape.
+    o_5ht1a_raw = np.zeros(num_domains, dtype=np.float64)
+    o_5ht1a = np.zeros(num_domains, dtype=np.float64)
+    o_5ht2a = np.zeros(num_domains, dtype=np.float64)
+    cortical_2a_sum = 0.0
+    cortical_2a_cnt = 0
+    for d in range(num_domains):
+        s_val = max(0.0, serotonin[d])
+        if s_val > 0.0:
+            raw_1a = s_val / (s_val + 0.22)
+            o_5ht1a_raw[d] = raw_1a
+            s_sq = s_val * s_val
+            occ_2a = min(1.5, p_5ht2a_gain * (s_sq / (s_sq + 1.8225)))
+            o_5ht2a[d] = occ_2a
+            o_5ht1a[d] = min(1.5, p_5ht1a_gain * raw_1a * max(0.20, 1.0 - (0.65 * occ_2a)))
+        if not motor_domain_mask[d]:
+            cortical_2a_sum += o_5ht2a[d]
+            cortical_2a_cnt += 1
+
+        # Tripartite Astrocytic 5-HT2A -> Gq/11 -> PLCbeta -> IP3 / Ca2+ Wave & ANLS Lactate
+        if domain_ip3 is not None:
+            domain_ip3[d] *= 0.96
+            if o_5ht2a[d] > 0.12:
+                domain_ip3[d] = min(2.0, domain_ip3[d] + (0.025 * o_5ht2a[d]))
+                if domain_lactate is not None and stomach[0] > 0.0:
+                    lac_boost = 0.010 * o_5ht2a[d]
+                    domain_lactate[d] = min(5.0, domain_lactate[d] + lac_boost)
+                    stomach[0] = max(0.0, stomach[0] - (0.05 * lac_boost))
+
+        # Visual astrocytic 5-HT2A reduces glial GAT GABA uptake, sharpening sensory SNR
+        if is_vis_domain[d] and o_5ht2a[d] > 0.12 and ambient_gaba[d] > 0.01:
+            ambient_gaba[d] = min(10.0, ambient_gaba[d] + (0.015 * o_5ht2a[d]))
+
+    mean_cortical_2a = (cortical_2a_sum / cortical_2a_cnt) if cortical_2a_cnt > 0 else 0.0
 
     # ====================================================================
     # B. THE SUBCORTICAL WAKEUP REFLEX (Trauma shatter)
@@ -803,8 +852,9 @@ def brain_step(
             # Presynaptic and glial MAGL clearance
             ecb_2ag[i] *= (1.0 - p_magl_decay)
             # Postsynaptic on-demand synthesis upon depolarization and calcium influx
+            # Gq/11-coupled 5-HT2A activation amplifies PLCbeta -> DAG -> 2-AG mobilization
             if activations[i] > 0.0 and calcium[i] > 0.12:
-                dagl_synth = p_dagl_rate * activations[i] * ((calcium[i] - 0.12) / (calcium[i] + 0.35))
+                dagl_synth = p_dagl_rate * (1.0 + (0.30 * o_5ht2a[d])) * activations[i] * ((calcium[i] - 0.12) / (calcium[i] + 0.35))
                 ecb_2ag[i] = min(1.0, ecb_2ag[i] + dagl_synth)
                 # Astrocytic IP3 / ANLS Lactate recruitment via perisynaptic astroglial CB1 receptors
                 if domain_ip3 is not None:
@@ -889,7 +939,11 @@ def brain_step(
     if effective_threat > 0.1:
         for d in range(num_domains):
             ne_multiplier = 1.0 + (norepinephrine[d] * 0.8)
-            serotonin_dampener = max(0.2, 1.0 - (serotonin[d] * 0.7))
+            # Fisher et al. Corticolimbic Moderation:
+            # Postsynaptic 5-HT1A restrains baseline amygdala reactivity, while cortical 5-HT2A
+            # exerts top-down threat inhibition strictly moderated by 5-HT1A tone.
+            mpfc_2a_brake = 0.35 * mean_cortical_2a * max(0.15, 1.0 - (0.65 * o_5ht1a[d]))
+            serotonin_dampener = max(0.20, 1.0 - (0.55 * o_5ht1a[d]) - mpfc_2a_brake)
             perceived_threat = effective_threat * ne_multiplier * serotonin_dampener
         
             if perceived_threat > fear_threshold: 
@@ -1019,7 +1073,27 @@ def brain_step(
         if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
             continue
 
-        noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier        
+        # Regional Macro-Anatomical 5-HT1A / 5-HT2A Receptor Density Gradient:
+        # - Allocortex (Dentate Gyrus b_type 3 & Hilar Mossy b_type 4): 5-HT1A-dominant behavioral inhibition
+        # - Visual / Tectal Columns (is_vis_domain or b_type 6, 7, 8): 5-HT2A-enriched sensory/orienting gain
+        # - Associative / Limbic Hidden Cortex: Balanced 5-HT1A AIS gate and 5-HT2A apical gain
+        if b_type == 3 or b_type == 4:
+            w_1a = 1.35
+            w_2a = 0.35
+        elif is_vis_domain[d] or b_type == 6 or b_type == 7 or b_type == 8:
+            w_1a = 0.85
+            w_2a = 1.25
+        else:
+            w_1a = 1.00
+            w_2a = 0.85
+
+        eff_1a = o_5ht1a[d] * w_1a
+        eff_2a = o_5ht2a[d] * w_2a
+        ais_1a_gate = 0.04 * eff_1a
+        sahp_mod = max(0.45, 1.0 - (0.40 * eff_2a))
+
+        # AIS 5-HT1A Gi/o -> GIRK conductance suppresses spontaneous thermal/synaptic noise
+        noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier * max(0.25, 1.0 - (0.55 * eff_1a))
         
         # Presynaptic A1 receptor dampening (Gi-coupled inhibition of cognitive transmission)
         a1_val = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
@@ -1113,8 +1187,16 @@ def brain_step(
                             # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG and 2-AG DSI
                             signal_in += sig_j * w * (1.0 + (0.8 * thprog_level)) * dsi_mod
                         else:
-                            # Excitatory transmission modulated by retrograde Nitric Oxide gas and 2-AG DSE
-                            signal_in += sig_j * w * retrograde_gain * dse_mod
+                            # Subcellular Serotonergic Synaptic Filtering:
+                            # - Basolateral Amygdala (BLA): Presynaptic 5-HT1B terminal filter clamps glutamatergic EPSC by up to ~55%
+                            # - Cortical / Tectal Apical Dendrites: Postsynaptic 5-HT2A (Gq/PKC suppression of IA/IM) amplifies excitatory gain
+                            ser_syn_gain = 1.0
+                            if idx_amygdala_bla >= 0 and i == idx_amygdala_bla:
+                                ser_syn_gain = max(0.42, 1.0 - (0.55 * o_5ht1a_raw[d]))
+                            elif not is_sensory and not is_motor and not is_lhb:
+                                ser_syn_gain = 1.0 + (0.35 * eff_2a)
+                            # Excitatory transmission modulated by retrograde Nitric Oxide gas, 2-AG DSE, and 5-HT1B/2A gain
+                            signal_in += sig_j * w * retrograde_gain * dse_mod * ser_syn_gain
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         # Note: The Lateral Habenula (is_lhb) is devoid of local GABAergic interneurons;
@@ -1165,8 +1247,8 @@ def brain_step(
                 if satiety_cck is not None:
                     signal_in *= max(0.2, 1.0 - (satiety_cck[0] * 0.6))
             else:
-                # Locomotor motoneurons: 5-HT_1A serotonergic shunting
-                signal_in = signal_in / (1.0 + (0.5 * serotonin[d]))
+                # Locomotor motoneurons: Saturating 5-HT1A AIS shunting (allosterically uncoupled by 5-HT2A during crisis escape)
+                signal_in = signal_in / (1.0 + (0.65 * o_5ht1a[d]))
 
         # Record raw somatic driving current for population sparse coding audits
         signals_in[i] = signal_in
@@ -1205,7 +1287,7 @@ def brain_step(
             if is_abgc:
                 # Immature abGC: hyper-excitable threshold scaling up with maturation
                 abgc_scale = 0.85 if resurrected_nodes[i] else (0.85 + (0.95 * nr2a_maturation))
-                dg_threshold = (p_act_thresh * abgc_scale) + neuron_fatigue[i]
+                dg_threshold = (p_act_thresh * abgc_scale) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
                 refr_dg = 1.0 if (is_juvenile or resurrected_nodes[i]) else 2.0
             else:
                 # Mature Granule Cell: progressive biophysical membrane maturation
@@ -1215,7 +1297,7 @@ def brain_step(
                     dg_scale = 1.0 + (0.8 * nr2a_maturation)
                 else:
                     dg_scale = 1.8
-                dg_threshold = (p_act_thresh * dg_scale) + neuron_fatigue[i]
+                dg_threshold = (p_act_thresh * dg_scale) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
                 refr_dg = 2.0 if (is_embryonic or is_juvenile) else 3.0
 
             if signal_in > dg_threshold:
@@ -1235,7 +1317,7 @@ def brain_step(
             # --- HILAR MOSSY CELL (EIF Dynamics & Adaptive Spike Threshold) ---
             # Exponential Integrate-and-Fire (EIF) dynamics with dynamic adaptive spike thresholds,
             # preventing depolarization block during sensory cascades and driving wide-field basket-cell feedback inhibition
-            mc_vt = (p_act_thresh * 1.1) + (neuron_fatigue[i] * 1.2)
+            mc_vt = (p_act_thresh * 1.1) + (neuron_fatigue[i] * 1.2 * sahp_mod) + ais_1a_gate
             # delta_t = 0.20, inv_delta_t = 5.0
             exp_drive = 0.20 * math.exp(min(10.0, (signal_in - mc_vt) * 5.0))
             effective_drive = signal_in + exp_drive
@@ -1271,7 +1353,7 @@ def brain_step(
             wfv_drive = signal_in
             if signal_in > 0.0:
                 wfv_drive = signal_in * (1.0 + 0.8 * min(2.0, signal_in))
-            wfv_thresh = (p_act_thresh * 1.1) + neuron_fatigue[i]
+            wfv_thresh = (p_act_thresh * 1.1) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
             if wfv_drive > wfv_thresh:
                 next_activations[i] = 1.0
                 refractory_timers[i] = 1.0
@@ -1285,7 +1367,7 @@ def brain_step(
             # --- SC_PREMOTOR_VECTOR (Intermediate Buildup & Burst Generator) ---
             # Multimodal sensorimotor integration nodes held under tonic GABA clamping.
             # When released or sensory evidence crosses threshold, triggers high-frequency burst.
-            premotor_thresh = (p_act_thresh * 1.25) + neuron_fatigue[i]
+            premotor_thresh = (p_act_thresh * 1.25) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
             if signal_in > premotor_thresh:
                 next_activations[i] = 1.0
                 refractory_timers[i] = 1.0
@@ -1379,7 +1461,7 @@ def brain_step(
             elif is_motor:
                 effective_thresh = 0.15 + (neuron_fatigue[i] * 0.25)
             else:
-                effective_thresh = p_act_thresh + neuron_fatigue[i]
+                effective_thresh = p_act_thresh + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
 
             if signal_in > effective_thresh:
                 next_activations[i] = 1.0
@@ -1520,11 +1602,22 @@ def brain_step(
             w = weights[w_idx] 
             
             if w != 0.0:
+                b_type_j = node_biophysics_type[j]
                 is_abgc_j = False
-                if node_biophysics_type[j] == 3:
+                if b_type_j == 3:
                     if resurrected_nodes[j] or (is_juvenile and is_abgc_domain[d]):
                         is_abgc_j = True
                 is_abgc_conn = is_abgc_i or is_abgc_j
+
+                if b_type_j == 3 or b_type_j == 4:
+                    eff_1a_j = o_5ht1a[d] * 1.35
+                    eff_2a_j = o_5ht2a[d] * 0.35
+                elif is_vis_domain[d] or b_type_j == 6 or b_type_j == 7 or b_type_j == 8:
+                    eff_1a_j = o_5ht1a[d] * 0.85
+                    eff_2a_j = o_5ht2a[d] * 1.25
+                else:
+                    eff_1a_j = o_5ht1a[d]
+                    eff_2a_j = o_5ht2a[d] * 0.85
 
                 if node_biophysics_type[i] == 3:
                     # MOSSY FIBER PRESYNAPTIC DETONATION FACILITATION:
@@ -1540,6 +1633,10 @@ def brain_step(
                     no_tag_factor = 1.0
                     if nitric_oxide is not None:
                         no_tag_factor += 0.40 * nitric_oxide[j]
+                    # Tripartite astrocytic IP3 -> D-serine NMDAR co-agonism & 5-HT2A gain vs 5-HT1A NMDAR restraint
+                    d_ip3 = domain_ip3[d] if domain_ip3 is not None else 0.0
+                    ser_tag_mod = (1.0 + (0.45 * eff_2a_j * min(1.0, 0.35 + d_ip3))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
+                    no_tag_factor *= ser_tag_mod
 
                     if is_abgc_j:
                         if node_traces[i] > 0.05 and node_traces[j] > 0.05 and calcium[j] > (p_gaba_start * 0.25):
@@ -1555,7 +1652,7 @@ def brain_step(
 
                 if synaptic_tags[w_idx] > 0.01:
                     abgc_mult = 2.2 if is_abgc_conn else 1.0
-                    effective_lr = (worm_lr * 0.05) * acetylcholine[d] * effective_lr_mult * abgc_mult
+                    effective_lr = (worm_lr * 0.05) * acetylcholine[d] * effective_lr_mult * abgc_mult * (1.0 + (0.65 * eff_2a_j))
                     
                     if dopamine[d] > 0.05:
                         ltp = dopamine[d] * synaptic_tags[w_idx] * effective_lr
@@ -1563,9 +1660,13 @@ def brain_step(
                             if w > 0: w += ltp
                             else: w -= ltp
                                 
-                    if serotonin[d] > 0.05:
-                        ltd = serotonin[d] * synaptic_tags[w_idx] * effective_lr
-                        if ltd > 0.0001:
+                    # Supra-tonic 5-HT1A unrewarded pruning:
+                    # Preserves daytime-tagged engrams at calm baseline tonic 5-HT for reward/REM capture,
+                    # while pruning unrewarded tagged synapses during moderate aversive stress.
+                    supra_tonic = max(0.0, serotonin[d] - (tonic_serotonin + 0.05))
+                    if supra_tonic > 0.0 and o_5ht1a[d] > 0.15 and dopamine[d] < 0.25:
+                        ltd = (1.10 * o_5ht1a[d] * min(1.5, supra_tonic)) * synaptic_tags[w_idx] * effective_lr * (1.0 - (dopamine[d] * 4.0))
+                        if ltd > 1e-7:
                             if w > 0.0: w = max(0.0, w - ltd)
                             else: w = min(0.0, w + ltd)
                                 
@@ -1592,6 +1693,17 @@ def brain_step(
                     penalty = 0.0005 * dopamine[d]
                     if w > 0.0: w = max(0.0, w - penalty)
                     else: w = min(0.0, w + penalty)
+
+                # REBUS (Relaxed Beliefs Under High 5-HT2A Entropy):
+                # Crisis-level 5-HT2A signaling softens rigid, over-committed unrewarded priors (|w| > 0.55)
+                # toward flexible mid-range weights without erasing newly formed or moderate engrams.
+                if eff_2a_j > 0.25 and abs(w) > 0.55 and dopamine[d] < 0.20 and not is_asleep and not is_abgc_conn:
+                    excess_prior = abs(w) - 0.55
+                    rebus_relax = excess_prior * (0.008 * eff_2a_j)
+                    if w > 0.0:
+                        w = max(0.55, w - rebus_relax)
+                    else:
+                        w = min(-0.55, w + rebus_relax)
                         
                 synaptic_tags[w_idx] *= base_tag_retention
                         
@@ -1615,7 +1727,9 @@ def brain_step(
     if competition_active:
         for j in range(num_neurons):
             if neuron_health[j] > 0.0 and allowed_node_mask[j]:
-                target_nt[j] = min(1.0, 0.20 + (0.80 * node_traces[j]) + (0.30 * calcium[j]))
+                d_j = node_to_domain[j]
+                # Astrocytic 5-HT1A activation stimulates S100B neurotrophic factor release
+                target_nt[j] = min(1.0, 0.20 + (0.80 * node_traces[j]) + (0.30 * calcium[j]) + (0.08 * o_5ht1a[d_j]))
                 d_sum = 0.0
                 csc_start = csc_indptr[j]
                 csc_end = csc_indptr[j + 1]
@@ -1824,7 +1938,8 @@ def brain_step(
         if metabolic_waste[i] > p_toxic_thresh:
             neuron_health[i] -= decay_rate * 2.0
 
-        # MÜLLER GLIA MODULE: Accelerated retinal glutamate clearance & taurine buffering
+        # MÜLLER GLIA & ASTROCYTIC 5-HT1A NEUROPROTECTION MODULE:
+        d_i = node_to_domain[i]
         b_type_i = node_biophysics_type[i]
         if b_type_i == 1 or b_type_i == 2:
             # Accelerated GLAST/EAAT1 metabolic waste & glutamate clearance
@@ -1832,8 +1947,12 @@ def brain_step(
             # Taurine & Osmolyte buffering: active photoreceptor protection
             if b_type_i == 1 and neuron_health[i] < 1.0:
                 neuron_health[i] = min(1.0, neuron_health[i] + 0.005)
+        elif o_5ht1a[d_i] > 0.05:
+            # Astrocytic 5-HT1A -> EAAT2 / Nrf2 / metallothionein upregulation accelerates glutamate & ROS clearance
+            metabolic_waste[i] *= max(0.95, 1.0 - (0.012 * o_5ht1a[d_i]))
 
-        neuron_fatigue[i] = max(0.0, neuron_fatigue[i] - 0.005)
+        # Postsynaptic 5-HT2A Gq/PKC suppression of I_sAHP accelerates spike-frequency adaptation recovery
+        neuron_fatigue[i] = max(0.0, neuron_fatigue[i] - (0.005 * (1.0 + (1.20 * o_5ht2a[d_i]))))
 
         if is_nrem:
             # --- CSR SPARSE MATH: Downscale only living synapses ---
@@ -2005,12 +2124,17 @@ def brain_step(
         norepinephrine[d] = max(0.0, norepinephrine[d] * 0.99)
         
         if serotonin[d] > eff_tonic_serotonin:
-            serotonin[d] -= (serotonin[d] - eff_tonic_serotonin) * (1.0 - decay_rate)
+            # Synaptic SERT reuptake + Cortical Layer V 5-HT2A -> DRN local GABA negative feedback loop:
+            base_sert_clear = (1.0 - decay_rate) if decay_rate > 0.5 else (0.05 if is_asleep else 0.12)
+            sert_clear = base_sert_clear if is_asleep else min(0.35, base_sert_clear * (1.0 + (1.20 * mean_cortical_2a)))
+            serotonin[d] -= (serotonin[d] - eff_tonic_serotonin) * sert_clear
         else:
             if not is_asleep:
                 deficit = eff_tonic_serotonin - serotonin[d]
                 if deficit > 0.0:
-                    production = min(deficit, 0.005)
+                    # Somatodendritic DRN 5-HT1A autoreceptors (Gi/o -> GIRK) homeostatically pace basal 5-HT synthesis
+                    autoreceptor_brake = max(0.35, 1.0 - (0.45 * o_5ht1a_raw[d]))
+                    production = min(deficit, 0.005 * autoreceptor_brake)
                     serotonin[d] += production
                     stomach[0] = max(0.0, stomach[0] - production * 0.05)
 

@@ -896,7 +896,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     idx_lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
     idx_lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
     env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
-    physio_dna = getattr(env, 'physio_dna', np.full(24, 0.5)) if env is not None else np.full(24, 0.5)
+    physio_dna = getattr(env, 'physio_dna', np.full(26, 0.5)) if env is not None else np.full(26, 0.5)
 
     for depth, i in node_depths:
         if not is_node_visible(i): continue
@@ -1345,7 +1345,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     idx_lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
     labels_dict = blueprint.get_node_labels()
     env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
-    physio_dna = getattr(env, 'physio_dna', np.full(24, 0.5)) if env is not None else np.full(24, 0.5)
+    physio_dna = getattr(env, 'physio_dna', np.full(26, 0.5)) if env is not None else np.full(26, 0.5)
 
     for i in range(blueprint.num_neurons):
         card = blueprint.get_node_card(i)
@@ -1634,6 +1634,8 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         max_2ag = 0.0
         mean_ip3 = 0.0
         mean_lactate = 0.5
+        occ_1a = 0.58
+        occ_2a = 0.05
         
         cpg_period = int(getattr(blueprint, 'cpg_period', 16))
         cpg_phase = tick * (2.0 * math.pi / float(cpg_period))
@@ -1711,8 +1713,13 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         lhb_k_mm = float(env.domain_potassium[lhb_dom]) if hasattr(env, 'domain_potassium') and len(env.domain_potassium) > lhb_dom else 3.0
         mean_2ag = float(np.mean(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
         max_2ag = float(np.max(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
-        mean_ip3 = float(np.mean(env.astrocyte_ip3)) if hasattr(env, 'astrocyte_ip3') else 0.0
-        mean_lactate = float(np.mean(env.lactate_shuttle)) if hasattr(env, 'lactate_shuttle') else 0.5
+        mean_ip3 = float(np.mean(env.domain_ip3)) if hasattr(env, 'domain_ip3') else 0.0
+        mean_lactate = float(np.mean(env.domain_lactate)) if hasattr(env, 'domain_lactate') else 0.5
+        s_mean = max(0.0, float(np.mean(env.serotonin))) if hasattr(env, 'serotonin') else 0.30
+        g_1a = float(env.physio_dna[24]) if (hasattr(env, 'physio_dna') and len(env.physio_dna) > 24 and env.physio_dna[24] > 0.0) else 1.0
+        g_2a = float(env.physio_dna[25]) if (hasattr(env, 'physio_dna') and len(env.physio_dna) > 25 and env.physio_dna[25] > 0.0) else 1.0
+        occ_2a = min(1.5, g_2a * ((s_mean * s_mean) / ((s_mean * s_mean) + 1.8225)))
+        occ_1a = min(1.5, g_1a * (s_mean / (s_mean + 0.22)) * max(0.20, 1.0 - (0.65 * occ_2a)))
         sleep_pressure = min(1.0, float(np.mean(env.adenosine_pool)) / 200.0)
         
         cpg_period = int(getattr(env, 'cpg_period', 16))
@@ -1827,6 +1834,9 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     draw_metric_bar(dash_surface, r_x, 520, 290, 15, sated_val, 1.0, (80, 220, 120), f"Sated Caloric Satisfaction: {sated_val*100:.1f}%")
     dash_surface.blit(small_font.render(f"LHb V_exp:{lhb_expect:.2f} | CaV3.1 h_T:{lhb_ht:.2f} | [K+]o:{lhb_k_mm:.2f}mM", True, (235, 165, 235)), (r_x, 548))
     dash_surface.blit(small_font.render(f"eCB 2-AG Max:{max_2ag:.2f} | Astro IP3:{mean_ip3:.2f} | Lac:{mean_lactate:.2f}", True, (255, 215, 110)), (r_x, 568))
+    coping_mode = "ACTIVE 2A/REBUS" if occ_2a > 0.35 else ("PASSIVE 1A" if occ_1a > 0.25 else "BASAL")
+    coping_col = (255, 130, 90) if occ_2a > 0.35 else (130, 220, 255)
+    dash_surface.blit(small_font.render(f"5-HT1A:{occ_1a:.2f} | 5-HT2A:{occ_2a:.2f} [{coping_mode}]", True, coping_col), (r_x, 588))
 
     # Panel 3: MOTOR HUB
     p3_rect = pygame.Rect(10, 674, width - 20, 296)
@@ -2143,9 +2153,9 @@ def run_main_visualizer():
       Melatonin    : {mel:.3f} (Darkness)
       Acetylcholine: {ach:.3f} (Focus/Learning)
       Dopamine     : {da:.3f} (Reward/LTP)
-      Serotonin    : {se:.3f} (Patience/LTD)
+      Serotonin    : {se:.3f} (5-HT1A:{(se/(se+0.22))*max(0.20, 1.0-0.65*((se*se)/(se*se+1.8225))):.2f} | 5-HT2A:{(se*se)/(se*se+1.8225):.2f})
       Norepinephrine:{ne:.3f} (Panic/Vasomotion)
-      2-AG / Astro : 2-AG Mean/Max: {np.mean(env.ecb_2ag):.3f}/{np.max(env.ecb_2ag):.3f} | IP3 Mean: {np.mean(env.astrocyte_ip3):.3f} | Lactate Mean: {np.mean(env.lactate_shuttle):.3f}
+      2-AG / Astro : 2-AG Mean/Max: {np.mean(env.ecb_2ag):.3f}/{np.max(env.ecb_2ag):.3f} | IP3 Mean: {np.mean(env.domain_ip3):.3f} | Lactate Mean: {np.mean(env.domain_lactate):.3f}
       LHb Anti-Rwd : V_expect: {env.lhb_state[0]:.3f} | h_T: {env.lhb_state[1]:.3f} | R_recent: {env.lhb_state[2]:.3f} | [K+]o Min/Max: {np.min(env.domain_potassium):.2f}/{np.max(env.domain_potassium):.2f} mM
     """
                     f.write(log_str)

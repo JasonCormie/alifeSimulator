@@ -290,11 +290,14 @@ class UniversalEvolutionEngine:
                             new_d[:min(len(arr), d_count)] = arr[:min(len(arr), d_count)]
                             setattr(we_self, buf_name, new_d)
 
-                # Physio DNA array check
+                # Physio DNA array check (preserve blueprint defaults on missing trailing alleles)
                 if hasattr(we_self, 'physio_dna'):
                     pdna = getattr(we_self, 'physio_dna')
                     if isinstance(pdna, np.ndarray) and len(pdna) < 32:
                         padded_p = np.zeros(32, dtype=np.float64)
+                        p_defaults = getattr(bp, 'physio_start', None)
+                        if p_defaults is not None:
+                            padded_p[:min(32, len(p_defaults))] = p_defaults[:min(32, len(p_defaults))]
                         padded_p[:len(pdna)] = pdna
                         setattr(we_self, 'physio_dna', padded_p)
 

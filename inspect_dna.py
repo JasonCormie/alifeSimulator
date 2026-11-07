@@ -493,6 +493,8 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
             elif i == 21: flag = "[MAGL Presynaptic & Glial 2-AG Hydrolysis Clearance]"
             elif i == 22: flag = "[Tac1+ LHbL Reward-Omission Negative RPE Gain]"
             elif i == 23: flag = "[Disynaptic LHbL->RMTg->VTA Dopamine Brake & DRN Gate]"
+            elif i == 24: flag = "[Gi/o 5-HT1A AIS Impulse Restraint & Glial S100B/EAAT2]"
+            elif i == 25: flag = "[Gq/11 5-HT2A Apical Sensory Gain, IP3/D-Serine & REBUS]"
             print(f"  -> {label:<28}: {val:>8.4f}  {flag}")
         print()
 
