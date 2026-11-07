@@ -749,6 +749,7 @@ class WormEnvironment:
         self.physio_dna = self.dna[self.blueprint.synapse_count:].copy()
         if len(self.physio_dna) < len(self.blueprint.physio_start):
             self.physio_dna = np.concatenate((self.physio_dna, self.blueprint.physio_start[len(self.physio_dna):].copy()))
+            self.dna = np.concatenate((self.dna[:self.blueprint.synapse_count], self.physio_dna))
         self.env_params = self.env.env_params
         self.worm_decay = self.physio_dna[1]
         self.worm_cpg = max(1, int(self.physio_dna[2]))

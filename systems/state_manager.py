@@ -359,6 +359,25 @@ def save_and_log_state(
         os.replace(save_tmp_file, tier_save_file)
 
 
+def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None):
+    """
+    Upgrades legacy checkpoints that share the exact neural connectome size
+    (blueprint.synapse_count) but were saved before newer physiological genes
+    were appended to blueprint.physio_start.
+    """
+    if not isinstance(dna, np.ndarray):
+        return dna
+    syn_count = blueprint.synapse_count
+    if syn_count <= len(dna) < expected_len:
+        missing_start = len(dna) - syn_count
+        added = expected_len - len(dna)
+        upgraded = np.concatenate((dna, blueprint.physio_start[missing_start:].copy()))
+        if label:
+            print(f"🧬 Upgraded {label} physiological genome: +{added} new gene(s) ({len(dna)} -> {len(upgraded)}) from blueprint defaults.")
+        return upgraded
+    return dna
+
+
 def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, seed=None):
     tier_state_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_state.pkl")
     tier_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_best.npz")
@@ -393,20 +412,23 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             print(f"⚠️ Legacy DNA detected in Tier {tier}! Upgrading to Phase 3...")
             best_dna = np.concatenate((best_dna, blueprint.physio_start[3:])) 
 
-        # Ensure champion DNA length strictly matches the active species blueprint
+        # Ensure champion DNA length matches active species blueprint (auto-upgrading newly added physio genes)
         expected_dna = generate_dna_func()
+        best_dna = _upgrade_physio_tail_if_compatible(
+            best_dna, blueprint, len(expected_dna), label=f"Tier {tier} champion"
+        )
         if len(best_dna) != len(expected_dna):
             print(f"⚠️ Blueprint schema mismatch for Tier {tier}!")
             print(f"   Loaded Champion DNA: {len(best_dna)} genes | Active Blueprint: {len(expected_dna)} genes")
             print(f"🔄 Discarding incompatible champion and regenerating state for '{getattr(blueprint, 'json_path', 'active species')}'...")
             raise KeyError("Species blueprint schema mismatch")
 
-        # Ensure every ancestor on the stack matches current blueprint dimensions
+        # Ensure every ancestor on the stack matches current blueprint dimensions (upgrading physio tails if needed)
         valid_stack = []
         for entry in ancestry_stack:
-            anc_dna = entry[0]
+            anc_dna = _upgrade_physio_tail_if_compatible(entry[0], blueprint, len(expected_dna))
             if isinstance(anc_dna, np.ndarray) and len(anc_dna) == len(expected_dna):
-                valid_stack.append(entry)
+                valid_stack.append((anc_dna,) + tuple(entry[1:]))
         if len(valid_stack) != len(ancestry_stack):
             print(f"🧹 Purged {len(ancestry_stack) - len(valid_stack)} legacy ancestors with schema mismatches.")
             ancestry_stack = valid_stack
@@ -427,17 +449,23 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
                 if 'seed' in data and data['seed'] is not None:
                     seed = int(data['seed'])
                 expected_dna = generate_dna_func()
+                best_dna = _upgrade_physio_tail_if_compatible(
+                    best_dna, blueprint, len(expected_dna), label=f"Tier {tier - 1} ancestor"
+                )
                 if len(best_dna) != len(expected_dna):
-                    print(f"⚠️ Tier {tier - 1} champion schema mismatch ({len(best_dna)} vs {len(expected_dna)}). Starting fresh.")
+                    print(f"⚠️ Tier {tier - 1} champion connectome mismatch ({len(best_dna)} vs {len(expected_dna)}). Starting fresh with 0 hurdle.")
                     best_dna = expected_dna
+                    best_score = 0
+                    current_node_id = f"t{tier}_start_0"
+                    ancestry_stack = []
                 else:
                     best_dna = randomize_new_tier_nodes(best_dna, tier, blueprint, curriculum, seed=(seed + tier) if seed is not None else None)
-                previous_score = int(data['time'])
-                baseline_hurdle = int(previous_score * 0.75)
-                print(f"⚖️ Setting Baseline Competency Hurdle to {baseline_hurdle} (90% of {previous_score})")
-                best_score = baseline_hurdle
-                current_node_id = f"t{tier}_start_0"
-                ancestry_stack = [(best_dna.copy(), current_node_id, 0.0, baseline_hurdle, baseline_hurdle, 0)]
+                    previous_score = int(data['time'])
+                    baseline_hurdle = int(previous_score * 0.75)
+                    print(f"⚖️ Setting Baseline Competency Hurdle to {baseline_hurdle} (75% of {previous_score})")
+                    best_score = baseline_hurdle
+                    current_node_id = f"t{tier}_start_0"
+                    ancestry_stack = [(best_dna.copy(), current_node_id, 0.0, baseline_hurdle, baseline_hurdle, 0)]
             else:
                 raise FileNotFoundError(f"CRITICAL: Cannot start Tier {tier}. No champion found for Tier {tier - 1}!")
         else:
