@@ -6,7 +6,7 @@ import math
 import json
 
 # =====================================================================
-# 26-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
+# 28-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
 # =====================================================================
 # All physiological, metabolic, and ontogenetic parameters are packed into
 # a 1D float64 array (self.physio_dna) appended to the synaptic weights in DNA.
@@ -40,6 +40,8 @@ import json
 #    23   | RMTg GABA Brake          | Disynaptic LHbL->RMTg->VTA dopamine pause & controllability gate strength
 #    24   | 5-HT1A Impulse Gain      | Gi/o AIS impulse restraint, passive coping, noise clamp & glial S100B/EAAT2
 #    25   | 5-HT2A Sensory/Plast Gain| Gq/11 apical sensory gain, sAHP relief, astrocyte IP3/D-serine & REBUS
+#    26   | Serine Shuttle Gain      | Astrocytic PHGDH L-serine synthesis & theta-tuned SNARE D-serine release
+#    27   | DAAO / GlyT1 Gate        | Regional peroxisomal DAAO catabolism & perisynaptic GlyT1 glycine clearance
 # =====================================================================
 
 PROFILE_MAP = {
@@ -621,18 +623,18 @@ class OrganismBlueprint:
 
     def _build_genome_bounds(self):
         """
-        Defines the 26-gene Unified Genome boundaries.
-        Indices 0..25:
+        Defines the 28-gene Unified Genome boundaries.
+        Indices 0..27:
           0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
           5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
          10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
          15: Neuro Demand   16: GABA Fear      17: Hunger Veto    18: Embryonic Dur  19: Juvenile Dur
          20: 2-AG Synth     21: MAGL Decay     22: LHb Omission   23: RMTg Brake     24: 5-HT1A Gain
-         25: 5-HT2A Gain
+         25: 5-HT2A Gain    26: Serine Shuttle 27: DAAO/GlyT1 Gate
         """
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00], dtype=np.float64)
+        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -1097,7 +1099,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 26-gene physiological alleles."""
+        """Returns descriptive human labels for the 28-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -1124,6 +1126,8 @@ class OrganismBlueprint:
             "LHb Omission Gain",
             "RMTg GABA Brake",
             "5-HT1A Impulse Gain",
-            "5-HT2A Sensory/Plast Gain"
+            "5-HT2A Sensory/Plast Gain",
+            "Serine Shuttle Gain",
+            "DAAO / GlyT1 Gate"
         ]
         return gene_names

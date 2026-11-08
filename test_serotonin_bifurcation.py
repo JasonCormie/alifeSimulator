@@ -90,8 +90,8 @@ def test_1_genome_bounds_and_backward_compatibility():
     print("=================================================================")
     bp = OrganismBlueprint("species_org_v10.json")
     labels = bp.get_physio_labels()
-    assert len(bp.physio_start) == 26, f"Expected 26 physio genes, got {len(bp.physio_start)}"
-    assert len(labels) == 26, f"Expected 26 physio labels, got {len(labels)}"
+    assert len(bp.physio_start) >= 26, f"Expected >= 26 physio genes, got {len(bp.physio_start)}"
+    assert len(labels) == len(bp.physio_start), f"Expected {len(bp.physio_start)} physio labels, got {len(labels)}"
     assert "5-HT1A" in labels[24] and "5-HT2A" in labels[25], f"Unexpected labels: {labels[24:26]}"
     assert np.isclose(bp.physio_min[24], 0.20) and np.isclose(bp.physio_max[24], 2.50)
     assert np.isclose(bp.physio_min[25], 0.20) and np.isclose(bp.physio_max[25], 2.50)

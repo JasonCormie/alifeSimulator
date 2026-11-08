@@ -280,13 +280,18 @@ class UniversalEvolutionEngine:
 
                 # Astrocyte domain arrays match d_count
                 for buf_name in ['astrocyte_gaba', 'ambient_gaba', 'dopamine', 'serotonin',
-                                 'norepinephrine', 'acetylcholine', 'melatonin', 'adenosine_pool']:
+                                 'norepinephrine', 'acetylcholine', 'melatonin', 'adenosine_pool',
+                                 'domain_d_serine', 'domain_glycine']:
                     if hasattr(we_self, buf_name):
                         arr = getattr(we_self, buf_name)
                         if isinstance(arr, np.ndarray) and len(arr) != d_count:
                             new_d = np.zeros(d_count, dtype=arr.dtype)
                             if buf_name == 'astrocyte_gaba':
                                 new_d.fill(getattr(bp, 'max_astrocyte_gaba', 10.0))
+                            elif buf_name == 'domain_d_serine':
+                                new_d.fill(0.35)
+                            elif buf_name == 'domain_glycine':
+                                new_d.fill(0.20)
                             new_d[:min(len(arr), d_count)] = arr[:min(len(arr), d_count)]
                             setattr(we_self, buf_name, new_d)
 

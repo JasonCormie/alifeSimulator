@@ -191,7 +191,8 @@ def syncytium_step(
     adenosine_pool, stomach, max_stomach_val, vlpo_state, 
     ticks_to_simulate,
     domain_calcium=None, p_seiz_thresh=1.5,
-    domain_potassium=None, domain_lactate=None, domain_ip3=None
+    domain_potassium=None, domain_lactate=None, domain_ip3=None,
+    domain_d_serine=None
 ):
     """
     SECONDARY ROUTER: Handles slow biochemical diffusion across:
@@ -277,6 +278,13 @@ def syncytium_step(
                         adenosine_pool[d1] -= diff_ado
                         adenosine_pool[d2] += diff_ado
 
+                        # E. Astrocytic L-Serine / D-Serine Syncytial Equilibration (Cx43 Gap Junctions)
+                        # Glycine remains locally confined by perisynaptic GlyT1 sinks.
+                        if domain_d_serine is not None:
+                            diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (base_P * 0.60)
+                            domain_d_serine[d1] -= diff_dser
+                            domain_d_serine[d2] += diff_dser
+
 @njit(fastmath=True, nogil=True)
 def brain_step(
     # --- CONTEXT ---
@@ -341,7 +349,9 @@ def brain_step(
     idx_lhb_medial=-1,
     lhb_state=None,
     domain_potassium=None,
-    idx_amygdala_bla=-1
+    idx_amygdala_bla=-1,
+    domain_d_serine=None,
+    domain_glycine=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -368,6 +378,8 @@ def brain_step(
     p_rmtg_brake         = physio_dna[23] if len(physio_dna) > 23 else 1.00 # Gene 23: RMTg GABA Brake
     p_5ht1a_gain         = physio_dna[24] if (len(physio_dna) > 24 and physio_dna[24] > 0.0) else 1.00 # Gene 24: 5-HT1A Impulse Gain
     p_5ht2a_gain         = physio_dna[25] if (len(physio_dna) > 25 and physio_dna[25] > 0.0) else 1.00 # Gene 25: 5-HT2A Sensory/Plast Gain
+    p_dser_synth         = physio_dna[26] if (len(physio_dna) > 26 and physio_dna[26] > 0.0) else 1.00 # Gene 26: Serine Shuttle Gain
+    p_daao_clear         = physio_dna[27] if (len(physio_dna) > 27 and physio_dna[27] > 0.0) else 1.00 # Gene 27: DAAO / GlyT1 Gate
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -752,6 +764,164 @@ def brain_step(
         if idx_amygdala_cea >= 0:
             activations[idx_amygdala_cea] = 1.0
 
+    # ====================================================================
+    # 1.98 TRIPARTITE ASTROCYTIC D-SERINE SHUTTLE, GLYT1 SINK & REGIONAL DAAO
+    # ====================================================================
+    # Subcellular Co-Agonist Segregation & Metabolic Coupling:
+    # - Astrocytic PHGDH branches off glycolytic 3-PG (stomach + ANLS domain_lactate) to synthesize L-serine.
+    # - Dual-pool cleft D-serine: neuronal SR/Asc-1 tonic baseline + wakefulness/IP3-gated SNARE phasic release
+    #   with bell-shaped quadratic frequency tuning peaking in the physiological theta band (nu_theta ~ 0.22).
+    # - Regional catabolism: low DAAO (slow SR beta-elimination) in forebrain/DG/retina vs. high postnatal
+    #   peroxisomal DAAO in hindbrain/CPG motor domains, plus SON-like reversible PAP retraction in INTERO
+    #   during severe cramp/starvation challenge.
+    # - Perisynaptic GlyT1 (SLC6A9) clears synaptic glycine while extrasynaptic glycine gates GluN2B BCM-LTD.
+    # - High-concentration D-serine (> 1.25) competitively antagonizes the GluN2A glutamate pocket (Ki ~ 185 uM).
+    dom_nr2a = np.full(num_domains, nr2a_maturation, dtype=np.float64)
+    dom_nmda_epsc_gain = np.ones(num_domains, dtype=np.float64)
+    dom_bcm_theta = np.full(num_domains, 0.10, dtype=np.float64)
+    dom_dser_syn_occ = np.full(num_domains, 0.50, dtype=np.float64)
+
+    if domain_d_serine is not None:
+        is_intero_domain = np.zeros(num_domains, dtype=np.bool_)
+        if 0 <= idx_hunger_hypothalamus < num_neurons:
+            is_intero_domain[node_to_domain[idx_hunger_hypothalamus]] = True
+        if 0 <= idx_sated < num_neurons:
+            is_intero_domain[node_to_domain[idx_sated]] = True
+        if 0 <= idx_stomach_cramp < num_neurons:
+            is_intero_domain[node_to_domain[idx_stomach_cramp]] = True
+
+        is_amygdala_domain = np.zeros(num_domains, dtype=np.bool_)
+        if 0 <= idx_amygdala_bla < num_neurons:
+            is_amygdala_domain[node_to_domain[idx_amygdala_bla]] = True
+        if 0 <= idx_amygdala_cea < num_neurons:
+            is_amygdala_domain[node_to_domain[idx_amygdala_cea]] = True
+
+        is_hindbrain_cpg_domain = np.zeros(num_domains, dtype=np.bool_)
+        stomach_ratio_dser = max(0.0, min(1.0, stomach[0] / max(1.0, max_stomach_val)))
+        glc_avail = stomach_ratio_dser / (stomach_ratio_dser + 0.12)
+        wake_dimmer = 0.45 if is_nrem else (0.75 if is_rem else 1.0)
+
+        for d in range(num_domains):
+            d_start = domain_offsets[d]
+            d_end = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
+            has_cpg_node = motor_domain_mask[d]
+            liv_cnt = 0
+            act_sum = 0.0
+            y2_sum = 0.0
+            ca_sum = 0.0
+            waste_sum = 0.0
+            for k_d in range(d_start, d_end):
+                n_d = flat_domains[k_d]
+                if 0 <= n_d < num_neurons:
+                    bt_d = node_biophysics_type[n_d]
+                    if bt_d == 5:
+                        has_cpg_node = True
+                    if allowed_node_mask[n_d] and neuron_health[n_d] > 0.0:
+                        liv_cnt += 1
+                        if bt_d == 1:
+                            act_sum += abs(1.0 - activations[n_d])
+                        else:
+                            act_sum += abs(activations[n_d])
+                        tr_n = node_traces[n_d]
+                        y2_sum += (tr_n * tr_n)
+                        ca_sum += calcium[n_d]
+                        waste_sum += metabolic_waste[n_d]
+            is_hindbrain_cpg_domain[d] = has_cpg_node
+
+            nu_d = (act_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
+            mean_y2_d = (y2_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
+            mean_ca_d = (ca_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
+            mean_waste_d = (waste_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
+
+            # 1. Glycolytic PHGDH Metabolic Gate (GLUT1 glucose + ANLS lactate -> 3-PG -> L-serine)
+            lac_d = domain_lactate[d] if domain_lactate is not None else 1.5
+            lac_avail = max(0.0, lac_d) / (max(0.0, lac_d) + 0.45)
+            phgdh_gate = p_dser_synth * (0.10 + 0.90 * ((0.55 * glc_avail) + (0.45 * lac_avail)))
+
+            # 2. Dual-Pool Release: Neuronal Asc-1 Tonic Pool + Astrocytic Theta-Tuned SNARE Exocytosis
+            tonic_amyg_scale = 0.55 if is_amygdala_domain[d] else 1.0
+            tonic_dser_flux = 0.032 * phgdh_gate * wake_dimmer * tonic_amyg_scale
+
+            if nu_d > 0.01:
+                theta_bell = max(0.0, 1.0 - (6.25 * (nu_d - 0.22) * (nu_d - 0.22)))
+                if nu_d < 0.22:
+                    theta_bell *= (nu_d / 0.22)
+            else:
+                theta_bell = 0.0
+
+            ip3_d = domain_ip3[d] if domain_ip3 is not None else 0.0
+            neuromod_gq = (
+                (0.30 * min(1.0, acetylcholine[d]))
+                + (0.35 * min(1.0, norepinephrine[d]))
+                + (0.25 * min(1.0, dopamine[d]))
+                + (0.45 * o_5ht2a[d])
+                + (0.60 * min(1.5, ip3_d))
+            )
+            amyg_phasic_mult = 1.35 if is_amygdala_domain[d] else 1.0
+            nociceptive_windup = (0.055 * pain_signal * p_dser_synth) if (has_cpg_node and pain_signal > 0.10) else 0.0
+            phasic_snare_flux = (0.085 * phgdh_gate * wake_dimmer * theta_bell * (0.25 + neuromod_gq) * amyg_phasic_mult) + nociceptive_windup
+
+            # Pathological reactive A1 astrogliosis (trauma/seizure Ca2+ + toxic waste -> aberrant SR/Best1 release)
+            reactive_a1_flux = 0.0
+            if mean_ca_d > 1.25 and mean_waste_d > (0.45 * p_toxic_thresh):
+                reactive_a1_flux = 0.090 * p_dser_synth
+                ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.04)
+
+            # 3. Regional DAAO / SR Catabolism & Hypothalamic INTERO (SON-Like) PAP Retraction
+            if has_cpg_node:
+                clear_rate_d = (0.08 + (0.22 * nr2a_maturation)) * p_daao_clear
+            elif is_dg_domain[d] or is_vis_domain[d]:
+                clear_rate_d = 0.060 * p_daao_clear
+            else:
+                clear_rate_d = 0.075 * p_daao_clear
+
+            if is_intero_domain[d] and (cramp_drive > 0.20 or hunger_drive > 0.80):
+                # Reversible perisynaptic astrocytic process (PAP) withdrawal allows rapid D-serine escape
+                clear_rate_d *= 3.50
+                tonic_dser_flux *= 0.40
+                phasic_snare_flux *= 0.25
+
+            clear_rate_d = min(0.85, clear_rate_d)
+            dser_next = (domain_d_serine[d] * (1.0 - clear_rate_d)) + tonic_dser_flux + phasic_snare_flux + reactive_a1_flux
+            dser_d = max(0.0, min(2.50, dser_next))
+            domain_d_serine[d] = dser_d
+
+            # 4. Perisynaptic Astrocytic GlyT1 (SLC6A9) Glycine Sink & Extrasynaptic GluN2B Pool
+            if domain_glycine is not None:
+                glyt1_eff = p_daao_clear * (0.35 + (0.65 * glc_avail))
+                basal_gly = 0.30 if (is_amygdala_domain[d] or has_cpg_node) else 0.18
+                spillover_gly = (0.25 * max(0.0, nu_d - 0.25)) + (0.30 * (1.0 - glc_avail))
+                target_gly = min(1.50, (basal_gly + spillover_gly) / max(0.25, glyt1_eff))
+                domain_glycine[d] = max(0.0, min(1.50, domain_glycine[d] + (0.12 * (target_gly - domain_glycine[d]))))
+
+            # 5. D-Serine-Sculpted GluN2B->GluN2A Maturation, High-Dose GluN2A Brake & BCM Threshold
+            if is_juvenile:
+                dser_mat_scale = max(0.70, min(1.30, 1.0 + (0.60 * (dser_d - 0.35))))
+                eff_nr2a = max(0.0, min(1.0, nr2a_maturation * dser_mat_scale))
+            elif is_adult:
+                eff_nr2a = 1.0 if has_cpg_node else max(0.85, min(1.0, 0.85 + (0.15 * min(1.0, dser_d / 0.25))))
+            else:
+                eff_nr2a = 0.0
+            dom_nr2a[d] = eff_nr2a
+
+            # High-concentration D-serine competitive antagonism at mature GluN2A glutamate pocket (Ki ~ 185 uM)
+            g_antag = 1.0 / (1.0 + (0.65 * max(0.0, dser_d - 1.25) * eff_nr2a))
+
+            # Neutral foraging baseline calibration (~1.0x across tonic [0.22, 0.50]):
+            # Phasic surges (> 0.50) suppress NMDAR glycine-site desensitization up to +15%;
+            # severe forebrain depletion (< 0.15) mildly attenuates central NMDAR current.
+            coag_epsc = 1.0
+            if not has_cpg_node:
+                if dser_d > 0.50:
+                    coag_epsc = 1.0 + (0.15 * min(1.0, (dser_d - 0.50) / 0.60))
+                elif dser_d < 0.15:
+                    coag_epsc = 0.88 + (0.12 * (dser_d / 0.15))
+            dom_nmda_epsc_gain[d] = coag_epsc * g_antag
+
+            o_syn_d = (dser_d / (dser_d + 0.35)) * g_antag
+            dom_dser_syn_occ[d] = o_syn_d
+            dom_bcm_theta[d] = max(0.06, min(0.42, 0.14 + (0.24 * (0.50 - o_syn_d)) + (0.12 * mean_y2_d)))
+
 # ====================================================================
     # 2. SHORT-TERM PLASTICITY & POTENTIATION (STP/STD)
     # ====================================================================
@@ -788,9 +958,9 @@ def brain_step(
                 vesicular_zinc[i] -= released_zinc
 
                 # Postsynaptic NMDAR gain is non-competitively clamped by local zinc.
-                # Mature GluN2A (nr2a_maturation -> 1.0) is sensitive to zinc clamping,
+                # Mature GluN2A (dom_nr2a -> 1.0) is sensitive to zinc clamping,
                 # whereas immature abGCs rich in GluN2B remain uninhibited for critical-period learning.
-                zn_clamp = 1.0 / (1.0 + (released_zinc * 3.0 * nr2a_maturation))
+                zn_clamp = 1.0 / (1.0 + (released_zinc * 3.0 * dom_nr2a[d]))
                 calcium[i] += (calcium_spike * 0.40) * zn_clamp
             else:
                 # Slow vesicular zinc restocking from metabolic reserves
@@ -1167,7 +1337,7 @@ def brain_step(
                         if b_type_j == 3:
                             # Mossy fiber bouton vesicular zinc (Zn2+) non-competitively antagonizes
                             # NMDA postsynaptic excitation sensitive to GluN2A maturation
-                            zn_antagonism = 1.0 / (1.0 + (vesicular_zinc[j] * 1.5 * nr2a_maturation))
+                            zn_antagonism = 1.0 / (1.0 + (vesicular_zinc[j] * 1.5 * dom_nr2a[d]))
                             sig_j = signals[j] * zn_antagonism
 
                         # Apply GABA_C shunting to visual domain interneuron transmission
@@ -1187,15 +1357,16 @@ def brain_step(
                             # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG and 2-AG DSI
                             signal_in += sig_j * w * (1.0 + (0.8 * thprog_level)) * dsi_mod
                         else:
-                            # Subcellular Serotonergic Synaptic Filtering:
+                            # Subcellular Serotonergic & D-Serine Synaptic Filtering:
                             # - Basolateral Amygdala (BLA): Presynaptic 5-HT1B terminal filter clamps glutamatergic EPSC by up to ~55%
-                            # - Cortical / Tectal Apical Dendrites: Postsynaptic 5-HT2A (Gq/PKC suppression of IA/IM) amplifies excitatory gain
+                            # - Cortical / Tectal Apical Dendrites: Postsynaptic 5-HT2A (Gq/PKC suppression of IA/IM) + astrocytic
+                            #   D-serine GluN1/GluN2A co-agonism (neutral 1.0x at tonic baseline; inverted-U brake at > 1.25)
                             ser_syn_gain = 1.0
                             if idx_amygdala_bla >= 0 and i == idx_amygdala_bla:
-                                ser_syn_gain = max(0.42, 1.0 - (0.55 * o_5ht1a_raw[d]))
+                                ser_syn_gain = max(0.42, 1.0 - (0.55 * o_5ht1a_raw[d])) * dom_nmda_epsc_gain[d]
                             elif not is_sensory and not is_motor and not is_lhb:
-                                ser_syn_gain = 1.0 + (0.35 * eff_2a)
-                            # Excitatory transmission modulated by retrograde Nitric Oxide gas, 2-AG DSE, and 5-HT1B/2A gain
+                                ser_syn_gain = (1.0 + (0.35 * eff_2a)) * dom_nmda_epsc_gain[d]
+                            # Excitatory transmission modulated by retrograde Nitric Oxide gas, 2-AG DSE, and 5-HT1B/2A/D-serine gain
                             signal_in += sig_j * w * retrograde_gain * dse_mod * ser_syn_gain
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
@@ -1235,10 +1406,16 @@ def brain_step(
             if b_type != 1 and (not is_sensory or i == idx_hunger_hypothalamus or i == idx_sated) and not is_motor and not is_lhb:
                 signal_in -= tot_gaba * gaba_allosteric_mult
         
-        # Basal wear & excitotoxicity
+        # Basal wear & excitotoxicity (amplified by reactive D-serine + extrasynaptic GluN2B glycine spillover)
         metabolic_waste[i] += (p_basal_metab * 0.005)
         if calcium[i] > p_apoptosis_calc:
-            metabolic_waste[i] += p_excitotox_dmg 
+            excitotox_mult = 1.0
+            if domain_d_serine is not None:
+                glun2b_frac = 1.0 - (0.65 * dom_nr2a[d])
+                gly_d = domain_glycine[d] if domain_glycine is not None else 0.20
+                coag_spill = max(0.0, domain_d_serine[d] - 0.60) + (0.80 * max(0.0, gly_d - 0.35) * glun2b_frac)
+                excitotox_mult = 1.0 + min(1.5, coag_spill)
+            metabolic_waste[i] += (p_excitotox_dmg * excitotox_mult)
 
         # Single source of truth: Neuromuscular Somatic Shunting & Attenuation
         if is_motor or (idx_bite >= 0 and i == idx_bite):
@@ -1285,8 +1462,8 @@ def brain_step(
             # to encode novel environmental features without catastrophic forgetting of mature GC circuits.
             is_abgc = (resurrected_nodes[i] or (is_juvenile and is_abgc_domain[d]))
             if is_abgc:
-                # Immature abGC: hyper-excitable threshold scaling up with maturation
-                abgc_scale = 0.85 if resurrected_nodes[i] else (0.85 + (0.95 * nr2a_maturation))
+                # Immature abGC: hyper-excitable threshold scaling up with D-serine-sculpted maturation
+                abgc_scale = 0.85 if resurrected_nodes[i] else (0.85 + (0.95 * dom_nr2a[d]))
                 dg_threshold = (p_act_thresh * abgc_scale) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
                 refr_dg = 1.0 if (is_juvenile or resurrected_nodes[i]) else 2.0
             else:
@@ -1294,7 +1471,7 @@ def brain_step(
                 if is_embryonic:
                     dg_scale = 1.0
                 elif is_juvenile:
-                    dg_scale = 1.0 + (0.8 * nr2a_maturation)
+                    dg_scale = 1.0 + (0.8 * dom_nr2a[d])
                 else:
                     dg_scale = 1.8
                 dg_threshold = (p_act_thresh * dg_scale) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
@@ -1337,12 +1514,17 @@ def brain_step(
 
         elif b_type == 5:
             # --- CPG BURST OSCILLATOR ---
-            # Dynamic bursting threshold with rapid onset and slow recovery
+            # Dynamic bursting threshold with rapid onset and slow recovery.
+            # Spinal D-serine co-agonism on inhibitory CPG interneurons restrains excessive
+            # burst frequency via post-burst adaptation without reducing burst amplitude (1.0).
             cpg_thresh = p_act_thresh + (neuron_fatigue[i] * 1.5)
             if signal_in > cpg_thresh:
                 next_activations[i] = 1.0
                 refractory_timers[i] = 1.0
-                neuron_fatigue[i] = min(0.8, neuron_fatigue[i] + 0.20)  # High fatigue accumulation
+                cpg_dser_restraint = 1.0
+                if domain_d_serine is not None and domain_d_serine[d] > 0.25:
+                    cpg_dser_restraint = 1.0 + (0.50 * min(1.5, domain_d_serine[d] - 0.25))
+                neuron_fatigue[i] = min(0.8, neuron_fatigue[i] + (0.20 * cpg_dser_restraint))
             else:
                 next_activations[i] = 0.0
 
@@ -1609,6 +1791,9 @@ def brain_step(
                         is_abgc_j = True
                 is_abgc_conn = is_abgc_i or is_abgc_j
 
+                tag_ret_d = 0.9999 - (0.0004 * dom_nr2a[d])
+                eff_lr_mult_d = 1.5 - (0.5 * dom_nr2a[d])
+
                 if b_type_j == 3 or b_type_j == 4:
                     eff_1a_j = o_5ht1a[d] * 1.35
                     eff_2a_j = o_5ht2a[d] * 0.35
@@ -1626,33 +1811,41 @@ def brain_step(
                     # Immature abGCs exhibit 2.2x enhanced facilitation tagging.
                     if activations[i] > 0.0 and calcium[i] > 0.15:
                         tag_boost = 2.2 if is_abgc_i else 1.0
-                        synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.12 * effective_lr_mult * tag_boost * calcium[i]))
+                        synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.12 * eff_lr_mult_d * tag_boost * calcium[i]))
                 else:
-                    # Postsynaptic STDP coincidence tagging:
-                    # Immature abGCs exhibit high coincidence sensitivity (lower induction threshold & 2.2x tag boost)
+                    # Postsynaptic BCM Sliding-Threshold STDP Coincidence Tagging:
+                    # Astrocytic D-serine occupancy on synaptic GluN1/GluN2A shifts theta_m(d) leftward
+                    # during theta-band exploration (cognitive flexibility) and promotes abGC spine capture.
                     no_tag_factor = 1.0
                     if nitric_oxide is not None:
                         no_tag_factor += 0.40 * nitric_oxide[j]
-                    # Tripartite astrocytic IP3 -> D-serine NMDAR co-agonism & 5-HT2A gain vs 5-HT1A NMDAR restraint
                     d_ip3 = domain_ip3[d] if domain_ip3 is not None else 0.0
-                    ser_tag_mod = (1.0 + (0.45 * eff_2a_j * min(1.0, 0.35 + d_ip3))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
+                    if domain_d_serine is not None:
+                        o_syn_d = dom_dser_syn_occ[d]
+                        dser_coag_gate = 0.35 + (1.30 * o_syn_d)
+                        ser_tag_mod = dser_coag_gate * (1.0 + (0.45 * eff_2a_j * min(1.2, 0.35 + d_ip3))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
+                    else:
+                        ser_tag_mod = (1.0 + (0.45 * eff_2a_j * min(1.0, 0.35 + d_ip3))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
                     no_tag_factor *= ser_tag_mod
 
+                    theta_m_d = dom_bcm_theta[d]
                     if is_abgc_j:
-                        if node_traces[i] > 0.05 and node_traces[j] > 0.05 and calcium[j] > (p_gaba_start * 0.25):
-                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * effective_lr_mult * 2.2 * no_tag_factor))
+                        abgc_theta = max(0.03, 0.45 * theta_m_d) if domain_d_serine is not None else 0.05
+                        abgc_trophic = (0.75 + (0.50 * dom_dser_syn_occ[d])) if domain_d_serine is not None else 1.0
+                        if node_traces[i] > 0.05 and node_traces[j] > abgc_theta and calcium[j] > (p_gaba_start * 0.25):
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * eff_lr_mult_d * 2.2 * abgc_trophic * no_tag_factor))
                     else:
-                        # Standard postsynaptic STDP coincidence tagging
-                        if node_traces[i] > 0.1 and node_traces[j] > 0.1 and calcium[j] > (p_gaba_start * 0.5):
-                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * effective_lr_mult * no_tag_factor))
+                        # Standard postsynaptic BCM-STDP coincidence tagging (y_j > theta_m(d))
+                        if node_traces[i] > 0.1 and node_traces[j] > theta_m_d and calcium[j] > (p_gaba_start * 0.5):
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * eff_lr_mult_d * no_tag_factor))
 
                 # Coordinated embryonic co-activation builds astrocyte eligibility tags
                 if is_embryonic and node_traces[i] > 0.04 and node_traces[j] > 0.04:
-                    synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.06 * effective_lr_mult))
+                    synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.06 * eff_lr_mult_d))
 
                 if synaptic_tags[w_idx] > 0.01:
                     abgc_mult = 2.2 if is_abgc_conn else 1.0
-                    effective_lr = (worm_lr * 0.05) * acetylcholine[d] * effective_lr_mult * abgc_mult * (1.0 + (0.65 * eff_2a_j))
+                    effective_lr = (worm_lr * 0.05) * acetylcholine[d] * eff_lr_mult_d * abgc_mult * (1.0 + (0.65 * eff_2a_j))
                     
                     if dopamine[d] > 0.05:
                         ltp = dopamine[d] * synaptic_tags[w_idx] * effective_lr
@@ -1687,6 +1880,24 @@ def brain_step(
                             if w > 0.0: w = max(0.0, w - ecb_ltd)
                             else: w = min(0.0, w + ecb_ltd)
 
+                # Cooperative Homosynaptic BCM-LTD (0.02 <= y_j < theta_m(d)):
+                # Sub-threshold postsynaptic depolarization with active presynaptic firing (x_i > 0.15)
+                # recruits extrasynaptic GluN1/GluN2B (GlyT1 glycine) + synaptic co-agonist signaling.
+                elif domain_d_serine is not None and not is_embryonic and not is_asleep and node_traces[i] > 0.15 and node_traces[j] >= 0.02 and node_traces[j] < dom_bcm_theta[d] and dopamine[d] < 0.20:
+                    x_tr = node_traces[i]
+                    y_tr = node_traces[j]
+                    theta_m_d = dom_bcm_theta[d]
+                    dser_d = domain_d_serine[d]
+                    gly_d = domain_glycine[d] if domain_glycine is not None else 0.20
+                    dser_ltd_occ = dser_d / (dser_d + 0.20)
+                    gly_ltd_occ = gly_d / (gly_d + 0.25)
+                    glun2b_ltd_fac = 0.55 + (0.45 * (1.0 - (0.50 * dom_nr2a[d])))
+                    coag_ltd = gly_ltd_occ * (0.35 + (0.65 * dser_ltd_occ)) * glun2b_ltd_fac
+                    bcm_ltd = 0.60 * worm_lr * x_tr * y_tr * (theta_m_d - y_tr) * coag_ltd * (1.0 - (dopamine[d] * 5.0))
+                    if bcm_ltd > 1e-7:
+                        if w > 0.0: w = max(0.0, w - bcm_ltd)
+                        else: w = min(0.0, w + bcm_ltd)
+
                 # THE HARROWING: Preserved for discrete Stage 1 culmination audit (apply_the_harrowing).
                 # Continuous STDP and heterosynaptic depression govern active plasticity.
                 elif frames_lived > 100 and node_traces[i] > 0.1 and node_traces[j] < 0.01:
@@ -1705,7 +1916,7 @@ def brain_step(
                     else:
                         w = min(-0.55, w + rebus_relax)
                         
-                synaptic_tags[w_idx] *= base_tag_retention
+                synaptic_tags[w_idx] *= tag_ret_d
                         
             w *= flat_anatomy_mask[w_idx]
             weights[w_idx] = max(-2.0, min(2.0, w))

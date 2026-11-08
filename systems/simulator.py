@@ -122,7 +122,9 @@ def fast_physics_step(
     idx_lhb_lateral=-1,
     idx_lhb_medial=-1,
     lhb_state=None,
-    domain_potassium=None
+    domain_potassium=None,
+    domain_d_serine=None,
+    domain_glycine=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -346,7 +348,9 @@ def fast_physics_step(
         idx_lhb_medial,
         lhb_state,
         domain_potassium,
-        idx_amygdala_bla
+        idx_amygdala_bla,
+        domain_d_serine,
+        domain_glycine
     )
 
     if vlpo_state[0] == 1:
@@ -545,7 +549,9 @@ def run_amortized_headless_kernel(
     ecb_2ag=None,
     idx_lhb_lateral=-1,
     idx_lhb_medial=-1,
-    lhb_state=None
+    lhb_state=None,
+    domain_d_serine=None,
+    domain_glycine=None
 ):
     steps_executed = 0
     is_dead = False
@@ -621,7 +627,9 @@ def run_amortized_headless_kernel(
             idx_lhb_lateral,
             idx_lhb_medial,
             lhb_state,
-            domain_potassium
+            domain_potassium,
+            domain_d_serine,
+            domain_glycine
         )
 
         if meal_triggered:
@@ -648,7 +656,8 @@ def run_amortized_headless_kernel(
                 stomach, max_stomach, vlpo_state,
                 6,
                 domain_calcium, p_seiz_thresh,
-                domain_potassium, domain_lactate, domain_ip3
+                domain_potassium, domain_lactate, domain_ip3,
+                domain_d_serine
             )
 
         # Stage 1 Culmination: The Harrowing
@@ -787,6 +796,8 @@ class WormEnvironment:
         self.domain_potassium = np.full(nd, 4.0, dtype=np.float64)
         self.domain_lactate = np.full(nd, 1.5, dtype=np.float64)
         self.domain_ip3 = np.zeros(nd, dtype=np.float64)
+        self.domain_d_serine = np.full(nd, 0.35, dtype=np.float64)
+        self.domain_glycine = np.full(nd, 0.20, dtype=np.float64)
         
         # Endocrine and Somatic State
         self.stomach = np.array([self.starting_yolk], dtype=np.float64)
@@ -1053,6 +1064,8 @@ class WormEnvironment:
         self.domain_potassium.fill(4.0)
         self.domain_lactate.fill(1.5)
         self.domain_ip3.fill(0.0)
+        self.domain_d_serine.fill(0.35)
+        self.domain_glycine.fill(0.20)
         self.a1_receptors.fill(0.0)
 
         # Endocrine and Somatic State
@@ -1228,7 +1241,9 @@ class WormEnvironment:
                 self.ecb_2ag,
                 self.blueprint.idx_lhb_lateral,
                 self.blueprint.idx_lhb_medial,
-                self.lhb_state
+                self.lhb_state,
+                self.domain_d_serine,
+                self.domain_glycine
             )
 
             self.frames_lived += steps_done
@@ -1389,7 +1404,9 @@ class WormEnvironment:
             self.blueprint.idx_lhb_lateral,
             self.blueprint.idx_lhb_medial,
             self.lhb_state,
-            self.domain_potassium
+            self.domain_potassium,
+            self.domain_d_serine,
+            self.domain_glycine
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door
@@ -1406,7 +1423,8 @@ class WormEnvironment:
                 self.stomach, self.max_stomach, self.vlpo_state,
                 6,
                 self.domain_calcium, self.blueprint.seizure_threshold,
-                self.domain_potassium, self.domain_lactate, self.domain_ip3
+                self.domain_potassium, self.domain_lactate, self.domain_ip3,
+                self.domain_d_serine
             )
 
         # ====================================================================

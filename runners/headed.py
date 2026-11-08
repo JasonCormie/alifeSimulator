@@ -1634,6 +1634,8 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         max_2ag = 0.0
         mean_ip3 = 0.0
         mean_lactate = 0.5
+        mean_dser = 0.35
+        mean_bcm_theta = 0.14
         occ_1a = 0.58
         occ_2a = 0.05
         
@@ -1715,6 +1717,13 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         max_2ag = float(np.max(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
         mean_ip3 = float(np.mean(env.domain_ip3)) if hasattr(env, 'domain_ip3') else 0.0
         mean_lactate = float(np.mean(env.domain_lactate)) if hasattr(env, 'domain_lactate') else 0.5
+        if hasattr(env, 'domain_d_serine') and len(env.domain_d_serine) > 0:
+            non_motor = ~blueprint.motor_domain_mask if hasattr(blueprint, 'motor_domain_mask') and np.any(~blueprint.motor_domain_mask) else np.ones(len(env.domain_d_serine), dtype=bool)
+            mean_dser = float(np.mean(env.domain_d_serine[non_motor]))
+        else:
+            mean_dser = 0.35
+        o_syn_vis = (mean_dser / (mean_dser + 0.35)) / (1.0 + 0.65 * max(0.0, mean_dser - 1.25))
+        mean_bcm_theta = max(0.06, min(0.42, 0.14 + 0.24 * (0.50 - o_syn_vis)))
         s_mean = max(0.0, float(np.mean(env.serotonin))) if hasattr(env, 'serotonin') else 0.30
         g_1a = float(env.physio_dna[24]) if (hasattr(env, 'physio_dna') and len(env.physio_dna) > 24 and env.physio_dna[24] > 0.0) else 1.0
         g_2a = float(env.physio_dna[25]) if (hasattr(env, 'physio_dna') and len(env.physio_dna) > 25 and env.physio_dna[25] > 0.0) else 1.0
@@ -1837,6 +1846,8 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     coping_mode = "ACTIVE 2A/REBUS" if occ_2a > 0.35 else ("PASSIVE 1A" if occ_1a > 0.25 else "BASAL")
     coping_col = (255, 130, 90) if occ_2a > 0.35 else (130, 220, 255)
     dash_surface.blit(small_font.render(f"5-HT1A:{occ_1a:.2f} | 5-HT2A:{occ_2a:.2f} [{coping_mode}]", True, coping_col), (r_x, 588))
+    dser_col = (120, 250, 195) if mean_dser >= 0.45 else ((255, 185, 100) if mean_dser < 0.20 else (180, 225, 210))
+    dash_surface.blit(small_font.render(f"Glial D-Ser:{mean_dser:.2f} | BCM θm:{mean_bcm_theta:.2f}", True, dser_col), (r_x, 608))
 
     # Panel 3: MOTOR HUB
     p3_rect = pygame.Rect(10, 674, width - 20, 296)
@@ -2156,6 +2167,7 @@ def run_main_visualizer():
       Serotonin    : {se:.3f} (5-HT1A:{(se/(se+0.22))*max(0.20, 1.0-0.65*((se*se)/(se*se+1.8225))):.2f} | 5-HT2A:{(se*se)/(se*se+1.8225):.2f})
       Norepinephrine:{ne:.3f} (Panic/Vasomotion)
       2-AG / Astro : 2-AG Mean/Max: {np.mean(env.ecb_2ag):.3f}/{np.max(env.ecb_2ag):.3f} | IP3 Mean: {np.mean(env.domain_ip3):.3f} | Lactate Mean: {np.mean(env.domain_lactate):.3f}
+      D-Ser / Gly  : D-Ser Mean/Max: {np.mean(env.domain_d_serine):.3f}/{np.max(env.domain_d_serine):.3f} | Glycine Mean: {np.mean(env.domain_glycine):.3f}
       LHb Anti-Rwd : V_expect: {env.lhb_state[0]:.3f} | h_T: {env.lhb_state[1]:.3f} | R_recent: {env.lhb_state[2]:.3f} | [K+]o Min/Max: {np.min(env.domain_potassium):.2f}/{np.max(env.domain_potassium):.2f} mM
     """
                     f.write(log_str)

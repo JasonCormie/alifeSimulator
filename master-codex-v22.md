@@ -595,3 +595,15 @@ To eliminate the severe Euclidean wire length penalties inherent in flattening m
   - Instantiates $N$ candidate lineage seeds, generates their initial neuro-anatomy and distance buffers, runs a zero-allocation baseline triathlon, and evaluates structural connectivity metrics (synapse count, sparsity, CPG-to-motor 2-hop pathways, sensory-to-motor reachability).
   - Reports an ranked leaderboard, allowing selection of biologically viable seeds before committing multi-hour evolutionary compute.
 
+---
+
+## **Part 17: Tripartite Astrocytic D-Serine Co-Agonism & BCM Metaplasticity**
+
+### **17.1 Glycolytic `PHGDH` Coupling & Dual-Pool Serine Shuttle**
+* **Astrocytic Metabolic Monopoly (`PHGDH`):** De novo L-serine synthesis branches off astrocytic glycolysis (`stomach` glucose + `domain_lactate` ANLS), coupling cerebral energy status directly to NMDAR co-agonist availability (**Gene 26: `Serine Shuttle Gain`**, `physio_dna[26]`).
+* **Tonic Neuronal `Asc-1` vs. Phasic Astrocytic `SNARE` Release:** Basal D-serine sustains resting transmission and sculpts juvenile $\text{GluN2B} \rightarrow \text{GluN2A}$ maturation (`dom_nr2a`), while wakefulness neuromodulators ($\text{ACh}$, $\text{NE}$, $\text{DA}$, $\text{5-HT}_{2\text{A}}$, $\text{CB}_1/\text{IP}_3$) gate bell-shaped theta-tuned ($\nu_\theta \approx 0.22$) astrocytic `SNARE` D-serine release (`domain_d_serine`, synced across Connexin 43 gap junctions in `syncytium_step`).
+
+### **17.2 Subcellular `GlyT1` Segregation, Regional `DAAO` & BCM Sliding Threshold**
+* **Subcellular Segregation & Inverted-U `GluN2A` Brake:** Perisynaptic $\text{GlyT1}$ (**Gene 27: `DAAO / GlyT1 Gate`**, `physio_dna[27]`) maintains low synaptic glycine (`domain_glycine`), segregating synaptic $\text{GluN1/GluN2A}$ D-serine LTP from extrasynaptic $\text{GluN1/GluN2B}$ glycine-assisted homosynaptic **BCM-LTD**. Supraphysiological D-serine ($> 1.25$) engages competitive antagonism at the mature $\text{GluN2A}$ glutamate pocket.
+* **Regional Catabolism & Hypothalamic PAP Withdrawal:** Forebrain/DG/retinal domains maintain low $\text{DAAO}$ for cognitive plasticity and `abGC` spine capture, whereas adult hindbrain/CPG domains express high peroxisomal $\text{DAAO}$ (with spinal D-serine restraining CPG burst frequency without reducing amplitude). Under severe cramp/starvation challenge, hypothalamic `INTERO` astrocytes undergo SON-like reversible PAP retraction (`3.5x` D-serine escape), shifting $\theta_m(d)$ rightward from LTP toward LTD.
+
