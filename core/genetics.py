@@ -97,7 +97,8 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
     for node in new_nodes:
         my_sign = existing_signs[node]
         b_type = int(blueprint.node_biophysics_type[node]) if hasattr(blueprint, 'node_biophysics_type') else 0
-        is_myelinated_wm = (blueprint.neuron_type[node] == 1) and (b_type != 1)
+        # Unmyelinated intra-card axons (photoreceptors b_type 1, cerebellar parallel fibres b_type 10) pay no WM tax
+        is_myelinated_wm = (blueprint.neuron_type[node] == 1) and (b_type not in (1, 10))
         d_row = dist_2d[node, :]
 
         if node in sensory_set:
@@ -122,7 +123,7 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
         for old_n in old_nodes:
             old_sign = existing_signs[old_n]
             old_btype = int(blueprint.node_biophysics_type[old_n]) if hasattr(blueprint, 'node_biophysics_type') else 0
-            old_myelinated = (blueprint.neuron_type[old_n] == 1) and (old_btype != 1)
+            old_myelinated = (blueprint.neuron_type[old_n] == 1) and (old_btype not in (1, 10))
             d_sub = dist_2d[old_n, new_nodes]
             p_in = (0.35 / (1.0 + 0.08 * (d_sub * d_sub))) if old_myelinated else 0.35
             mags_in = rng.uniform(0.02, 0.10, len(new_nodes))
@@ -217,7 +218,7 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     if len(dormant_indices) > 0:
         src_nodes = dormant_indices // blueprint.num_neurons
         if hasattr(blueprint, 'node_biophysics_type'):
-            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1) & (blueprint.node_biophysics_type[src_nodes] != 1)
+            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1) & (blueprint.node_biophysics_type[src_nodes] != 1) & (blueprint.node_biophysics_type[src_nodes] != 10)
         else:
             is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1)
         d_dorm = blueprint.distance_buffer[dormant_indices]

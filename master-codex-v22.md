@@ -607,3 +607,36 @@ To eliminate the severe Euclidean wire length penalties inherent in flattening m
 * **Subcellular Segregation & Inverted-U `GluN2A` Brake:** Perisynaptic $\text{GlyT1}$ (**Gene 27: `DAAO / GlyT1 Gate`**, `physio_dna[27]`) maintains low synaptic glycine (`domain_glycine`), segregating synaptic $\text{GluN1/GluN2A}$ D-serine LTP from extrasynaptic $\text{GluN1/GluN2B}$ glycine-assisted homosynaptic **BCM-LTD**. Supraphysiological D-serine ($> 1.25$) engages competitive antagonism at the mature $\text{GluN2A}$ glutamate pocket.
 * **Regional Catabolism & Hypothalamic PAP Withdrawal:** Forebrain/DG/retinal domains maintain low $\text{DAAO}$ for cognitive plasticity and `abGC` spine capture, whereas adult hindbrain/CPG domains express high peroxisomal $\text{DAAO}$ (with spinal D-serine restraining CPG burst frequency without reducing amplitude). Under severe cramp/starvation challenge, hypothalamic `INTERO` astrocytes undergo SON-like reversible PAP retraction (`3.5x` D-serine escape), shifting $\theta_m(d)$ rightward from LTP toward LTD.
 
+## **Part 18: Cerebellar Predictive Forward Model & Motor Reafference Cancellation (`CARD_CB`)**
+
+### **18.1 5-Card 2.5D Laminar Microcomplex (`CARD_CB`) Architecture**
+* **Chassis & Slot Bus Topology:** Integrated as a vertical $16 \times 4$ Laminar Daughtercard (`CARD_CB`, 64 nodes: `1024..1087`) seated into the Motherboard **South 16-Pin Connector Bus** ($Y=15.0$). Unlocks starting at **Tier 2** (`PHASE 2: BUMPER CARS`).
+* **Laminar Partitioning & Biophysics Profiles:**
+  * `CB_NUCLEI_IO` (`1024..1039`): Houses Deep Cerebellar & Vestibular Nuclei comparators (Profile 12: `DCN_VESTIBULAR_COMPARATOR`, $+1.0$ glutamatergic) and primary interoceptive sensory transducers (`VESTIB_PROPRIO_L/R` at 1030/1033 and `IO_CLIMBING_L/R` at 1029/1034, Profile 0 LIF).
+  * `CB_GRANULAR_UBC` (`1040..1055`): Granular unipolar brush cell temporal basis (Profile 10: `UBC_GRANULE_BASIS`, $+1.0$ glutamatergic) with high $nNOS$ expression ($1.4\times$).
+  * `CB_PURKINJE_PLCB4` (`1056..1071`): Lateralized $PLC\beta4^+$ Purkinje projection neurons (Profile 11: `PURKINJE_DUAL_SPIKE`, strictly $-1.0$ GABAergic) with high heterosynaptic LTD sensitivity.
+  * `CB_PURKINJE_ALDOC` (`1072..1087`): Lateralized $Aldoc^+$ / Zebrin II+ Purkinje projection neurons (Profile 11, $-1.0$ GABAergic) with high perisynaptic $EAAT4$ glutamate uptake and LTD resistance.
+* **Microservice Partition:** Assigned to `CEREBELLAR_CORTEX` partition (`nodes: [1024, 1087]`, `ipc_port: 5559`).
+
+### **18.2 Kinematic Forward Model, Sensory Prediction Error ($SPE$) & Proprioceptive Match ($M_{\text{prop}}$)**
+* **Realized Kinematics vs. Motor Efference Copy:** `fast_physics_step` samples true agent body displacement $(v_{\text{real}}, \omega_{\text{real}})$ vs commanded locomotor drive $(v_{\text{cmd}}, \omega_{\text{cmd}})$.
+* **Proprioceptive Match Metric ($M_{\text{prop}}$):**
+  $$M_{\text{prop}} = \max\left(0.0, 1.0 - 0.70 \cdot \frac{|v_{\text{cmd}} - v_{\text{real}}|}{\max(1.0, v_{\text{cmd}})} - 0.30 \cdot \frac{|\omega_{\text{cmd}} - \omega_{\text{real}}|}{\max(0.2, |\omega_{\text{cmd}}| + 0.1)}\right)$$
+* **Predictive Reafference Cancellation ($C_{\text{cb}}$):** Gated by **Gene 28: `Cerebellar Forward Gain`** (`physio_dna[28]`):
+  $$C_{\text{cb}} = \min(0.85, \text{Gain} \cdot \bar{\text{DCN}}_{\text{pred}} \cdot M_{\text{prop}})$$
+  Cancels self-generated optical slip on superficial looming detectors (`SC_WFV_LOOMING`, Profile 6) and cancels expected vestibular acceleration on deep cerebellar nuclei (`DCN_VESTIBULAR_COMPARATOR`, Profile 12) while preserving external retinal threats and collision forces.
+* **Immediate Decoupling on Obstacle / Wall Collision:** When pinned against a wall or barrier ($v_{\text{cmd}} > 0, v_{\text{real}} \approx 0$), $M_{\text{prop}} \to 0$, causing $C_{\text{cb}} \to 0$ instantly. Forward cancellation is withheld, immediately restoring full sensitivity to looming predators and physical obstacles.
+* **Controllability-Gated Agency Update:** Agency accumulation in `lhb_state[2]` is scaled by $(0.15 + 0.85 \cdot M_{\text{prop}})$, preventing false saturation of perceived control when motors stall against obstacles.
+
+### **18.3 Unipolar Brush Cell Temporal Basis & Purkinje Dual-Spike Plasticity**
+* **Distributed Temporal Basis (UBCs):** Alternating ON-UBC ($mGluR1$ slow depolarizing tail decaying across $\sim 20$ frames) and OFF-UBC ($mGluR2 \to GIRK$ hyperpolarizing pause under ambient GABA) transform transient motor inputs into a prolonged spatiotemporal pattern across parallel fibers.
+* **Purkinje Dual-Spike Gating:** Intrinsic high-frequency Simple-Spike pacemaking modulated by PF excitation and MLI GABA vs. all-or-none Climbing Fiber Complex Spikes (CS) triggered by `IO_CLIMBING`. Each CS enforces a $6$-tick refractory lockout (clamping CS rate to $1\text{--}2\text{ Hz}$) and triggers retrograde $2\text{-AG}$ endocannabinoid synthesis (DSE).
+* **Inverted Cerebellar Plasticity (Conjunctive LTD vs. Restorative LTP):**
+  * Conjunctive $PF + CF + nNOS$ activation triggers heterosynaptic LTD:
+    $$\Delta w = -\eta_{\text{CF}} \cdot x_{\text{PF}} \cdot G_{\text{Zebrin}} \cdot \text{NO}$$
+    where $\eta_{\text{CF}} = (\eta_{\text{base}} \cdot 0.15) \cdot \text{Gate}_{\text{CF}}$ (**Gene 29: `Climbing Fiber LTD Gate`**, `physio_dna[29]`).
+  * $PLC\beta4^+$ zones feature $G_{\text{Zebrin}} = 1.35$ (high LTD sensitivity), whereas $Aldoc^+$ / Zebrin II+ zones feature $G_{\text{Zebrin}} = 0.30 / \text{Gate}_{\text{CF}}$ (LTD resistance with rapid $EAAT4$ glutamate clearance).
+  * Solitary PF activation without CS drive produces slow restorative LTP back toward operational baseline ($\sim 0.35$).
+* **Bergmann Glia Syncytium Isolation & Starvation Cross-talk:** Cerebellar Bergmann Glia form an isolated syncytial sub-network. Under normal nutrition ($W_{\text{BG}} = 1.0$), climbing fibers maintain 1-to-1 ipsilateral innervation. Under extreme starvation/metabolic challenge ($W_{\text{BG}} < 0.60$), glial process retraction induces glutamate spillover, allowing climbing fibers to cross-talk to contralateral Purkinje microzones.
+
+

@@ -42,6 +42,8 @@ import json
 #    25   | 5-HT2A Sensory/Plast Gain| Gq/11 apical sensory gain, sAHP relief, astrocyte IP3/D-serine & REBUS
 #    26   | Serine Shuttle Gain      | Astrocytic PHGDH L-serine synthesis & theta-tuned SNARE D-serine release
 #    27   | DAAO / GlyT1 Gate        | Regional peroxisomal DAAO catabolism & perisynaptic GlyT1 glycine clearance
+#    28   | Cerebellar Forward Gain  | Purkinje/DCN forward-model reafference cancellation gain (CARD_CB)
+#    29   | Climbing Fiber LTD Gate  | IO climbing-fibre PF-PC LTD strength & Aldoc+/EAAT4 glutamate sink
 # =====================================================================
 
 PROFILE_MAP = {
@@ -54,8 +56,16 @@ PROFILE_MAP = {
     "SC_WFV_LOOMING": 6,
     "SC_PREMOTOR_VECTOR": 7,
     "SC_FIXATION_OPN": 8,
-    "LHB_ANTIREWARD_BURST": 9
+    "LHB_ANTIREWARD_BURST": 9,
+    "UBC_GRANULE_BASIS": 10,
+    "PURKINJE_DUAL_SPIKE": 11,
+    "DCN_VESTIBULAR_COMPARATOR": 12
 }
+
+# Neurons 0..LEGACY_BASE_NEURONS-1 are the original 4-card brain. Topology RNG draws for this
+# block are always performed first so that adding daughtercards above it (e.g. CARD_CB 1024..1087)
+# never perturbs Dale's signs / neuron types of existing lineages.
+LEGACY_BASE_NEURONS = 1024
 
 class OrganismBlueprint:
     """Base blueprint for an Artificial Life entity."""
@@ -94,9 +104,12 @@ class OrganismBlueprint:
         # ---> DYNAMIC RETINA EXPANSION <---
         # Epithalamic Lateral Habenula hubs (LHB_LATERAL, LHB_MEDIAL) are integrative subcortical nuclei
         # that receive convergent network afferents rather than peripheral sensory transducers.
+        # Inferior Olive climbing-fibre hubs (IO_CLIMBING_*) are likewise integrative comparators
+        # (they receive kinematic SPE drive AND nucleo-olivary DCN inhibition), so they are excluded.
         self.sensory_and_cpg_nodes = [
             self.resolve_node_id(v) for k, v in intero.items()
-            if self.resolve_node_id(v) >= 0 and not str(k).upper().startswith("LHB_")
+            if self.resolve_node_id(v) >= 0
+            and not str(k).upper().startswith(("LHB_", "IO_CLIMBING_", "VESTIB_PROPRIO_"))
         ]
         for name, idx_val in sensory.items():
             idx = self.resolve_node_id(idx_val)
@@ -106,6 +119,11 @@ class OrganismBlueprint:
                     self.sensory_and_cpg_nodes.extend(range(idx, idx + 64))
                 else:
                     self.sensory_and_cpg_nodes.append(idx)
+        # Vestibular / proprioceptive primary afferents (CARD_CB) are true transducers; appended last
+        # so the ordering of every pre-existing sensory node is unchanged.
+        for k, v in intero.items():
+            if str(k).upper().startswith("VESTIB_PROPRIO_") and self.resolve_node_id(v) >= 0:
+                self.sensory_and_cpg_nodes.append(self.resolve_node_id(v))
 
         # Dynamic Reflex Sensors detection (Pain / Touch bypasses the brain)
         detected_reflex = []
@@ -167,6 +185,14 @@ class OrganismBlueprint:
         self.idx_scn = self.resolve_node_id(intero.get("SCN_CLOCK", 43))
         self.idx_lhb_lateral = self.resolve_node_id(intero.get("LHB_LATERAL", -1))
         self.idx_lhb_medial = self.resolve_node_id(intero.get("LHB_MEDIAL", -1))
+        # Cerebellar forward-model hubs (CARD_CB); -1 on blueprints without a cerebellum
+        self.idx_io_climbing_l = self.resolve_node_id(intero.get("IO_CLIMBING_L", -1))
+        self.idx_io_climbing_r = self.resolve_node_id(intero.get("IO_CLIMBING_R", -1))
+        self.idx_vestib_proprio_l = self.resolve_node_id(intero.get("VESTIB_PROPRIO_L", -1))
+        self.idx_vestib_proprio_r = self.resolve_node_id(intero.get("VESTIB_PROPRIO_R", -1))
+        for _attr in ("idx_io_climbing_l", "idx_io_climbing_r", "idx_vestib_proprio_l", "idx_vestib_proprio_r"):
+            if not (0 <= getattr(self, _attr) < self.num_neurons):
+                setattr(self, _attr, -1)
 
         self.idx_eye_l = self.resolve_node_id(sensory.get("EYE_L", 25))
         self.idx_eye_r = self.resolve_node_id(sensory.get("EYE_R", 33))
@@ -322,6 +348,13 @@ class OrganismBlueprint:
         for n_lhb in (self.idx_lhb_lateral, self.idx_lhb_medial):
             if 0 <= n_lhb < self.num_neurons:
                 self.node_biophysics_type[n_lhb] = id_lhb
+
+        # Inferior Olive climbing-fibre hubs and vestibular/proprioceptive afferents on CARD_CB
+        # are canonical LIF nodes driven directly by the kinematic forward-model comparator.
+        for n_cb_hub in (self.idx_io_climbing_l, self.idx_io_climbing_r,
+                         self.idx_vestib_proprio_l, self.idx_vestib_proprio_r):
+            if 0 <= n_cb_hub < self.num_neurons:
+                self.node_biophysics_type[n_cb_hub] = 0
                     
 
 
@@ -357,11 +390,17 @@ class OrganismBlueprint:
         topology_rng = np.random.RandomState(self.topology_seed)
 
         special_nodes = set(self.sensory_and_cpg_nodes + self.motor_nodes)
-        for i in range(self.num_neurons):
+        # Legacy block (0..1023) draws first; nodes above it (daughtercard extensions) are assigned
+        # deterministically after the Dale's-sign draws so existing lineages stay bit-identical.
+        self.legacy_base_neurons = min(self.num_neurons, LEGACY_BASE_NEURONS)
+        for i in range(self.legacy_base_neurons):
             if i in special_nodes or topology_rng.rand() < 0.15:
                 self.neuron_type[i] = 1
             else:
                 self.neuron_type[i] = 0
+        # Cerebellar card cells (UBC/GrC, Purkinje, DCN/VO, IO) are all projection-class neurons
+        for i in range(self.legacy_base_neurons, self.num_neurons):
+            self.neuron_type[i] = 1
 
         self.distance_buffer = self._build_distance_buffer(species_data)
 
@@ -538,11 +577,31 @@ class OrganismBlueprint:
             if in_vis_part or has_vis_type or has_vis_name or has_eye_node:
                 self.visual_domains_mask[d] = True
 
+        # 6c. Cerebellar (CARD_CB) domain masks: any domain containing UBC/GrC, Purkinje or DCN cells,
+        # and the Aldoc+/Zebrin II+ (high EAAT4, LTD-resistant) Purkinje zone.
+        id_ubc = PROFILE_MAP.get("UBC_GRANULE_BASIS", 10)
+        id_pc = PROFILE_MAP.get("PURKINJE_DUAL_SPIKE", 11)
+        id_dcn = PROFILE_MAP.get("DCN_VESTIBULAR_COMPARATOR", 12)
+        self.cerebellar_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        self.aldoc_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            if any(self.node_biophysics_type[n] in (id_ubc, id_pc, id_dcn) for n in d_nodes):
+                self.cerebellar_domains_mask[d] = True
+                d_label = (self.domain_labels[d] if d < len(self.domain_labels) else "").upper()
+                if "ALDOC" in d_label or "ZEBRIN" in d_label:
+                    self.aldoc_domains_mask[d] = True
+        self.has_cerebellum = bool(np.any(self.cerebellar_domains_mask))
+
         # Dynamic Dale's Principle
         self.node_signs = np.ones(self.num_neurons, dtype=np.float64)
-        for i in range(self.num_neurons):
+        for i in range(self.legacy_base_neurons):
             if self.neuron_type[i] == 0 and topology_rng.rand() < 0.30:
                 self.node_signs[i] = -1.0
+        # Cerebellar cellular identity: Purkinje cells are obligatorily GABAergic (-1);
+        # UBC/GrC, DCN/VO, IO and vestibular afferents are glutamatergic (+1).
+        id_purkinje = PROFILE_MAP.get("PURKINJE_DUAL_SPIKE", 11)
+        for i in range(self.legacy_base_neurons, self.num_neurons):
+            self.node_signs[i] = -1.0 if self.node_biophysics_type[i] == id_purkinje else 1.0
 
         # Epithalamic Lateral Habenula hubs (LHB_LATERAL, LHB_MEDIAL) are long-range VGLUT2+
         # glutamatergic projection neurons (fasciculus retroflexus / stria medullaris)
@@ -623,18 +682,18 @@ class OrganismBlueprint:
 
     def _build_genome_bounds(self):
         """
-        Defines the 28-gene Unified Genome boundaries.
-        Indices 0..27:
+        Defines the 30-gene Unified Genome boundaries.
+        Indices 0..29:
           0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
           5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
          10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
          15: Neuro Demand   16: GABA Fear      17: Hunger Veto    18: Embryonic Dur  19: Juvenile Dur
          20: 2-AG Synth     21: MAGL Decay     22: LHb Omission   23: RMTg Brake     24: 5-HT1A Gain
-         25: 5-HT2A Gain    26: Serine Shuttle 27: DAAO/GlyT1 Gate
+         25: 5-HT2A Gain    26: Serine Shuttle 27: DAAO/GlyT1 Gate 28: CB Fwd Gain   29: CF LTD/EAAT4
         """
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00], dtype=np.float64)
+        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -799,7 +858,12 @@ class OrganismBlueprint:
         # Motherboard slots (WEST, EAST, NORTH). No mid-air cables or traces exist between daughtercards.
         # All inter-card communication must route through the Motherboard chassis.
         if hasattr(self, 'node_card_ids') and len(self.node_card_ids) == self.num_neurons:
-            daughtercards = ["CARD_VIS_L", "CARD_VIS_R", "CARD_COG_DG"]
+            # v10+ PCI daughtercards (CARD_*) are air-gapped from each other; legacy v8/v9 boards
+            # (HIPPOCAMPUS / OPTIC_TECTUM) retain their original unconstrained wiring.
+            daughtercards = ["CARD_VIS_L", "CARD_VIS_R", "CARD_COG_DG", "CARD_CB"]
+            for c_name in getattr(self, 'daughterboards', {}).keys():
+                if str(c_name).startswith("CARD_") and c_name not in daughtercards:
+                    daughtercards.append(c_name)
             for i, c1 in enumerate(daughtercards):
                 c1_nodes = [n for n, cid in enumerate(self.node_card_ids) if cid == c1]
                 if not c1_nodes:
@@ -856,6 +920,59 @@ class OrganismBlueprint:
             if 0 <= self.idx_lhb_medial < self.num_neurons and 0 <= self.idx_lhb_lateral < self.num_neurons:
                 mask[self.idx_lhb_medial, self.idx_lhb_lateral] = 1.0
                 mask[self.idx_lhb_lateral, self.idx_lhb_medial] = 0.0
+
+        # 13. Cerebellar Corticonuclear Microcomplex & 1-to-1 Ipsilateral Climbing-Fibre Mono-Innervation
+        # - UBC/GrC (Type 10): parallel fibres project only to UBC/GrC and Purkinje cells (no CF / motor input)
+        # - Purkinje (Type 11): sole output of the cerebellar cortex -> DCN/VO (Type 12) and fastigial->OPN (SOMA1);
+        #   inputs restricted to parallel fibres and the ipsilateral Inferior Olive climbing fibre
+        # - IO_CLIMBING_L/R: project strictly to ipsilateral (x < 8 / x >= 8) Purkinje + DCN, never to/from motors
+        # - DCN/VO (Type 12): no direct neuromuscular access (must route via premotor GEN3 / PULSE / SOMA1 / relays)
+        id_ubc = PROFILE_MAP.get("UBC_GRANULE_BASIS", 10)
+        id_pc = PROFILE_MAP.get("PURKINJE_DUAL_SPIKE", 11)
+        id_dcn = PROFILE_MAP.get("DCN_VESTIBULAR_COMPARATOR", 12)
+        ubc_nodes = np.where(self.node_biophysics_type == id_ubc)[0]
+        pc_nodes = np.where(self.node_biophysics_type == id_pc)[0]
+        dcn_nodes = np.where(self.node_biophysics_type == id_dcn)[0]
+        io_nodes = [n for n in (self.idx_io_climbing_l, self.idx_io_climbing_r) if 0 <= n < self.num_neurons]
+        if len(ubc_nodes) > 0 or len(pc_nodes) > 0 or len(dcn_nodes) > 0:
+            all_nodes = np.arange(self.num_neurons)
+            x_col = self.node_coords_3d[:, 0] if hasattr(self, 'node_coords_3d') else np.zeros(self.num_neurons)
+
+            if len(ubc_nodes) > 0:
+                pf_targets = np.concatenate([ubc_nodes, pc_nodes]).astype(np.int64)
+                non_pf_targets = np.setdiff1d(all_nodes, pf_targets)
+                mask[np.ix_(ubc_nodes, non_pf_targets)] = 0.0
+                if len(io_nodes) > 0:
+                    mask[np.ix_(io_nodes, ubc_nodes)] = 0.0
+                if len(self.motor_nodes) > 0:
+                    mask[np.ix_(self.motor_nodes, ubc_nodes)] = 0.0
+
+            if len(pc_nodes) > 0:
+                soma1_nodes = np.array(self.named_domains.get("SOMA1", []), dtype=np.int64)
+                pc_targets = np.concatenate([dcn_nodes, soma1_nodes]).astype(np.int64)
+                non_pc_targets = np.setdiff1d(all_nodes, pc_targets)
+                mask[np.ix_(pc_nodes, non_pc_targets)] = 0.0
+                non_pc_sources = np.setdiff1d(all_nodes, np.concatenate([ubc_nodes, np.array(io_nodes, dtype=np.int64)]))
+                mask[np.ix_(non_pc_sources, pc_nodes)] = 0.0
+
+            olivary_targets = np.concatenate([pc_nodes, dcn_nodes]).astype(np.int64)
+            for io_n, is_left in ((self.idx_io_climbing_l, True), (self.idx_io_climbing_r, False)):
+                if not (0 <= io_n < self.num_neurons):
+                    continue
+                if is_left:
+                    ipsi = olivary_targets[x_col[olivary_targets] < 8.0] if len(olivary_targets) > 0 else olivary_targets
+                else:
+                    ipsi = olivary_targets[x_col[olivary_targets] >= 8.0] if len(olivary_targets) > 0 else olivary_targets
+                saved = mask[io_n, ipsi].copy() if len(ipsi) > 0 else None
+                mask[io_n, :] = 0.0
+                if saved is not None:
+                    mask[io_n, ipsi] = saved
+                if len(self.motor_nodes) > 0:
+                    mask[self.motor_nodes, io_n] = 0.0
+
+            if len(dcn_nodes) > 0 and len(self.motor_nodes) > 0:
+                mask[np.ix_(dcn_nodes, self.motor_nodes)] = 0.0
+            np.fill_diagonal(mask, 0.0)
 
         return mask.flatten()
 
@@ -1037,17 +1154,21 @@ class OrganismBlueprint:
                 return all(motor_bounds[0] <= n <= motor_bounds[1] for n in nodes)
             return False
 
+        cb_mask = getattr(self, 'cerebellar_domains_mask', None)
+
         for d1 in range(self.num_domains):
             nodes1 = self.astrocyte_domains[d1] if d1 < len(self.astrocyte_domains) else []
             is_retina1 = any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in nodes1) if len(nodes1) > 0 else False
             is_hippo1 = any(self.node_biophysics_type[n] in (id_dg, id_hilar) for n in nodes1) if len(nodes1) > 0 else False
             is_cpg1 = any(self.node_biophysics_type[n] == id_cpg for n in nodes1) if len(nodes1) > 0 else False
+            is_cb1 = bool(cb_mask[d1]) if cb_mask is not None and d1 < len(cb_mask) else False
 
             for d2 in range(d1 + 1, self.num_domains):
                 nodes2 = self.astrocyte_domains[d2] if d2 < len(self.astrocyte_domains) else []
                 is_retina2 = any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in nodes2) if len(nodes2) > 0 else False
                 is_hippo2 = any(self.node_biophysics_type[n] in (id_dg, id_hilar) for n in nodes2) if len(nodes2) > 0 else False
                 is_cpg2 = any(self.node_biophysics_type[n] == id_cpg for n in nodes2) if len(nodes2) > 0 else False
+                is_cb2 = bool(cb_mask[d2]) if cb_mask is not None and d2 < len(cb_mask) else False
 
                 # 1. Müller Glia: Retinal partition insulated from non-retinal syncytial diffusion
                 if is_retina1 != is_retina2:
@@ -1055,6 +1176,10 @@ class OrganismBlueprint:
 
                 # 2. Hippocampal Glia Limitans: Hippocampal partition (DG & Hilus) insulated from non-hippocampal diffusion
                 if is_hippo1 != is_hippo2:
+                    continue
+
+                # 2b. Bergmann Glia: cerebellar (CARD_CB) syncytium insulated from extra-cerebellar diffusion
+                if is_cb1 != is_cb2:
                     continue
 
                 # 3. Locomotor Glial Barrier: CPG oscillator insulated from non-motor domains
@@ -1099,7 +1224,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 28-gene physiological alleles."""
+        """Returns descriptive human labels for the 30-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -1128,6 +1253,8 @@ class OrganismBlueprint:
             "5-HT1A Impulse Gain",
             "5-HT2A Sensory/Plast Gain",
             "Serine Shuttle Gain",
-            "DAAO / GlyT1 Gate"
+            "DAAO / GlyT1 Gate",
+            "Cerebellar Forward Gain",
+            "Climbing Fiber LTD / EAAT4 Gate"
         ]
         return gene_names

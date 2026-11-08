@@ -21,32 +21,34 @@ V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v10.json")
 
 
 def test_v10_blueprint_loading_and_partitions():
-    """Verify JSON structure, 1024 node accounting, and microservice partitions."""
+    """Verify JSON structure, 1088 node accounting, and microservice partitions."""
     print("\n--- Test 1: Blueprint Loading & Microservice Partitions ---")
     assert os.path.exists(V10_PATH), f"File not found: {V10_PATH}"
 
     bp = OrganismBlueprint(V10_PATH)
-    assert bp.num_neurons == 1024, f"Expected 1024 neurons, got {bp.num_neurons}"
+    assert bp.num_neurons == 1088, f"Expected 1088 neurons, got {bp.num_neurons}"
 
     total_domain_nodes = sum(len(d) for d in bp.astrocyte_domains)
-    assert total_domain_nodes == 1024, f"Astrocyte domain accounting mismatch: {total_domain_nodes} != 1024"
+    assert total_domain_nodes == 1088, f"Astrocyte domain accounting mismatch: {total_domain_nodes} != 1088"
 
     partitions = bp.raw_json.get("microservice_partitions", {})
     assert "VISUAL_CORTEX" in partitions
     assert "COGNITIVE_CORE" in partitions
     assert "MOTOR_HUB" in partitions
+    assert "CEREBELLAR_CORTEX" in partitions
 
     assert partitions["VISUAL_CORTEX"]["nodes"] == [0, 511]
     assert partitions["COGNITIVE_CORE"]["nodes"] == [512, 863]
     assert partitions["MOTOR_HUB"]["nodes"] == [864, 1023]
+    assert partitions["CEREBELLAR_CORTEX"]["nodes"] == [1024, 1087]
 
-    print("  ✅ Perfect 1024-node partition accounting across all 22 astrocyte domains.")
-    print("  ✅ Microservice bounds strictly respected: VISUAL [0..511], COGNITIVE [512..863], MOTOR [864..1023].")
+    print("  ✅ Perfect 1088-node partition accounting across all 31 astrocyte domains.")
+    print("  ✅ Microservice bounds strictly respected: VISUAL [0..511], COGNITIVE [512..863], MOTOR [864..1023], CEREBELLAR [1024..1087].")
 
 
 def test_v10_4card_topology_and_slot_buses():
-    """Verify 4-card 2.5D coordinate mapping and 16-pin connector buses."""
-    print("\n--- Test 2: Full 4-Card 2.5D Topology & 16-Pin Slot Buses ---")
+    """Verify 5-card 2.5D coordinate mapping and 16-pin connector buses."""
+    print("\n--- Test 2: Full 5-Card 2.5D Topology & 16-Pin Slot Buses ---")
     bp = OrganismBlueprint(V10_PATH)
 
     # Check card assignments
@@ -59,6 +61,7 @@ def test_v10_4card_topology_and_slot_buses():
     assert card_counts["CARD_VIS_R"] == 256, f"Expected 256 nodes on CARD_VIS_R, got {card_counts.get('CARD_VIS_R')}"
     assert card_counts["CARD_COG_DG"] == 256, f"Expected 256 nodes on CARD_COG_DG, got {card_counts.get('CARD_COG_DG')}"
     assert card_counts["MOTHERBOARD"] == 256, f"Expected 256 nodes on MOTHERBOARD, got {card_counts.get('MOTHERBOARD')}"
+    assert card_counts["CARD_CB"] == 64, f"Expected 64 nodes on CARD_CB, got {card_counts.get('CARD_CB')}"
 
     # Verify West 16-Pin Bus on CARD_VIS_L (Nodes 0..255)
     # Slot coords must be [0.0, c] where c in [0..15]
@@ -102,15 +105,25 @@ def test_v10_4card_topology_and_slot_buses():
         assert bp.node_slot_coords[n, 0] == x
         assert bp.node_slot_coords[n, 1] == y
 
-    print("  ✅ All 4 boards (256 nodes each) correctly mapped in 3D and slot coordinates.")
-    print("  ✅ West (X=0), East (X=15), and North (Y=0) 16-pin connector buses verified.")
+    # Verify South 16-Pin Bus on CARD_CB (Nodes 1024..1087)
+    # Slot coords must be [c, 15.0] where c in [0..15]
+    for n in range(1024, 1088):
+        c = float((n - 1024) % 16)
+        assert bp.node_slot_coords[n, 0] == c, f"Node {n} slot X must be {c}"
+        assert bp.node_slot_coords[n, 1] == 15.0, f"Node {n} slot Y must be 15.0 (South Bus)"
+        assert bp.node_coords_3d[n, 0] == c, f"Node {n} 3D X must be {c}"
+        assert bp.node_coords_3d[n, 1] == 15.0, f"Node {n} 3D Y must be 15.0 (South Wall)"
+        assert bp.node_coords_3d[n, 2] >= 1.0, f"Node {n} 3D Z must be >= 1.0 on vertical card"
+
+    print("  ✅ All 5 boards (4x256 + 1x64 nodes) correctly mapped in 3D and slot coordinates.")
+    print("  ✅ West (X=0), East (X=15), North (Y=0), and South (Y=15) 16-pin connector buses verified.")
 
 
 def test_v10_distance_buffer_and_motherboard_compaction():
     """Verify pairwise distance buffer, anti-tunneling metric, and motherboard compaction."""
     print("\n--- Test 3: Distance Buffer & Motherboard Compaction ---")
     bp = OrganismBlueprint(V10_PATH)
-    dist_mat = bp.distance_buffer.reshape((1024, 1024))
+    dist_mat = bp.distance_buffer.reshape((bp.num_neurons, bp.num_neurons))
 
     # Motherboard maximum distance
     mb_dists = []
@@ -140,7 +153,7 @@ def test_v10_blood_brain_barrier_and_syncytium():
     """Verify BBB insulation rules, corollary discharge, and astrocytic syncytium."""
     print("\n--- Test 4: Blood-Brain Barrier & Syncytium Integrity ---")
     bp = OrganismBlueprint(V10_PATH)
-    mask = bp.flat_anatomy_mask.reshape((1024, 1024))
+    mask = bp.flat_anatomy_mask.reshape((bp.num_neurons, bp.num_neurons))
 
     # 1. Interocular Retinal Insulation
     ret_l = bp.named_domains["RETINA_L"]
@@ -193,13 +206,45 @@ def test_v10_blood_brain_barrier_and_syncytium():
     vis_l_nodes = [n for n, cid in enumerate(bp.node_card_ids) if cid == "CARD_VIS_L"]
     vis_r_nodes = [n for n, cid in enumerate(bp.node_card_ids) if cid == "CARD_VIS_R"]
     cog_nodes = [n for n, cid in enumerate(bp.node_card_ids) if cid == "CARD_COG_DG"]
-    assert np.all(mask[np.ix_(vis_l_nodes, vis_r_nodes)] == 0.0), "CARD_VIS_L must not project directly to CARD_VIS_R!"
-    assert np.all(mask[np.ix_(vis_r_nodes, vis_l_nodes)] == 0.0), "CARD_VIS_R must not project directly to CARD_VIS_L!"
-    assert np.all(mask[np.ix_(vis_l_nodes, cog_nodes)] == 0.0), "CARD_VIS_L must not project directly to CARD_COG_DG!"
-    assert np.all(mask[np.ix_(cog_nodes, vis_l_nodes)] == 0.0), "CARD_COG_DG must not project directly to CARD_VIS_L!"
-    assert np.all(mask[np.ix_(vis_r_nodes, cog_nodes)] == 0.0), "CARD_VIS_R must not project directly to CARD_COG_DG!"
-    assert np.all(mask[np.ix_(cog_nodes, vis_r_nodes)] == 0.0), "CARD_COG_DG must not project directly to CARD_VIS_R!"
-    print("  ✅ 2.5D Daughterboard Air-Gap Constraint verified across all 3 daughtercards.")
+    cb_nodes = [n for n, cid in enumerate(bp.node_card_ids) if cid == "CARD_CB"]
+    daughtercards = [
+        (vis_l_nodes, "CARD_VIS_L"),
+        (vis_r_nodes, "CARD_VIS_R"),
+        (cog_nodes, "CARD_COG_DG"),
+        (cb_nodes, "CARD_CB")
+    ]
+    for c1_nodes, c1_name in daughtercards:
+        for c2_nodes, c2_name in daughtercards:
+            if c1_name != c2_name:
+                assert np.all(mask[np.ix_(c1_nodes, c2_nodes)] == 0.0), f"{c1_name} must not project directly to {c2_name}!"
+    print("  ✅ 2.5D Daughterboard Air-Gap Constraint verified across all 4 daughtercards (VIS_L, VIS_R, COG_DG, CARD_CB).")
+
+    # 4b. Cerebellar Corticonuclear Microcomplex (Rule 13)
+    id_ubc = PROFILE_MAP["UBC_GRANULE_BASIS"]
+    id_pc = PROFILE_MAP["PURKINJE_DUAL_SPIKE"]
+    id_dcn = PROFILE_MAP["DCN_VESTIBULAR_COMPARATOR"]
+    ubc_nodes = np.where(bp.node_biophysics_type == id_ubc)[0]
+    pc_nodes = np.where(bp.node_biophysics_type == id_pc)[0]
+    dcn_nodes = np.where(bp.node_biophysics_type == id_dcn)[0]
+
+    # DCN must not project directly to motors
+    assert np.all(mask[np.ix_(dcn_nodes, bp.motor_nodes)] == 0.0), "DCN must NOT project directly to motors!"
+
+    # Purkinje cells can only target DCN or SOMA1
+    soma1_nodes = bp.named_domains.get("SOMA1", [])
+    allowed_pc_targets = set(dcn_nodes.tolist() + soma1_nodes)
+    non_pc_targets = [n for n in range(bp.num_neurons) if n not in allowed_pc_targets]
+    assert np.all(mask[np.ix_(pc_nodes, non_pc_targets)] == 0.0), "Purkinje cells must only target DCN or SOMA1!"
+
+    # IO climbing fibers have 1-to-1 ipsilateral projections
+    io_l = bp.idx_io_climbing_l
+    io_r = bp.idx_io_climbing_r
+    if io_l >= 0 and io_r >= 0:
+        pc_r = [n for n in pc_nodes if bp.node_coords_3d[n, 0] >= 8.0]
+        pc_l = [n for n in pc_nodes if bp.node_coords_3d[n, 0] < 8.0]
+        assert np.all(mask[io_l, pc_r] == 0.0), "Left IO climbing fiber must NOT project to right Purkinje cells!"
+        assert np.all(mask[io_r, pc_l] == 0.0), "Right IO climbing fiber must NOT project to left Purkinje cells!"
+    print("  ✅ Cerebellar Corticonuclear Microcomplex (Rule 13: DCN-motor isolation & IO ipsilateral CF) validated.")
 
     # 5. Somatosensory & Spinal Reflex Shield
     spinal_nodes = []
@@ -226,6 +271,14 @@ def test_v10_blood_brain_barrier_and_syncytium():
     assert bp.syncytium_adjacency[pulse_idx, amygdala_idx] == 0, "PULSE must NOT bridge to AMYGDALA!"
     print("  ✅ PULSE successfully bridged to GEN3_L/R on Motherboard; Locomotor Glial Barrier preserved.")
 
+    # 7. Bergmann Glia syncytium isolation
+    cb_domains = np.where(bp.cerebellar_domains_mask)[0]
+    non_cb_domains = [d for d in range(bp.num_domains) if d not in cb_domains]
+    assert np.all(bp.syncytium_adjacency[np.ix_(cb_domains, non_cb_domains)] == 0), (
+        "Bergmann Glia: cerebellar syncytium must remain strictly isolated from extra-cerebellar domains!"
+    )
+    print("  ✅ Bergmann Glia syncytium isolation barrier confirmed.")
+
 
 def test_v10_end_to_end_simulation():
     """Verify live WormEnvironment execution with species_org_v10.json."""
@@ -239,7 +292,8 @@ def test_v10_end_to_end_simulation():
     dna[bp.synapse_count:] = bp.physio_start.copy()
 
     env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp)
-    assert env.nitric_oxide.shape == (1024,), "nitric_oxide buffer shape mismatch!"
+    assert env.nitric_oxide.shape == (bp.num_neurons,), "nitric_oxide buffer shape mismatch!"
+    assert env.cb_state.shape == (12,), "cb_state buffer shape mismatch!"
 
     print("  Running 30 live environment steps with active physics & brain_step...")
     for frame in range(30):

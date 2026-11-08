@@ -124,7 +124,14 @@ def fast_physics_step(
     lhb_state=None,
     domain_potassium=None,
     domain_d_serine=None,
-    domain_glycine=None
+    domain_glycine=None,
+    cb_state=None,
+    idx_io_climbing_l=-1,
+    idx_io_climbing_r=-1,
+    idx_vestib_proprio_l=-1,
+    idx_vestib_proprio_r=-1,
+    aldoc_domains_mask=None,
+    cerebellar_domains_mask=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -157,6 +164,10 @@ def fast_physics_step(
 
     p_embryo = physio_dna[18]
 
+    prev_worm_x = worm_x[0]
+    prev_worm_y = worm_y[0]
+    prev_worm_angle = worm_angle[0]
+
     (
         is_dead, death_reason_code, meal_triggered,
         touch_l, touch_r, pain_l, pain_r, _unused_bird_attacking,
@@ -179,6 +190,50 @@ def fast_physics_step(
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
         bite_power, has_bite_actuator, physio_dna
     )
+
+    # Kinematic forward-model validation (Realized displacement vs Command):
+    dx_real = worm_x[0] - prev_worm_x
+    dy_real = worm_y[0] - prev_worm_y
+    v_real = math.sqrt(dx_real * dx_real + dy_real * dy_real)
+    d_theta_real = (worm_angle[0] - prev_worm_angle + math.pi) % (2.0 * math.pi) - math.pi
+    omega_real = d_theta_real
+    speed_array[0] = v_real
+
+    v_cmd = (motor_l + motor_r) * 1.5
+    omega_cmd = (motor_l - motor_r) * 0.1
+
+    m_prop = 1.0
+    if cb_state is not None and len(cb_state) >= 12:
+        if v_cmd < 0.01 and v_real < 0.01:
+            m_prop = 1.0
+        else:
+            err_v = abs(v_cmd - v_real) / max(1.0, v_cmd)
+            err_w = abs(omega_cmd - omega_real) / max(0.2, abs(omega_cmd) + 0.1)
+            m_prop = max(0.0, 1.0 - (0.70 * err_v) - (0.30 * err_w))
+
+        if pain_l or pain_r:
+            m_prop = max(0.0, m_prop - 0.30)
+
+        spe_l = max(0.0, (motor_l * 1.5) - (v_real * 0.5)) + (0.5 if pain_l else 0.0)
+        spe_r = max(0.0, (motor_r * 1.5) - (v_real * 0.5)) + (0.5 if pain_r else 0.0)
+
+        cb_state[7] = m_prop
+        cb_state[8] = spe_l
+        cb_state[9] = spe_r
+        cb_state[11] = v_real
+
+        # Drive primary vestibular / proprioceptive afferents (VESTIB_PROPRIO_L/R)
+        if 0 <= idx_vestib_proprio_l < num_neurons and 0 <= idx_vestib_proprio_r < num_neurons:
+            d_cb = node_to_domain[idx_vestib_proprio_l]
+            g_evs = 0.50 + 0.50 * min(1.0, acetylcholine[d_cb])
+            inputs[idx_vestib_proprio_l] = max(inputs[idx_vestib_proprio_l], max(0.0, min(1.0, (v_real * 0.50 - omega_real * 1.50) * g_evs)))
+            inputs[idx_vestib_proprio_r] = max(inputs[idx_vestib_proprio_r], max(0.0, min(1.0, (v_real * 0.50 + omega_real * 1.50) * g_evs)))
+
+        # Drive Inferior Olive climbing fibres (IO_CLIMBING_L/R) with kinematic prediction error
+        if 0 <= idx_io_climbing_l < num_neurons:
+            inputs[idx_io_climbing_l] = max(inputs[idx_io_climbing_l], max(0.0, min(1.5, spe_l)))
+        if 0 <= idx_io_climbing_r < num_neurons:
+            inputs[idx_io_climbing_r] = max(inputs[idx_io_climbing_r], max(0.0, min(1.5, spe_r)))
 
     #inputs[idx_eye_l] = eye_l_activation
     #inputs[idx_eye_r] = eye_r_activation
@@ -289,7 +344,8 @@ def fast_physics_step(
         threat_drive = max(bird_cue, spinothalamic_pain)
         lhb_state[1] = min(1.0, (lhb_state[1] * 0.96) + (0.15 * threat_drive))
         exertion_norm = min(1.0, (abs(motor_l) + abs(motor_r)) * 0.5)
-        lhb_state[2] = min(1.0, (lhb_state[2] * 0.92) + (0.08 * exertion_norm))
+        agency_gain = (0.15 + 0.85 * m_prop) if (cb_state is not None and len(cb_state) >= 12) else 1.0
+        lhb_state[2] = min(1.0, (lhb_state[2] * 0.92) + (0.08 * exertion_norm * agency_gain))
 
     if meal_triggered:
         if satiety_cck is not None:
@@ -350,7 +406,14 @@ def fast_physics_step(
         domain_potassium,
         idx_amygdala_bla,
         domain_d_serine,
-        domain_glycine
+        domain_glycine,
+        cb_state,
+        idx_io_climbing_l,
+        idx_io_climbing_r,
+        idx_vestib_proprio_l,
+        idx_vestib_proprio_r,
+        aldoc_domains_mask,
+        cerebellar_domains_mask
     )
 
     if vlpo_state[0] == 1:
@@ -551,7 +614,14 @@ def run_amortized_headless_kernel(
     idx_lhb_medial=-1,
     lhb_state=None,
     domain_d_serine=None,
-    domain_glycine=None
+    domain_glycine=None,
+    cb_state=None,
+    idx_io_climbing_l=-1,
+    idx_io_climbing_r=-1,
+    idx_vestib_proprio_l=-1,
+    idx_vestib_proprio_r=-1,
+    aldoc_domains_mask=None,
+    cerebellar_domains_mask=None
 ):
     steps_executed = 0
     is_dead = False
@@ -629,7 +699,14 @@ def run_amortized_headless_kernel(
             lhb_state,
             domain_potassium,
             domain_d_serine,
-            domain_glycine
+            domain_glycine,
+            cb_state,
+            idx_io_climbing_l,
+            idx_io_climbing_r,
+            idx_vestib_proprio_l,
+            idx_vestib_proprio_r,
+            aldoc_domains_mask,
+            cerebellar_domains_mask
         )
 
         if meal_triggered:
@@ -748,7 +825,8 @@ class WormEnvironment:
         if env_blueprint is None:
             env_blueprint = EnvironmentBlueprint()
         self.env = env_blueprint
-        self.dna = np.copy(dna)
+        from systems.state_manager import _upgrade_physio_tail_if_compatible
+        self.dna = _upgrade_physio_tail_if_compatible(np.copy(dna), self.blueprint, getattr(self.blueprint, 'dna_length', None))
         self.activations = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.weights = np.abs(self.dna[:blueprint.synapse_count]).copy()
         self.inputs = np.zeros(self.blueprint.num_neurons, dtype=np.float64)      
@@ -772,6 +850,7 @@ class WormEnvironment:
         self.nitric_oxide = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.ecb_2ag = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25], dtype=np.float64)
+        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
         self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
@@ -995,10 +1074,15 @@ class WormEnvironment:
             self.flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
 
         if dna is not None:
-            np.copyto(self.dna[:len(dna)], dna)
+            from systems.state_manager import _upgrade_physio_tail_if_compatible
+            dna = _upgrade_physio_tail_if_compatible(dna, self.blueprint, getattr(self.blueprint, 'dna_length', None))
+            if len(self.dna) != len(dna):
+                self.dna = np.copy(dna)
+            else:
+                np.copyto(self.dna, dna)
             syn_count = self.blueprint.synapse_count
-            np.copyto(self.weights, np.abs(dna[:syn_count]))
-            physio_src = dna[syn_count:]
+            np.copyto(self.weights, np.abs(self.dna[:syn_count]))
+            physio_src = self.dna[syn_count:]
             if len(physio_src) > 0:
                 p_len = min(len(self.physio_dna), len(physio_src))
                 np.copyto(self.physio_dna[:p_len], physio_src[:p_len])
@@ -1048,6 +1132,7 @@ class WormEnvironment:
         self.nitric_oxide.fill(0.0)
         self.ecb_2ag.fill(0.0)
         self.lhb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.25, 0.25]
+        self.cb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
         self.resurrected_nodes.fill(False)
         self.resurrected_domains.fill(0)
         self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
@@ -1243,7 +1328,14 @@ class WormEnvironment:
                 self.blueprint.idx_lhb_medial,
                 self.lhb_state,
                 self.domain_d_serine,
-                self.domain_glycine
+                self.domain_glycine,
+                self.cb_state,
+                getattr(self.blueprint, 'idx_io_climbing_l', -1),
+                getattr(self.blueprint, 'idx_io_climbing_r', -1),
+                getattr(self.blueprint, 'idx_vestib_proprio_l', -1),
+                getattr(self.blueprint, 'idx_vestib_proprio_r', -1),
+                getattr(self.blueprint, 'aldoc_domains_mask', None),
+                getattr(self.blueprint, 'cerebellar_domains_mask', None)
             )
 
             self.frames_lived += steps_done
@@ -1406,7 +1498,14 @@ class WormEnvironment:
             self.lhb_state,
             self.domain_potassium,
             self.domain_d_serine,
-            self.domain_glycine
+            self.domain_glycine,
+            self.cb_state,
+            getattr(self.blueprint, 'idx_io_climbing_l', -1),
+            getattr(self.blueprint, 'idx_io_climbing_r', -1),
+            getattr(self.blueprint, 'idx_vestib_proprio_l', -1),
+            getattr(self.blueprint, 'idx_vestib_proprio_r', -1),
+            getattr(self.blueprint, 'aldoc_domains_mask', None),
+            getattr(self.blueprint, 'cerebellar_domains_mask', None)
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door

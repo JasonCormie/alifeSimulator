@@ -31,7 +31,10 @@ BIOPHYSICS_NAMES = {
     6: "SC_WFV_LOOMING",
     7: "SC_PREMOTOR_VEC",
     8: "SC_FIXATION_OPN",
-    9: "LHB_ANTIREWARD"
+    9: "LHB_ANTIREWARD",
+    10: "UBC_GRANULE_BASIS",
+    11: "PURKINJE_DUAL_SPIKE",
+    12: "DCN_VESTIBULAR_COMP"
 }
 
 def get_node_partition(node_id, partitions):
@@ -87,8 +90,12 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
         num_neurons = blueprint.num_neurons
         num_synapses = blueprint.synapse_count
 
-        # Schema Mismatch Auto-Resolution:
+        # Auto-upgrade compatible legacy DNA before schema mismatch check
         expected_len = num_synapses + len(blueprint.physio_start)
+        from systems.state_manager import _upgrade_physio_tail_if_compatible
+        dna = _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=f"DNA '{filename}'")
+
+        # Schema Mismatch Auto-Resolution:
         if not (num_synapses <= len(dna) <= expected_len):
             print(f"⚠️ Schema Discrepancy Detected:")
             print(f"   DNA array has {len(dna):,} entries, but '{species_file}' expects {expected_len:,} ({num_neurons} neurons).")

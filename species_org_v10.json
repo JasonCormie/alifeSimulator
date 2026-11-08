@@ -1,7 +1,7 @@
 {
     "species": "Org_v10_Full_4Card_2_5D",
     "topology_seed": 42,
-    "num_neurons": 1024,
+    "num_neurons": 1088,
     "max_stomach": 6000.0,
     "visual_color": [
         100,
@@ -32,6 +32,14 @@
             ],
             "ipc_port": 5558,
             "description": "Bilateral Premotor Switchboards, OPN Gate, Reflexes & Rectangular Motors (Runs on Core 3)"
+        },
+        "CEREBELLAR_CORTEX": {
+            "nodes": [
+                1024,
+                1087
+            ],
+            "ipc_port": 5559,
+            "description": "SOUTH Cerebellar Forward-Model PCI Card (DCN/IO -> UBC/GrC -> Purkinje PLCb4 / Aldoc) (Runs on Core 4)"
         }
     },
     "topology_2_5d": {
@@ -166,6 +174,47 @@
                         "cols": 16
                     }
                 }
+            },
+            "CARD_CB": {
+                "description": "Cerebellar Predictive Forward-Model Card (DCN/VO/IO -> UBC/GrC Parallel Fibres -> Purkinje PLCb4+ / Aldoc+ Zones). Peduncles (ICP/MCP/SCP) route only through the Motherboard.",
+                "card_size": [
+                    16,
+                    4
+                ],
+                "slot_bus": {
+                    "edge": "SOUTH",
+                    "pins": 16,
+                    "start": [
+                        0.0,
+                        15.0
+                    ],
+                    "end": [
+                        15.0,
+                        15.0
+                    ]
+                },
+                "domains": {
+                    "CB_NUCLEI_IO": {
+                        "z_base": 1.0,
+                        "rows": 1,
+                        "cols": 16
+                    },
+                    "CB_GRANULAR_UBC": {
+                        "z_base": 2.0,
+                        "rows": 1,
+                        "cols": 16
+                    },
+                    "CB_PURKINJE_PLCB4": {
+                        "z_base": 3.0,
+                        "rows": 1,
+                        "cols": 16
+                    },
+                    "CB_PURKINJE_ALDOC": {
+                        "z_base": 4.0,
+                        "rows": 1,
+                        "cols": 16
+                    }
+                }
             }
         }
     },
@@ -196,7 +245,11 @@
         "SPINAL_REFLEX_R": "CANONICAL_LIF",
         "OUT_L": "CANONICAL_LIF",
         "OUT_M": "CANONICAL_LIF",
-        "OUT_R": "CANONICAL_LIF"
+        "OUT_R": "CANONICAL_LIF",
+        "CB_NUCLEI_IO": "DCN_VESTIBULAR_COMPARATOR",
+        "CB_GRANULAR_UBC": "UBC_GRANULE_BASIS",
+        "CB_PURKINJE_PLCB4": "PURKINJE_DUAL_SPIKE",
+        "CB_PURKINJE_ALDOC": "PURKINJE_DUAL_SPIKE"
     },
     "anatomy": {
         "sensory": {
@@ -231,7 +284,11 @@
             "STOMACH_CRAMP": 840,
             "LHB_MEDIAL": 841,
             "PAIN_INT": 855,
-            "CPG_PACEMAKER": 856
+            "CPG_PACEMAKER": 856,
+            "IO_CLIMBING_L": 1029,
+            "VESTIB_PROPRIO_L": 1030,
+            "VESTIB_PROPRIO_R": 1033,
+            "IO_CLIMBING_R": 1034
         },
         "motors": {
             "OUT_L_1": 994,
@@ -1323,6 +1380,78 @@
             1021,
             1022,
             1023
+        ],
+        "CB_NUCLEI_IO": [
+            1024,
+            1025,
+            1026,
+            1027,
+            1028,
+            1029,
+            1030,
+            1031,
+            1032,
+            1033,
+            1034,
+            1035,
+            1036,
+            1037,
+            1038,
+            1039
+        ],
+        "CB_GRANULAR_UBC": [
+            1040,
+            1041,
+            1042,
+            1043,
+            1044,
+            1045,
+            1046,
+            1047,
+            1048,
+            1049,
+            1050,
+            1051,
+            1052,
+            1053,
+            1054,
+            1055
+        ],
+        "CB_PURKINJE_PLCB4": [
+            1056,
+            1057,
+            1058,
+            1059,
+            1060,
+            1061,
+            1062,
+            1063,
+            1064,
+            1065,
+            1066,
+            1067,
+            1068,
+            1069,
+            1070,
+            1071
+        ],
+        "CB_PURKINJE_ALDOC": [
+            1072,
+            1073,
+            1074,
+            1075,
+            1076,
+            1077,
+            1078,
+            1079,
+            1080,
+            1081,
+            1082,
+            1083,
+            1084,
+            1085,
+            1086,
+            1087
         ]
     },
     "motor_groupings": {

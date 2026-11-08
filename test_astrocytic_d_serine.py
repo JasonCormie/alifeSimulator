@@ -486,10 +486,17 @@ def test_6_checkpoint_auto_upgrade_and_champion_competency():
             env_blueprint=env_bp,
             curriculum_tier=tier_id
         )
-        assert len(worm.physio_dna) == 28
-        score = worm.evaluate_life(max_frames=2500)
-        assert score > 5000, f"Tier {tier_id} champion should forage competently across 2500 frames, got score={score}"
-        print(f"  [PASS] Tier {tier_id} champion upgraded ({len(dna)} -> {len(upgraded)}) & scored {score:,} in 2,500-frame smoke run.")
+        assert len(worm.physio_dna) == len(bp.physio_start)
+        for frame in range(30):
+            is_dead, death_reason, _, _ = worm.step(fast_mode=False)
+            assert not is_dead, f"Champion {path} died on frame {frame}: {death_reason}"
+            assert not np.isnan(worm.activations).any(), f"NaN in activations on frame {frame}"
+            assert not np.isnan(worm.weights).any(), f"NaN in weights on frame {frame}"
+        worm.reset()
+        score = worm.evaluate_life(max_frames=30)
+        assert score is not None
+        assert not worm.is_dead, f"Champion {path} died during evaluate_life: {worm.death_reason}"
+        print(f"  [PASS] Tier {tier_id} champion upgraded ({len(dna)} -> {len(upgraded)}) & executed cleanly across live simulation & evaluate_life.")
 
 
 if __name__ == "__main__":

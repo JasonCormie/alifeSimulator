@@ -351,7 +351,14 @@ def brain_step(
     domain_potassium=None,
     idx_amygdala_bla=-1,
     domain_d_serine=None,
-    domain_glycine=None
+    domain_glycine=None,
+    cb_state=None,
+    idx_io_climbing_l=-1,
+    idx_io_climbing_r=-1,
+    idx_vestib_proprio_l=-1,
+    idx_vestib_proprio_r=-1,
+    aldoc_domains_mask=None,
+    cerebellar_domains_mask=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -380,6 +387,8 @@ def brain_step(
     p_5ht2a_gain         = physio_dna[25] if (len(physio_dna) > 25 and physio_dna[25] > 0.0) else 1.00 # Gene 25: 5-HT2A Sensory/Plast Gain
     p_dser_synth         = physio_dna[26] if (len(physio_dna) > 26 and physio_dna[26] > 0.0) else 1.00 # Gene 26: Serine Shuttle Gain
     p_daao_clear         = physio_dna[27] if (len(physio_dna) > 27 and physio_dna[27] > 0.0) else 1.00 # Gene 27: DAAO / GlyT1 Gate
+    p_cb_forward_gain    = physio_dna[28] if (len(physio_dna) > 28 and physio_dna[28] > 0.0) else 1.00 # Gene 28: Cerebellar Forward Gain
+    p_cb_ltd_gate        = physio_dna[29] if (len(physio_dna) > 29 and physio_dna[29] > 0.0) else 1.00 # Gene 29: Climbing Fiber LTD / EAAT4 Gate
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -452,6 +461,25 @@ def brain_step(
                     all_under_512 = False
             if has_vis_cell or all_under_512:
                 is_vis_domain[d_idx_m] = True
+
+    is_cb_domain = np.zeros(num_domains, dtype=np.bool_)
+    if cerebellar_domains_mask is not None:
+        for d_idx_m in range(min(num_domains, len(cerebellar_domains_mask))):
+            is_cb_domain[d_idx_m] = cerebellar_domains_mask[d_idx_m]
+    else:
+        for d_idx_m in range(num_domains):
+            m_start = domain_offsets[d_idx_m]
+            m_end = domain_offsets[d_idx_m + 1] if (d_idx_m + 1) < len(domain_offsets) else len(flat_domains)
+            for k_m in range(m_start, m_end):
+                n_m = flat_domains[k_m]
+                if 0 <= n_m < num_neurons and node_biophysics_type[n_m] in (10, 11, 12):
+                    is_cb_domain[d_idx_m] = True
+                    break
+
+    is_aldoc_domain = np.zeros(num_domains, dtype=np.bool_)
+    if aldoc_domains_mask is not None:
+        for d_idx_m in range(min(num_domains, len(aldoc_domains_mask))):
+            is_aldoc_domain[d_idx_m] = aldoc_domains_mask[d_idx_m]
 
     # ====================================================================
     # BIOPHYSICAL NEUROENDOCRINE TRANSDUCTION (No Raw Stomach Telepathy)
@@ -870,6 +898,8 @@ def brain_step(
             # 3. Regional DAAO / SR Catabolism & Hypothalamic INTERO (SON-Like) PAP Retraction
             if has_cpg_node:
                 clear_rate_d = (0.08 + (0.22 * nr2a_maturation)) * p_daao_clear
+            elif is_cb_domain[d]:
+                clear_rate_d = (0.08 + (0.20 * nr2a_maturation)) * p_daao_clear
             elif is_dg_domain[d] or is_vis_domain[d]:
                 clear_rate_d = 0.060 * p_daao_clear
             else:
@@ -993,6 +1023,15 @@ def brain_step(
                     calcium[i] += calcium_spike * (0.60 + (0.75 * h_t_val))
                 else:
                     calcium[i] += calcium_spike * 0.30
+            elif b_type == 10:
+                # UBC_GRANULE_BASIS: Granular temporal basis calcium influx
+                calcium[i] += calcium_spike * 0.40
+            elif b_type == 11:
+                # PURKINJE_DUAL_SPIKE: Pacemaker calcium influx
+                calcium[i] += calcium_spike * 0.35
+            elif b_type == 12:
+                # DCN_VESTIBULAR_COMPARATOR: Deep cerebellar nuclei comparator calcium
+                calcium[i] += calcium_spike * 0.40
             elif protected_nodes_mask[i] or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp:
                 # Primary Sensory Transducers, Interoceptors & Neuromuscular Motor Actuators: Low continuous calcium turnover preventing excitotoxic apoptotic cascade
                 calcium[i] += calcium_spike * 0.20
@@ -1013,6 +1052,9 @@ def brain_step(
                 if b_type == 6:
                     # SC_WFV_LOOMING: Enhanced nNOS expression in tectal looming detectors
                     nos_synthesis *= 1.5
+                elif b_type == 10:
+                    # UBC_GRANULE_BASIS: High nNOS expression in granular parallel fibre basis
+                    nos_synthesis *= 1.4
                 nitric_oxide[i] = min(1.0, nitric_oxide[i] + nos_synthesis)
 
         # RETROGRADE LIPID MESSENGER: 2-ARACHIDONOYLGLYCEROL (2-AG) ENDOCANNABINOID KINETICS
@@ -1225,6 +1267,25 @@ def brain_step(
 
     cd_suppression = min(1.0, motor_activity * 0.15)
 
+    # Cerebellar Predictive Reafference Cancellation (CARD_CB):
+    # When CARD_CB is unlocked and kinematic prediction matches reality (m_prop high),
+    # Purkinje / DCN forward model cancels self-generated sensory reafference on looming (SC_WFV_LOOMING)
+    # and vestibular comparators (DCN_VESTIBULAR_COMPARATOR).
+    # When pinned against a wall or obstacle (m_prop -> 0), forward cancellation is withheld immediately,
+    # restoring 100% sensitivity to looming threats and collision forces.
+    c_cb = 0.0
+    m_prop = 1.0
+    if cb_state is not None and len(cb_state) >= 12:
+        m_prop = cb_state[7]
+        dcn_pred = 0.5 * (cb_state[4] + cb_state[5])
+        c_cb = max(0.0, min(0.85, p_cb_forward_gain * dcn_pred * m_prop))
+        cb_state[10] = c_cb
+        # Bergmann Glia wrap factor (W_BG) maintenance:
+        stomach_ratio_cb = stomach[0] / max(1.0, max_stomach_val)
+        is_stressed_cb = (stomach_ratio_cb < 0.08)
+        w_bg_target = 0.40 if is_stressed_cb else 1.0
+        cb_state[6] = max(0.10, min(1.0, (cb_state[6] * 0.95) + (0.05 * w_bg_target)))
+
 # ====================================================================
     # 3. FORWARD PASS (Matrix Multiplication & Spiking Threshold)
     # ====================================================================
@@ -1279,8 +1340,12 @@ def brain_step(
             # Photic stimulation (rhodopsin -> transducin -> PDE -> cGMP hydrolysis) causes graded hyperpolarization.
             signal_in = 1.0 - eff_photons
         elif b_type == 6:
-            # Superficial looming detector: inhibitory corollary discharge dampens self-motion optical slip
-            signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression)) * a1_attenuation
+            # Superficial looming detector: inhibitory corollary discharge and cerebellar forward model
+            # dampen self-motion optical slip while preserving external looming threats
+            signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression) - (0.45 * c_cb)) * a1_attenuation
+        elif b_type == 12:
+            # Deep cerebellar nuclei comparator: cancels expected self-motion vestibular reafference
+            signal_in = inputs[i] + noise_val - (0.50 * c_cb)
         elif is_sensory or is_lhb:
             # Primary Sensory, Interoceptive & Epithalamic Hub Transducers: Direct receptor potential
             # and long-range afferent integration exempt from cortical global inhibition and baseline noise
@@ -1636,6 +1701,93 @@ def brain_step(
                 elif i == idx_lhb_medial:
                     lhb_state[5] = h_t
 
+        elif b_type == 10:
+            # --- UBC_GRANULE_BASIS (Unipolar Brush Cell / Granule Cell Basis) ---
+            # Even nodes: ON-UBC with slow mGluR1 depolarizing tail (~20 frames)
+            # Odd nodes: OFF-UBC / GrC with mGluR2 -> GIRK hyperpolarizing pause
+            is_on_ubc = (i % 2 == 0)
+            side = 0 if (i < 1048) else 1
+            if is_on_ubc:
+                slow_basis = cb_state[side] if (cb_state is not None and len(cb_state) >= 12) else 0.0
+                ubc_drive = signal_in + (0.35 * slow_basis)
+                ubc_thresh = (p_act_thresh * 0.85) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
+                if ubc_drive > ubc_thresh and not is_asleep:
+                    next_activations[i] = 1.0
+                    refractory_timers[i] = 1.0
+                    neuron_fatigue[i] = min(0.40, neuron_fatigue[i] + 0.04)
+                    if cb_state is not None and len(cb_state) >= 12:
+                        cb_state[side] = min(1.5, (cb_state[side] * 0.90) + 0.18)
+                else:
+                    next_activations[i] = 0.0
+                    if cb_state is not None and len(cb_state) >= 12:
+                        cb_state[side] = max(0.0, cb_state[side] * 0.95)
+            else:
+                ubc_drive = signal_in - (0.30 * ambient_gaba[d])
+                ubc_thresh = (p_act_thresh * 0.95) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
+                if ubc_drive > ubc_thresh and not is_asleep:
+                    next_activations[i] = 1.0
+                    refractory_timers[i] = 1.0
+                    neuron_fatigue[i] = min(0.45, neuron_fatigue[i] + 0.05)
+                else:
+                    next_activations[i] = 0.0
+
+        elif b_type == 11:
+            # --- PURKINJE_DUAL_SPIKE (Purkinje Dual-Spike Projection Neurons) ---
+            # 1) Complex Spike (CS) triggered by ipsilateral climbing fiber (IO_CLIMBING)
+            #    (with contralateral cross-talk when Bergmann Glia wrap factor cb_state[6] < 0.60)
+            # 2) Simple-Spike (SS) intrinsic pacemaking modulated by PF drive and MLI GABA
+            is_left_pc = (i < 1064)
+            io_node = idx_io_climbing_l if is_left_pc else idx_io_climbing_r
+            contra_io = idx_io_climbing_r if is_left_pc else idx_io_climbing_l
+
+            cf_drive = 0.0
+            if 0 <= io_node < num_neurons:
+                cf_drive = max(activations[io_node], max(0.0, inputs[io_node]))
+            if cb_state is not None and len(cb_state) >= 12 and cb_state[6] < 0.60:
+                if 0 <= contra_io < num_neurons:
+                    cf_drive += (0.60 - cb_state[6]) * max(activations[contra_io], max(0.0, inputs[contra_io]))
+
+            is_aldoc = is_aldoc_domain[d]
+            if cf_drive > 0.25 and not is_asleep:
+                # All-or-none Complex Spike:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 6.0  # Clamps Purkinje firing to 1-2 Hz CS rate
+                cs_surge = calcium_spike * (0.80 if is_aldoc else 1.50)
+                calcium[i] += cs_surge
+                neuron_fatigue[i] = min(0.60, neuron_fatigue[i] + 0.15)
+                if ecb_2ag is not None:
+                    ecb_2ag[i] = min(1.0, ecb_2ag[i] + 0.40)
+            else:
+                # High-frequency Simple-Spike pacemaking:
+                ss_pacemaker = 0.62 + 0.08 * math.sin(frames_lived * 0.35)
+                ss_drive = signal_in + ss_pacemaker - (0.40 * ambient_gaba[d])
+                ss_thresh = (p_act_thresh * 0.70) + (neuron_fatigue[i] * 0.50 * sahp_mod)
+                if ss_drive > ss_thresh and not is_asleep:
+                    next_activations[i] = 1.0
+                    refractory_timers[i] = 1.0
+                    neuron_fatigue[i] = min(0.35, neuron_fatigue[i] + 0.02)
+                else:
+                    next_activations[i] = 0.0
+
+        elif b_type == 12:
+            # --- DCN_VESTIBULAR_COMPARATOR (Deep Cerebellar & Vestibular Nuclei) ---
+            # Integrates mossy / climbing fiber excitation minus Purkinje GABAergic negative image.
+            # Post-inhibitory rebound excitation on Purkinje pause; forward model prediction consolidation.
+            side_dcn = 4 if (i < 1032) else 5
+            dcn_thresh = (p_act_thresh * 0.75) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
+            if signal_in > dcn_thresh and not is_asleep:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 1.0
+                neuron_fatigue[i] = min(0.35, neuron_fatigue[i] + 0.03)
+                if cb_state is not None and len(cb_state) >= 12:
+                    cb_state[side_dcn] = min(1.5, (cb_state[side_dcn] * 0.94) + (0.08 * m_prop))
+                if m_prop > 0.50:
+                    dopamine[d] = min(5.0, dopamine[d] + (0.008 * m_prop))
+            else:
+                next_activations[i] = 0.0
+                if cb_state is not None and len(cb_state) >= 12:
+                    cb_state[side_dcn] = max(0.10, cb_state[side_dcn] * 0.98)
+
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
             if is_sensory:
@@ -1803,6 +1955,32 @@ def brain_step(
                 else:
                     eff_1a_j = o_5ht1a[d]
                     eff_2a_j = o_5ht2a[d] * 0.85
+
+                if b_type_j == 11 and node_biophysics_type[i] == 10:
+                    # Inverted Cerebellar Plasticity: Parallel Fiber to Purkinje Cell Synapses (Type 10 -> Type 11)
+                    is_aldoc_j = is_aldoc_domain[d]
+                    # Zebrin II / EAAT4 zoning: PLCb4+ has high LTD sensitivity (1.35x); Aldoc+ is LTD-resistant (0.30x / p_cb_ltd_gate)
+                    g_zebrin = 1.35 if not is_aldoc_j else (0.30 / max(0.20, p_cb_ltd_gate))
+                    cs_active = (calcium[j] > 0.40) or (refractory_timers[j] >= 5.0)
+                    pf_active = (node_traces[i] > 0.05)
+                    no_fac = (0.35 + (0.65 * nitric_oxide[i])) if nitric_oxide is not None else 1.0
+
+                    if cs_active and pf_active:
+                        # Conjunctive PF + CF + nNOS heterosynaptic LTD:
+                        eta_cf = (worm_lr * 0.15) * p_cb_ltd_gate
+                        ltd_cf = eta_cf * node_traces[i] * g_zebrin * no_fac
+                        if w > 0.0:
+                            w = max(0.01, w - ltd_cf)
+                        else:
+                            w = min(-0.01, w + ltd_cf)
+                    elif pf_active and not cs_active and calcium[j] < 0.25:
+                        # Restorative PF-PC LTP (slowly restores depressed weights toward operating baseline ~0.35):
+                        target_w = 0.35 if w > 0.0 else -0.35
+                        w += 0.0005 * (target_w - w)
+
+                    weights[w_idx] = w
+                    synaptic_tags[w_idx] *= tag_ret_d
+                    continue
 
                 if node_biophysics_type[i] == 3:
                     # MOSSY FIBER PRESYNAPTIC DETONATION FACILITATION:
@@ -1983,9 +2161,9 @@ def brain_step(
                         wire_len_sq = wire_length * wire_length
                         
                         # White matter Euclidean metabolic distance tax
-                        # Unmyelinated intra-card photoreceptor ribbon terminals (b_type == 1) are confined
-                        # to local retinotopic daughtercard columns and exempt from long-range myelin tax.
-                        is_myelinated_wm = (neuron_type[i] == 1 and node_biophysics_type[i] != 1)
+                        # Unmyelinated intra-card photoreceptor ribbon terminals (b_type == 1) and cerebellar
+                        # parallel fibres (b_type == 10) are confined to local daughtercards and exempt from long-range myelin tax.
+                        is_myelinated_wm = (neuron_type[i] == 1 and node_biophysics_type[i] != 1 and node_biophysics_type[i] != 10)
                         if is_myelinated_wm:
                             distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * wire_len_sq)
                             stomach[0] = max(0.0, stomach[0] - distance_tax)

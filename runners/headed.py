@@ -37,6 +37,7 @@ ISO_ORBIT_ANGLE = 0
 ISO_SHOW_CARD_VIS_L = True
 ISO_SHOW_CARD_VIS_R = True
 ISO_SHOW_CARD_COG_DG = True
+ISO_SHOW_CARD_CB = True
 ISO_COLLAPSE_ALL = False
 domain_colors = {}
 lbl_font = None
@@ -537,7 +538,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     - Real-time 16-pin Ghost Slot connector strips when cards are removed
     - Synaptic Highways, Neuron Spikes, Calcium halos, and Astrocyte Domain slabs
     """
-    global ISO_ORBIT_ANGLE, ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_COLLAPSE_ALL
+    global ISO_ORBIT_ANGLE, ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_SHOW_CARD_CB, ISO_COLLAPSE_ALL
 
     topo_2_5d = blueprint.raw_json.get("topology_2_5d", {}) if hasattr(blueprint, "raw_json") else {}
     mb_cfg = topo_2_5d.get("motherboard", {}) if topo_2_5d else {}
@@ -596,6 +597,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             return ISO_SHOW_CARD_VIS_R
         elif card in ("CARD_COG_DG", "HIPPOCAMPUS", "COG_DG", "CARD_COGNITIVE"):
             return ISO_SHOW_CARD_COG_DG
+        elif card in ("CARD_CB", "CB", "CEREBELLAR", "CARD_CEREBELLAR"):
+            return ISO_SHOW_CARD_CB
         return True
 
     # 1. Floor Diamond & Grid
@@ -832,6 +835,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         if card_name in ("CARD_VIS_L", "VIS_L", "CARD_VISUAL"): is_active = ISO_SHOW_CARD_VIS_L and not ISO_COLLAPSE_ALL
         elif card_name in ("CARD_VIS_R", "VIS_R"): is_active = ISO_SHOW_CARD_VIS_R and not ISO_COLLAPSE_ALL
         elif card_name in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE"): is_active = ISO_SHOW_CARD_COG_DG and not ISO_COLLAPSE_ALL
+        elif card_name in ("CARD_CB", "CB", "CEREBELLAR", "CARD_CEREBELLAR"): is_active = ISO_SHOW_CARD_CB and not ISO_COLLAPSE_ALL
 
         pins = int(slot_bus.get("pins", 16))
         for p in range(pins):
@@ -856,6 +860,10 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                 b_pts = [(0, 0, 0), (pins - 1, 0, 0), (pins - 1, 0, c_h), (0, 0, c_h)]
                 lbl_pos = project_iso_point((pins - 1) / 2.0, 0, c_h + 0.5)[:2]
                 card_lbl = f"[3] {card_name}"
+            elif edge == "SOUTH":
+                b_pts = [(0, mb_h - 1, 0), (pins - 1, mb_h - 1, 0), (pins - 1, mb_h - 1, c_h), (0, mb_h - 1, c_h)]
+                lbl_pos = project_iso_point((pins - 1) / 2.0, mb_h - 1, c_h + 0.5)[:2]
+                card_lbl = f"[4] {card_name}"
             else:
                 continue
 
@@ -868,6 +876,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             if edge == "WEST": g_pos = project_iso_point(0, 7.5, 0)[:2]; g_lbl = "WEST 16-PIN GHOST SLOT [1]"; dx, dy = -150, 20
             elif edge == "EAST": g_pos = project_iso_point(mb_w - 1, 7.5, 0)[:2]; g_lbl = "EAST 16-PIN GHOST SLOT [2]"; dx, dy = 30, 20
             elif edge == "NORTH": g_pos = project_iso_point(7.5, 0, 0)[:2]; g_lbl = "NORTH 16-PIN GHOST SLOT [3]"; dx, dy = 0, -35
+            elif edge == "SOUTH": g_pos = project_iso_point(7.5, mb_h - 1, 0)[:2]; g_lbl = "SOUTH 16-PIN GHOST SLOT [4]"; dx, dy = 0, 35
             else: continue
 
             badge_rect = pygame.Rect(g_pos[0] + dx, g_pos[1] + dy, 210, 36)
@@ -1007,8 +1016,9 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     vis_l_str = "ON" if ISO_SHOW_CARD_VIS_L and not ISO_COLLAPSE_ALL else "GHOST"
     vis_r_str = "ON" if ISO_SHOW_CARD_VIS_R and not ISO_COLLAPSE_ALL else "GHOST"
     cog_str = "ON" if ISO_SHOW_CARD_COG_DG and not ISO_COLLAPSE_ALL else "GHOST"
+    cb_str = "ON" if ISO_SHOW_CARD_CB and not ISO_COLLAPSE_ALL else "GHOST"
     mb_mode_str = "Motherboard Only (ZOOMED)" if ISO_COLLAPSE_ALL else "Motherboard Only"
-    hud_text = f"[1] VIS_L: {vis_l_str}   [2] VIS_R: {vis_r_str}   [3] COG_DG: {cog_str}   [0] {mb_mode_str}   [Q/E] Orbit: {ISO_ORBIT_ANGLE}°   [I] 3D Iso"
+    hud_text = f"[1] VIS_L: {vis_l_str}  [2] VIS_R: {vis_r_str}  [3] COG: {cog_str}  [4] CB: {cb_str}  [0] {mb_mode_str}  [Q/E] {ISO_ORBIT_ANGLE}°  [I] 3D Iso"
     hud_s = font_mono.render(hud_text, True, (180, 220, 250))
     surface.blit(hud_s, (hud_rect.centerx - hud_s.get_width() // 2, hud_rect.centery - hud_s.get_height() // 2))
 
@@ -1060,7 +1070,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     - Directional synaptic highways (intra-board and inter-board bus highways)
     - Hotkey toggling of individual cards ([1] VIS_L, [2] VIS_R, [3] COG_DG, [0] Motherboard Only)
     """
-    global ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_COLLAPSE_ALL
+    global ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_SHOW_CARD_CB, ISO_COLLAPSE_ALL
 
     f_mono_title = get_cached_font(11, bold=True, mono=True)
     f_mono_sub = get_cached_font(9, bold=False, mono=True)
@@ -1068,15 +1078,15 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     f_dom_tag = get_cached_font(10 if ISO_COLLAPSE_ALL else 8, bold=True, mono=True)
     f_node_lbl = get_cached_font(10 if ISO_COLLAPSE_ALL else 8, bold=False, mono=True)
 
-    mb_rect = pygame.Rect(25, 146, 850, 802) if ISO_COLLAPSE_ALL else pygame.Rect(455, 552, 420, 396)
+    mb_rect = pygame.Rect(25, 146, 850, 802) if ISO_COLLAPSE_ALL else pygame.Rect(455, 492, 420, 336)
     mb_title = "[0] MOTHERBOARD (16x16) • MOTOR CHASSIS (ZOOMED FULL-BOARD VIEW)" if ISO_COLLAPSE_ALL else "[0] MOTHERBOARD (16x16) • MOTOR CHASSIS"
 
-    # Board configurations and bounding boxes (420 x 396 px each, or 850 x 802 px when Motherboard Only Zoomed)
+    # Board configurations and bounding boxes (420 x 336 px each, or 850 x 802 px when Motherboard Only Zoomed)
     board_configs = {
         "CARD_VIS_L": {
             "title": "[1] CARD_VIS_L (16x16) • RETINO-TECTAL",
             "badge": "WEST BUS (16-PIN)",
-            "rect": pygame.Rect(25, 146, 420, 396),
+            "rect": pygame.Rect(25, 146, 420, 336),
             "accent": (80, 210, 245),
             "bus_label": "WEST SLOT BUS (PINS 0..15)",
             "edge": "WEST",
@@ -1085,7 +1095,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         "CARD_VIS_R": {
             "title": "[2] CARD_VIS_R (16x16) • RETINO-TECTAL",
             "badge": "EAST BUS (16-PIN)",
-            "rect": pygame.Rect(455, 146, 420, 396),
+            "rect": pygame.Rect(455, 146, 420, 336),
             "accent": (80, 210, 245),
             "bus_label": "EAST SLOT BUS (PINS 0..15)",
             "edge": "EAST",
@@ -1094,7 +1104,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         "CARD_COG_DG": {
             "title": "[3] CARD_COG_DG (16x16) • HIPPOCAMPAL CORE",
             "badge": "NORTH BUS (16-PIN)",
-            "rect": pygame.Rect(25, 552, 420, 396),
+            "rect": pygame.Rect(25, 492, 420, 336),
             "accent": (190, 130, 255),
             "bus_label": "NORTH SLOT BUS (PINS 0..15)",
             "edge": "NORTH",
@@ -1102,12 +1112,21 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         },
         "MOTHERBOARD": {
             "title": mb_title,
-            "badge": "3-SLOT MAINBOARD (2X ZOOM)" if ISO_COLLAPSE_ALL else "3-SLOT MAINBOARD",
+            "badge": "4-SLOT MAINBOARD (2X ZOOM)" if ISO_COLLAPSE_ALL else "4-SLOT MAINBOARD",
             "rect": mb_rect,
             "accent": (100, 255, 180),
-            "bus_label": "SLOT RECEPTACLES (N / W / E)",
+            "bus_label": "SLOT RECEPTACLES (N / W / E / S)",
             "edge": "MOTHERBOARD",
             "active": True
+        },
+        "CARD_CB": {
+            "title": "[4] CARD_CB (16x4) • CEREBELLAR FORWARD MODEL",
+            "badge": "SOUTH BUS (16-PIN)",
+            "rect": pygame.Rect(25, 838, 850, 114),
+            "accent": (255, 140, 80),
+            "bus_label": "SOUTH SLOT BUS (PINS 0..15)",
+            "edge": "SOUTH",
+            "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_CB
         }
     }
 
@@ -1119,10 +1138,10 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         off_y = 58.0                  # below header + north bus pins
     else:
         step_x = 22.0
-        step_y = 21.0
+        step_y = 18.0
         grid_w = 15 * step_x
         off_x = (420 - grid_w) / 2.0  # 45 px
-        off_y = 34.0                  # below 26px header
+        off_y = 28.0                  # below 26px header
 
     # Calculate exact screen coordinates for all neurons
     node_screen_pos = {}
@@ -1152,6 +1171,18 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
                 off = n - 512
                 lc = off % 16
                 lr = 11 + (off // 16)
+        elif card in ("CARD_CB", "CB"):
+            off = n - 1024
+            lc = off % 16
+            lr = off // 16
+            cb_step_x = 48.0
+            cb_step_y = 18.0
+            cb_off_x = (850 - 15 * cb_step_x) / 2.0
+            cb_off_y = 30.0
+            sx = bx + cb_off_x + lc * cb_step_x
+            sy = by + cb_off_y + lr * cb_step_y
+            node_screen_pos[n] = (int(sx), int(sy))
+            continue
         else:
             off = n - 768
             lc = off % 16
@@ -1169,8 +1200,9 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     vis_l_str = "ON" if board_configs["CARD_VIS_L"]["active"] else "GHOST"
     vis_r_str = "ON" if board_configs["CARD_VIS_R"]["active"] else "GHOST"
     cog_str = "ON" if board_configs["CARD_COG_DG"]["active"] else "GHOST"
+    cb_str = "ON" if board_configs.get("CARD_CB", {}).get("active", False) else "GHOST"
     mb_str = "ZOOMED FULL-BOARD" if ISO_COLLAPSE_ALL else "ON"
-    hud_text = f"[1] VIS_L: {vis_l_str} (16x16)   [2] VIS_R: {vis_r_str} (16x16)   [3] COG_DG: {cog_str} (16x16)   [0] MOTHERBOARD: {mb_str}   [I] 2D Flat Mode"
+    hud_text = f"[1] VIS_L: {vis_l_str}  [2] VIS_R: {vis_r_str}  [3] COG: {cog_str}  [4] CB: {cb_str}  [0] MB: {mb_str}  [I] 2D Flat Mode"
     hud_surf = f_mono_title.render(hud_text, True, (190, 225, 255))
     surface.blit(hud_surf, (hud_rect.centerx - hud_surf.get_width() // 2, hud_rect.centery - hud_surf.get_height() // 2))
 
@@ -1848,6 +1880,12 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     dash_surface.blit(small_font.render(f"5-HT1A:{occ_1a:.2f} | 5-HT2A:{occ_2a:.2f} [{coping_mode}]", True, coping_col), (r_x, 588))
     dser_col = (120, 250, 195) if mean_dser >= 0.45 else ((255, 185, 100) if mean_dser < 0.20 else (180, 225, 210))
     dash_surface.blit(small_font.render(f"Glial D-Ser:{mean_dser:.2f} | BCM θm:{mean_bcm_theta:.2f}", True, dser_col), (r_x, 608))
+    cb_cancel = env.cb_state[10] if (env is not None and hasattr(env, 'cb_state') and len(env.cb_state) >= 12) else 0.0
+    cb_mprop = env.cb_state[7] if (env is not None and hasattr(env, 'cb_state') and len(env.cb_state) >= 12) else 1.0
+    cb_wbg = env.cb_state[6] if (env is not None and hasattr(env, 'cb_state') and len(env.cb_state) >= 12) else 1.0
+    cb_spe = max(env.cb_state[8], env.cb_state[9]) if (env is not None and hasattr(env, 'cb_state') and len(env.cb_state) >= 12) else 0.0
+    cb_col = (100, 220, 255) if cb_mprop > 0.70 else ((255, 140, 80) if cb_mprop < 0.35 else (200, 200, 140))
+    dash_surface.blit(small_font.render(f"CB Cancel:{cb_cancel:.2f} | M_prop:{cb_mprop:.2f} | SPE:{cb_spe:.2f} | W_BG:{cb_wbg:.2f}", True, cb_col), (r_x, 626))
 
     # Panel 3: MOTOR HUB
     p3_rect = pygame.Rect(10, 674, width - 20, 296)
@@ -1999,7 +2037,7 @@ def run_shm_monitor(client_id, blueprint, env_blueprint, screen, sim_surface, da
 
 
 def run_main_visualizer():
-    global SHOW_VISION_HEATMAP, SHOW_ISOMETRIC, ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_COLLAPSE_ALL, ISO_ORBIT_ANGLE, env, initial_dna
+    global SHOW_VISION_HEATMAP, SHOW_ISOMETRIC, ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_SHOW_CARD_CB, ISO_COLLAPSE_ALL, ISO_ORBIT_ANGLE, env, initial_dna
     SHOW_THREE_PANEL = getattr(args, 'three_panel', False) if args is not None else False
     cpg_wave_history = [0.0] * 60
     fast_mode = False
@@ -2069,6 +2107,9 @@ def run_main_visualizer():
                         print(f"🃏 CARD_COG_DG Toggled -> {'ON' if ISO_SHOW_CARD_COG_DG else 'OFF (Ghost Slot)'}")
                     else:
                         SHOW_THREE_PANEL = not SHOW_THREE_PANEL
+                elif event.key == pygame.K_4:
+                    ISO_SHOW_CARD_CB = not ISO_SHOW_CARD_CB
+                    print(f"🃏 CARD_CB Toggled -> {'ON' if ISO_SHOW_CARD_CB else 'OFF (Ghost Slot)'}")
                 elif event.key == pygame.K_0:
                     ISO_COLLAPSE_ALL = not ISO_COLLAPSE_ALL
                     print(f"🏢 Motherboard Only Mode -> {'ON (Collapsed)' if ISO_COLLAPSE_ALL else 'OFF (Restored)'}")
@@ -2169,6 +2210,7 @@ def run_main_visualizer():
       2-AG / Astro : 2-AG Mean/Max: {np.mean(env.ecb_2ag):.3f}/{np.max(env.ecb_2ag):.3f} | IP3 Mean: {np.mean(env.domain_ip3):.3f} | Lactate Mean: {np.mean(env.domain_lactate):.3f}
       D-Ser / Gly  : D-Ser Mean/Max: {np.mean(env.domain_d_serine):.3f}/{np.max(env.domain_d_serine):.3f} | Glycine Mean: {np.mean(env.domain_glycine):.3f}
       LHb Anti-Rwd : V_expect: {env.lhb_state[0]:.3f} | h_T: {env.lhb_state[1]:.3f} | R_recent: {env.lhb_state[2]:.3f} | [K+]o Min/Max: {np.min(env.domain_potassium):.2f}/{np.max(env.domain_potassium):.2f} mM
+      CB Forward   : Cancel: {env.cb_state[10]:.3f} | M_prop: {env.cb_state[7]:.3f} | SPE L/R: {env.cb_state[8]:.2f}/{env.cb_state[9]:.2f} | W_BG: {env.cb_state[6]:.2f}
     """
                     f.write(log_str)
                     f.write("-" * 50 + "\n")

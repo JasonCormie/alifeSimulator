@@ -361,20 +361,52 @@ def save_and_log_state(
 
 def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None):
     """
-    Upgrades legacy checkpoints that share the exact neural connectome size
-    (blueprint.synapse_count) but were saved before newer physiological genes
-    were appended to blueprint.physio_start.
+    Upgrades legacy checkpoints that were saved on an older genome schema:
+    1. If connectome size matches (blueprint.synapse_count), appends newly added
+       physiological genes using blueprint.physio_start defaults.
+    2. If connectome is from an earlier smaller daughtercard architecture
+       (e.g. 1024x1024 -> 1088x1088 for CARD_CB), embeds the ancestor synaptic
+       matrix into the top-left corner of the new dimensions (new card synapses
+       start dormant at 0.0) and upgrades the physiological tail.
     """
     if not isinstance(dna, np.ndarray):
         return dna
-    syn_count = blueprint.synapse_count
-    if syn_count <= len(dna) < expected_len:
-        missing_start = len(dna) - syn_count
-        added = expected_len - len(dna)
+    N_new = getattr(blueprint, "num_neurons", 1024)
+    syn_new = getattr(blueprint, "synapse_count", N_new * N_new)
+    physio_new = len(blueprint.physio_start) if hasattr(blueprint, "physio_start") else 0
+    target_len = syn_new + physio_new if expected_len is None else expected_len
+
+    if len(dna) == target_len:
+        return dna
+
+    # Case 1: Exact connectome match, only physio tail needs extension
+    if syn_new <= len(dna) < target_len:
+        missing_start = len(dna) - syn_new
+        added = target_len - len(dna)
         upgraded = np.concatenate((dna, blueprint.physio_start[missing_start:].copy()))
         if label:
             print(f"🧬 Upgraded {label} physiological genome: +{added} new gene(s) ({len(dna)} -> {len(upgraded)}) from blueprint defaults.")
         return upgraded
+
+    # Case 2: Connectome expansion (e.g. 1024 -> 1088 neurons)
+    for N_old in (1024, 256, 80, 72, 64):
+        if N_old < N_new and (N_old * N_old) <= len(dna) < (N_old * N_old + 64):
+            old_syn_count = N_old * N_old
+            old_syn = dna[:old_syn_count].reshape((N_old, N_old))
+            old_physio = dna[old_syn_count:]
+
+            new_syn = np.zeros((N_new, N_new), dtype=dna.dtype)
+            new_syn[:N_old, :N_old] = old_syn
+
+            new_physio = blueprint.physio_start.copy() if hasattr(blueprint, "physio_start") else np.zeros(0, dtype=dna.dtype)
+            k = min(len(old_physio), len(new_physio))
+            new_physio[:k] = old_physio[:k]
+
+            upgraded = np.concatenate((new_syn.flatten(), new_physio))
+            if label:
+                print(f"🧬 Upgraded {label} connectome: embedded {N_old}x{N_old} -> {N_new}x{N_new} ({len(old_physio)} -> {len(new_physio)} physio genes, {len(dna)} -> {len(upgraded)}).")
+            return upgraded
+
     return dna
 
 
@@ -425,13 +457,15 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
 
         # Ensure every ancestor on the stack matches current blueprint dimensions (upgrading physio tails if needed)
         valid_stack = []
-        for entry in ancestry_stack:
+        for idx in range(len(ancestry_stack)):
+            entry = ancestry_stack[idx]
+            ancestry_stack[idx] = None  # Release reference so GC can reclaim old array immediately
             anc_dna = _upgrade_physio_tail_if_compatible(entry[0], blueprint, len(expected_dna))
             if isinstance(anc_dna, np.ndarray) and len(anc_dna) == len(expected_dna):
                 valid_stack.append((anc_dna,) + tuple(entry[1:]))
         if len(valid_stack) != len(ancestry_stack):
             print(f"🧹 Purged {len(ancestry_stack) - len(valid_stack)} legacy ancestors with schema mismatches.")
-            ancestry_stack = valid_stack
+        ancestry_stack = valid_stack
 
         best_score = int(data['time'])
         print(f"Resuming Tier {tier} Session! Gen {generation} | Node: {current_node_id} | Score: {best_score} | Seed: {seed}")
