@@ -355,6 +355,30 @@ class OrganismBlueprint:
                          self.idx_vestib_proprio_l, self.idx_vestib_proprio_r):
             if 0 <= n_cb_hub < self.num_neurons:
                 self.node_biophysics_type[n_cb_hub] = 0
+
+        # Superior Colliculus Mediolateral Partition:
+        # - Medial Colliculus (mSC): Upper visual field (rows 0..3) looming threat / defense
+        # - Lateral Colliculus (lSC): Lower visual field (rows 4..7) Pitx2+ appetitive prey capture
+        self.msc_nodes = []
+        self.lsc_nodes = []
+        for dom_name in ("SSC_L", "SSC_R"):
+            nodes = self.named_domains.get(dom_name, [])
+            if len(nodes) >= 64:
+                self.msc_nodes.extend(nodes[:32])   # Medial: rows 0..3 (looming defense)
+                self.lsc_nodes.extend(nodes[32:])  # Lateral: rows 4..7 (Pitx2+ prey capture)
+            elif len(nodes) > 0:
+                half = len(nodes) // 2
+                self.msc_nodes.extend(nodes[:half])
+                self.lsc_nodes.extend(nodes[half:])
+
+        self.msc_premotor_nodes = []
+        self.lsc_premotor_nodes = []
+        for dom_name in ("GEN3_L", "GEN3_R"):
+            nodes = self.named_domains.get(dom_name, [])
+            if len(nodes) > 0:
+                half = len(nodes) // 2
+                self.msc_premotor_nodes.extend(nodes[:half])  # Medial premotor: uncrossed flight
+                self.lsc_premotor_nodes.extend(nodes[half:]) # Lateral premotor: Pitx2+ crossed orienting
                     
 
 
@@ -780,6 +804,8 @@ class OrganismBlueprint:
                                     mask[src_n, dst_n] = 0.0
 
         # 6. SC_WFV_LOOMING (Type 6): Superficial looming detector
+        # - Partitioned into Medial Colliculus (mSC: upper visual field looming defense)
+        #   and Lateral Colliculus (lSC: lower visual field Pitx2+ appetitive prey capture)
         # - Masked to 0.0 against direct motor actuators (OUT_L, OUT_R, OUT_M, OUT_BITE)
         #   (Must route via intermediate/deep SC_PREMOTOR_VECTOR or AMYGDALA)
         # - Direct projections to OUT_BITE strictly masked to 0.0 (looming shadow cannot trigger bite)
@@ -795,6 +821,8 @@ class OrganismBlueprint:
                 mask[np.ix_(wfv_nodes, hippo_nodes)] = 0.0
 
         # 7. SC_PREMOTOR_VECTOR (Type 7): Intermediate/deep burst generator
+        # - Medial Premotor (mSC premotor): uncrossed flight/escape burst generator
+        # - Lateral Premotor (lSC Pitx2+): crossed orienting via predorsal bundle & jaw strike capture
         # - Drives motor actuators directly (1.0)
         # - Ascending projections to Hippocampus (DG & Hilus) masked to 0.0 (protects DG pattern separation from motor noise)
         # - Ascending projections back to superficial visual/retinal layers: Excitatory (+1) blocked (0.0),

@@ -397,7 +397,34 @@ def brain_step(
     dg_excess = np.full(num_neurons, -1.0, dtype=np.float64)
     dg_refr_pending = np.zeros(num_neurons, dtype=np.float64)
 
-    pain_signal = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
+    # ====================================================================
+    # 1. TAC1+ ZONA INCERTA ANALGESIA GATE & NOCICEPTIVE TRANSDUCTION
+    # ====================================================================
+    # During high appetitive predatory drive (OUT_BITE co-activation / jaw strike effort
+    # or Pitx2+ lateral tectal predatory pursuit), Substance P (Tac1+) co-release
+    # recruits the Zona Incerta to transiently damp somatic nociceptive inputs
+    # (idx_pain_l/r/int) by (1.0 + 1.5 * predatory_bite_drive).
+    # This prevents minor abrasions from aborting an active feeding strike mid-bite.
+    predatory_bite_drive = 0.0
+    if 0 <= idx_bite < num_neurons:
+        predatory_bite_drive = max(activations[idx_bite], max(0.0, inputs[idx_bite]))
+
+    if predatory_bite_drive > 0.05:
+        zi_analgesia = 1.0 + (1.5 * predatory_bite_drive)
+        if 0 <= idx_pain_l < num_neurons:
+            inputs[idx_pain_l] /= zi_analgesia
+        if 0 <= idx_pain_r < num_neurons:
+            inputs[idx_pain_r] /= zi_analgesia
+        if 0 <= idx_pain_int < num_neurons:
+            inputs[idx_pain_int] /= zi_analgesia
+
+    pain_signal = 0.0
+    if 0 <= idx_pain_int < num_neurons:
+        pain_signal = max(pain_signal, inputs[idx_pain_int])
+    if 0 <= idx_pain_l < num_neurons:
+        pain_signal = max(pain_signal, inputs[idx_pain_l])
+    if 0 <= idx_pain_r < num_neurons:
+        pain_signal = max(pain_signal, inputs[idx_pain_r])
     
     max_stomach_val = max_stomach
 
@@ -797,6 +824,8 @@ def brain_step(
     # ====================================================================
     # Subcellular Co-Agonist Segregation & Metabolic Coupling:
     # - Astrocytic PHGDH branches off glycolytic 3-PG (stomach + ANLS domain_lactate) to synthesize L-serine.
+    # - Retrograde 2-AG endocannabinoid spillover engages astroglial CB1 receptors on PAPs, coupling via Gq/PLC
+    #   to mobilize astrocytic IP3, accelerating ANLS lactate export and vesicular SNARE D-serine exocytosis.
     # - Dual-pool cleft D-serine: neuronal SR/Asc-1 tonic baseline + wakefulness/IP3-gated SNARE phasic release
     #   with bell-shaped quadratic frequency tuning peaking in the physiological theta band (nu_theta ~ 0.22).
     # - Regional catabolism: low DAAO (slow SR beta-elimination) in forebrain/DG/retina vs. high postnatal
@@ -838,6 +867,7 @@ def brain_step(
             y2_sum = 0.0
             ca_sum = 0.0
             waste_sum = 0.0
+            ecb_sum = 0.0
             for k_d in range(d_start, d_end):
                 n_d = flat_domains[k_d]
                 if 0 <= n_d < num_neurons:
@@ -854,12 +884,27 @@ def brain_step(
                         y2_sum += (tr_n * tr_n)
                         ca_sum += calcium[n_d]
                         waste_sum += metabolic_waste[n_d]
+                        if ecb_2ag is not None:
+                            ecb_sum += ecb_2ag[n_d]
             is_hindbrain_cpg_domain[d] = has_cpg_node
 
             nu_d = (act_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
             mean_y2_d = (y2_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
             mean_ca_d = (ca_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
             mean_waste_d = (waste_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
+            mean_ecb_d = (ecb_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
+
+            # Retrograde 2-AG Endocannabinoid -> Astroglial CB1 IP3 & ANLS Lactate Recruitment:
+            # Perisynaptic 2-AG spillover engages astrocytic CB1 receptors (Gq-coupled PLCbeta),
+            # generating IP3 and mobilizing ER Ca2+ to stimulate glycogenolysis and aerobic glycolysis.
+            if domain_ip3 is not None and mean_ecb_d > 0.005:
+                domain_ip3[d] = min(2.0, domain_ip3[d] + (0.080 * mean_ecb_d))
+                ip3_d = domain_ip3[d]
+            else:
+                ip3_d = domain_ip3[d] if domain_ip3 is not None else 0.0
+
+            if domain_lactate is not None and ip3_d > 0.1:
+                domain_lactate[d] = min(5.0, domain_lactate[d] + (0.010 * ip3_d * glc_avail))
 
             # 1. Glycolytic PHGDH Metabolic Gate (GLUT1 glucose + ANLS lactate -> 3-PG -> L-serine)
             lac_d = domain_lactate[d] if domain_lactate is not None else 1.5
@@ -877,13 +922,13 @@ def brain_step(
             else:
                 theta_bell = 0.0
 
-            ip3_d = domain_ip3[d] if domain_ip3 is not None else 0.0
             neuromod_gq = (
                 (0.30 * min(1.0, acetylcholine[d]))
                 + (0.35 * min(1.0, norepinephrine[d]))
                 + (0.25 * min(1.0, dopamine[d]))
                 + (0.45 * o_5ht2a[d])
                 + (0.60 * min(1.5, ip3_d))
+                + (0.75 * min(1.0, mean_ecb_d))
             )
             amyg_phasic_mult = 1.35 if is_amygdala_domain[d] else 1.0
             nociceptive_windup = (0.055 * pain_signal * p_dser_synth) if (has_cpg_node and pain_signal > 0.10) else 0.0
@@ -1372,6 +1417,9 @@ def brain_step(
         if nitric_oxide is not None:
             retrograde_gain += 0.50 * nitric_oxide[i]
 
+        msi_vis_exc = 0.0
+        msi_nonvis_exc = 0.0
+
         # --- CSC SPARSE MATH: Find all incoming signals 'j' targeted at 'i' ---
         start_ptr = csc_indptr[i]
         end_ptr = csc_indptr[i + 1]
@@ -1442,7 +1490,21 @@ def brain_step(
                             elif not is_sensory and not is_motor and not is_lhb:
                                 ser_syn_gain = (1.0 + (0.35 * eff_2a)) * dom_nmda_epsc_gain[d]
                             # Excitatory transmission modulated by retrograde Nitric Oxide gas, 2-AG DSE, and 5-HT1B/2A/D-serine gain
-                            signal_in += sig_j * w * retrograde_gain * dse_mod * ser_syn_gain
+                            exc_post = sig_j * w * retrograde_gain * dse_mod * ser_syn_gain
+                            signal_in += exc_post
+                            if b_type == 7:
+                                if is_vis_domain[d_src] or b_type_j == 1 or b_type_j == 2 or b_type_j == 6:
+                                    msi_vis_exc += exc_post
+                                else:
+                                    msi_nonvis_exc += exc_post
+
+        if b_type == 7 and msi_vis_exc > 0.01 and msi_nonvis_exc > 0.01:
+            # Multisensory Integration (MSI) via Law of Inverse Effectiveness:
+            # Deep tectal neurons combine weak cross-modal cues (distant vision + faint smell/touch)
+            # superadditively, while compressing high-amplitude point-blank inputs.
+            # Delta_V_MSI = k_msi * (I_vis * I_nonvis) / (1.0 + I_vis + I_nonvis)
+            superadditive_msi = 1.35 * (msi_vis_exc * msi_nonvis_exc) / (1.0 + msi_vis_exc + msi_nonvis_exc)
+            signal_in += superadditive_msi
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         # Note: The Lateral Habenula (is_lhb) is devoid of local GABAergic interneurons;
@@ -1605,11 +1667,32 @@ def brain_step(
 
         elif b_type == 6:
             # --- SC_WFV_LOOMING (Superficial Wide-Field Vertical Looming Detector) ---
-            # Non-linear dendritic coincidence detection tuned to rapid visual expansion.
-            # Supralinear summation of converging visual inputs:
+            # Partitioned into:
+            # 1. Medial Tectum (mSC, upper visual field, rows 0..3):
+            #    Tuned to looming shadow expansion from above (aerial predators / bird attacks).
+            #    Supralinear coincidence detection triggers defensive arousal.
+            # 2. Lateral Tectum (lSC, lower visual field, rows 4..7):
+            #    Tuned to prey / food motion in the horizontal/lower visual field.
+            #    Feeds the Pitx2+ crossed orienting and jaw-strike capture circuit.
+            m_start = domain_offsets[d]
+            m_end = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
+            domain_half = max(1, (m_end - m_start) // 2)
+            local_idx = 0
+            for k_scan in range(m_start, m_end):
+                if flat_domains[k_scan] == i:
+                    local_idx = k_scan - m_start
+                    break
+            is_medial_sc = (local_idx < domain_half)
+
             wfv_drive = signal_in
             if signal_in > 0.0:
-                wfv_drive = signal_in * (1.0 + 0.8 * min(2.0, signal_in))
+                if is_medial_sc:
+                    # Medial SC: Non-linear dendritic coincidence detection tuned to looming shadow expansion
+                    wfv_drive = signal_in * (1.0 + 0.8 * min(2.0, signal_in))
+                else:
+                    # Lateral SC: High-gain prey feature detection
+                    wfv_drive = signal_in * (1.0 + 0.5 * min(1.5, signal_in))
+
             wfv_thresh = (p_act_thresh * 1.1) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
             if wfv_drive > wfv_thresh:
                 next_activations[i] = 1.0
@@ -1617,13 +1700,32 @@ def brain_step(
                 neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
                 if not is_asleep:
                     adenosine_pool[d] += 0.04
+                    if is_medial_sc:
+                        # Looming threat recruits locus coeruleus / norepinephrine arousal
+                        norepinephrine[d] = min(3.0, norepinephrine[d] + 0.02)
+                    else:
+                        # Appetitive target salience triggers pre-reward dopamine anticipation
+                        dopamine[d] = min(5.0, dopamine[d] + 0.02)
             else:
                 next_activations[i] = 0.0
 
         elif b_type == 7:
             # --- SC_PREMOTOR_VECTOR (Intermediate Buildup & Burst Generator) ---
-            # Multimodal sensorimotor integration nodes held under tonic GABA clamping.
-            # When released or sensory evidence crosses threshold, triggers high-frequency burst.
+            # Partitioned into:
+            # 1. Medial Premotor Colliculus (mSC premotor, first half of domain):
+            #    Defensive escape burst generator (uncrossed flight, avoidance steering).
+            # 2. Lateral Premotor Colliculus (lSC Pitx2+ predatory, second half of domain):
+            #    Appetitive prey capture (crossed orienting, jaw strike OUT_BITE, Tac1+ analgesia gate).
+            m_start = domain_offsets[d]
+            m_end = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
+            domain_half = max(1, (m_end - m_start) // 2)
+            local_idx = 0
+            for k_scan in range(m_start, m_end):
+                if flat_domains[k_scan] == i:
+                    local_idx = k_scan - m_start
+                    break
+            is_pitx2_lateral = (local_idx >= domain_half)
+
             premotor_thresh = (p_act_thresh * 1.25) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
             if signal_in > premotor_thresh:
                 next_activations[i] = 1.0
@@ -1631,6 +1733,16 @@ def brain_step(
                 neuron_fatigue[i] = min(0.5, neuron_fatigue[i] + 0.08)
                 if not is_asleep:
                     adenosine_pool[d] += 0.05
+                    if is_pitx2_lateral:
+                        # Pitx2+ appetitive burst triggers VTA dopamine reward anticipation
+                        # and co-releases Substance P (Tac1+) for predatory analgesia
+                        dopamine[d] = min(5.0, dopamine[d] + 0.06)
+                        if 0 <= idx_bite < num_neurons and not is_asleep:
+                            # Facilitates jaw strike trigger during final approach
+                            inputs[idx_bite] = max(inputs[idx_bite], 0.30)
+                    else:
+                        # Medial escape burst accelerates flight arousal
+                        norepinephrine[d] = min(3.0, norepinephrine[d] + 0.05)
             else:
                 next_activations[i] = 0.0
 
@@ -2008,12 +2120,21 @@ def brain_step(
                     if nitric_oxide is not None:
                         no_tag_factor += 0.40 * nitric_oxide[j]
                     d_ip3 = domain_ip3[d] if domain_ip3 is not None else 0.0
+                    local_cb1_boost = (0.50 * ecb_2ag[j]) if ecb_2ag is not None else 0.0
                     if domain_d_serine is not None:
-                        o_syn_d = dom_dser_syn_occ[d]
-                        dser_coag_gate = 0.35 + (1.30 * o_syn_d)
-                        ser_tag_mod = dser_coag_gate * (1.0 + (0.45 * eff_2a_j * min(1.2, 0.35 + d_ip3))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
+                        # Perisynaptic Astrocytic CB1R Microdomain Coupling:
+                        # Postsynaptic 2-AG spillover binds ensheathing PAP astrocytic CB1 receptors,
+                        # triggering localized SNARE D-serine exocytosis directly into cleft microdomain 'j'.
+                        o_syn_base = dom_dser_syn_occ[d]
+                        o_syn_d = min(1.0, o_syn_base + (0.35 * local_cb1_boost * (1.0 if o_syn_base > 0.10 else 0.0)))
+                        # GlyT1 Cleft Scavenging Boundary: synaptic GluN2A NMDARs are gated strictly by D-serine.
+                        # GlyT1 prevents ambient glycine from substituting for D-serine at the synaptic cleft.
+                        # Normalizes to 1.00 at baseline tonic (o_syn ~ 0.50) and clamps strictly to 0 when D-serine is depleted (< 0.10).
+                        eff_o_syn = max(0.0, (o_syn_d - 0.10) / 0.40)
+                        dser_coag_gate = min(2.50, eff_o_syn * (0.35 + (1.30 * o_syn_d)))
+                        ser_tag_mod = dser_coag_gate * (1.0 + (0.45 * eff_2a_j * min(1.2, 0.35 + d_ip3 + local_cb1_boost))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
                     else:
-                        ser_tag_mod = (1.0 + (0.45 * eff_2a_j * min(1.0, 0.35 + d_ip3))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
+                        ser_tag_mod = (1.0 + (0.45 * eff_2a_j * min(1.0, 0.35 + d_ip3 + local_cb1_boost))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
                     no_tag_factor *= ser_tag_mod
 
                     theta_m_d = dom_bcm_theta[d]
