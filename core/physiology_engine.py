@@ -1181,7 +1181,7 @@ def brain_step(
     noise_multiplier = 1.0 - orexin_level
 
     # ====================================================================
-    # 8.5 THALAMIC GATING (Sensory Disconnect During Sleep)
+    # 2.7 THALAMIC GATING (Sensory Disconnect During Sleep)
     # ====================================================================
     if is_asleep:
         # Full Retinotopic Blindfold: Gate all photoreceptor channels (left and right retinas)
@@ -1253,9 +1253,19 @@ def brain_step(
 # ====================================================================
     # 2.9 COROLLARY DISCHARGE & SACCADIC SUPPRESSION
     # ====================================================================
-    # When motor actuators and steering circuits fire, an ascending inhibitory
-    # efference copy dampens retinal/visual sensitivity and looming excitability
-    # to eliminate false-positive panic from self-generated optic flow.
+    # Multi-timescale motor-visual suppression:
+    # 1. Instantaneous Collicular Efference Copy (cd_suppression):
+    #    When motor actuators fire, an ascending inhibitory efference copy
+    #    dampens superficial looming tectal excitability (SC_WFV_LOOMING, b_type == 6)
+    #    to eliminate false-positive panic triggers from self-generated optic flow.
+    #    (Note: Raw photoreceptors b_type == 1 transduce pure photic input without
+    #    retino-motor suppression, preserving BBB Rule 9 retinal input isolation).
+    # 2. Adaptive Cerebellar Forward Model Cancellation (CARD_CB, c_cb):
+    #    When CARD_CB is unlocked and kinematic prediction matches reality (m_prop high),
+    #    Purkinje / DCN forward model cancels self-generated sensory reafference on looming
+    #    (SC_WFV_LOOMING, b_type == 6) and vestibular comparators (DCN_VESTIBULAR_COMPARATOR, b_type == 12).
+    #    When pinned against a wall or obstacle (m_prop -> 0), forward cancellation is withheld immediately,
+    #    restoring 100% sensitivity to looming threats and collision forces.
     motor_activity = 0.0
     for idx_n in range(num_neurons):
         d_n = node_to_domain[idx_n]
@@ -1335,7 +1345,7 @@ def brain_step(
         # Müller Glia Direct Optical Waveguiding & Inverted Photoreceptor Dark Current
         if b_type == 1:
             raw_photons = min(1.0, inputs[i] * 1.15)
-            eff_photons = max(0.0, raw_photons - (0.35 * cd_suppression))
+            eff_photons = raw_photons
             # Constitutive inward dark current maintains depolarized state (1.0) in darkness;
             # Photic stimulation (rhodopsin -> transducin -> PDE -> cGMP hydrolysis) causes graded hyperpolarization.
             signal_in = 1.0 - eff_photons
@@ -2100,8 +2110,6 @@ def brain_step(
             weights[w_idx] = max(-2.0, min(2.0, w))
 
     # ====================================================================
-    # 5. TROPHIC STARVATION & WIRING ECONOMY
-    # ====================================================================
     # 5. RETROGRADE TARGET NEUROTROPHIN COMPETITION & WIRING ECONOMY
     # ====================================================================
     competition_active = (frames_lived > (emb_dur + 50.0))
@@ -2560,7 +2568,7 @@ def brain_step(
 
 
     # ====================================================================
-    # 10. GLYMPHATIC METABOLIC CLEARANCE (Pulsed by Slow Waves)
+    # 9. GLYMPHATIC METABOLIC CLEARANCE (Pulsed by Infraslow Slow Waves)
     # ====================================================================
     for d in range(num_domains):
         wash_multiplier = 1.0
@@ -2578,7 +2586,7 @@ def brain_step(
             metabolic_waste[i] *= wash_multiplier 
 
     # ====================================================================
-    # 11. STATE COMMIT & MOTOR ATONIA
+    # 10. STATE COMMIT & MOTOR ATONIA
     # ====================================================================
     total_activity = 0.0
     for i in range(num_neurons):

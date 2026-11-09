@@ -302,8 +302,8 @@ class Curriculum:
             # and the first DCN / UBC / Purkinje cohort come online with wall contact & vision
             + self._resolve_nodes(["VESTIB_PROPRIO_L", "VESTIB_PROPRIO_R", "IO_CLIMBING_L", "IO_CLIMBING_R"])
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.00, 0.40),
-            spawn_predators=False,
-            num_birds=0,
+            spawn_predators=True,
+            num_birds=3,
             stagnation_patience=20000,
             base_patience=400,
             hero_threshold=22000,
@@ -326,8 +326,8 @@ class Curriculum:
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.50, 0.60)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.40, 0.50)
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.40, 0.55),
-            spawn_predators=False,
-            num_birds=0,
+            spawn_predators=True,
+            num_birds=4,
             stagnation_patience=22000,
             base_patience=400,
             hero_threshold=25000,

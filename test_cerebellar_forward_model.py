@@ -344,6 +344,7 @@ def test_phase4_purkinje_dual_spike_and_inverted_plasticity():
         env.csr_indices, env.csr_indptr, env.csc_indices, env.csc_indptr
     )
     env.inputs[:] = 0.0
+    env.activations[:] = 0.0
     env.calcium[pc_plcb4] = 0.05
     env.refractory_timers[pc_plcb4] = 0.0
     env.node_traces[ubc_src] = 0.80
