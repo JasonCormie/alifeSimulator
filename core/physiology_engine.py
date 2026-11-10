@@ -365,7 +365,9 @@ def brain_step(
     idx_smell_bots_l=-1,
     idx_smell_bots_r=-1,
     idx_touch_l=-1,
-    idx_touch_r=-1
+    idx_touch_r=-1,
+    iprgc_melanopsin=None,
+    sun_intensity=-1.0
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -886,6 +888,9 @@ def brain_step(
     # ====================================================================
     if is_asleep and pain_signal > 0.5:
         vlpo_state[0] = 0
+        if len(vlpo_state) >= 3:
+            vlpo_state[1] = 0
+            vlpo_state[2] = 0
         is_asleep = False
         is_nrem = False
         is_rem = False
@@ -1367,9 +1372,18 @@ def brain_step(
                 sum_light += inputs[idx_eye_r] * neuron_health[idx_eye_r]
                 valid_eyes += 1
 
-    current_light = (sum_light / valid_eyes) if valid_eyes > 0 else 0.0
-    tonic_serotonin = current_light * 0.3
-    if current_light > 0.5:
+    raw_retinal_light = (sum_light / valid_eyes) if valid_eyes > 0 else 0.0
+    ambient_irradiance = sun_intensity if sun_intensity >= 0.0 else raw_retinal_light
+
+    # ipRGC Melanopsin Photic Integration (Slow time-constant filtering of shadow flickers):
+    if iprgc_melanopsin is not None:
+        iprgc_melanopsin[0] += 0.05 * (ambient_irradiance - iprgc_melanopsin[0])
+        current_light = iprgc_melanopsin[0]
+    else:
+        current_light = ambient_irradiance
+
+    tonic_serotonin = current_light * 0.30
+    if current_light > 0.40:
         target_phase = math.pi / 2.0
         phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
         circadian_phase[0] += phase_error * 0.01
@@ -2636,6 +2650,15 @@ def brain_step(
     # Postsynaptic A2A Receptor Somnogenic Drive (Gs-coupled activation of VLPO core):
     a2a_drive = (mean_adenosine / (mean_adenosine + 60.0)) * 100.0
 
+    mean_ne = 0.0
+    mean_5ht = 0.0
+    for d in range(num_domains):
+        mean_ne += norepinephrine[d]
+        mean_5ht += serotonin[d]
+    inv_num_domains = 1.0 / max(1, num_domains)
+    mean_ne *= inv_num_domains
+    mean_5ht *= inv_num_domains
+
     if not is_asleep: 
         for d in range(num_domains):
             adenosine_pool[d] += 0.02
@@ -2656,25 +2679,47 @@ def brain_step(
         
         dynamic_sleep_thresh = max(20.0, p_sleep_thresh + hunger_panic + thermal_modifier + histamine_arousal - circadian_relief)
         
-        # Dual trigger: Postsynaptic A2A saturation drive OR high raw adenosine threshold
-        if (a2a_drive > dynamic_sleep_thresh) or (mean_adenosine > dynamic_sleep_thresh):
+        # ====================================================================
+        # TWO-STAGE VLPO RELAY (Type-2 Permissive -> Type-1 Executive)
+        # ====================================================================
+        # Stage 1: Type-2 Permissive Sleep-Initiator Neurons
+        # High threshold, stimulated by A2A (cAMP-PKA-CREB) and waking 5-HT (5-HT2C / Gq)
+        # Insensitive to monoaminergic / NE inhibition
+        ht2c_mod = 1.0 + 0.40 * min(1.0, mean_5ht)
+        type2_drive = a2a_drive * ht2c_mod
+
+        type2_active = (type2_drive > dynamic_sleep_thresh) or (mean_adenosine > dynamic_sleep_thresh)
+        type1_disinhibition = 1.0 if type2_active else 0.0
+
+        # Stage 2: Type-1 Executive Sleep-Maintaining Neurons (Melatonin-modulated Monoaminergic Clamp)
+        # Low threshold, highly excitable once disinhibited by Type-2 local GABA relief.
+        # Profoundly inhibited by wake monoamines (5-HT via 5-HT1A, NE via alpha-2, histamine via TMN).
+        # Melatonin relieves this clamp by suppressing aminergic firing.
+        i_mono = (1.80 * mean_5ht + 1.50 * mean_ne + 0.50 * histamine_level) / (1.0 + 2.50 * melatonin[0])
+        extreme_ado_override = max(0.0, (mean_adenosine - 120.0) * 0.05)
+        e_v1 = (2.0 * type1_disinhibition) + extreme_ado_override - i_mono
+
+        type1_active = False
+        if type2_active and (e_v1 > 0.40):
             vlpo_state[0] = 1
             is_asleep = True
             is_nrem = True
             is_rem = False
+            type1_active = True
+
+        if len(vlpo_state) >= 3:
+            vlpo_state[1] = 1 if type2_active else 0
+            vlpo_state[2] = 1 if type1_active else 0
 
         if rem_ach is not None:
             rem_ach[0] = max(0.0, rem_ach[0] * 0.95)
 
     else: 
+        type2_active = True
+        type1_active = True
         # Emergent Aminergic-Cholinergic REM Flip-Flop (Hobson-McCarley coupled limit cycle)
         if rem_ach is not None:
-            mean_ne = 0.0
-            mean_5ht = 0.0
-            for d in range(num_domains):
-                mean_ne += norepinephrine[d]
-                mean_5ht += serotonin[d]
-            mean_monoamines = (mean_ne + mean_5ht) / (2.0 * max(1, num_domains))
+            mean_monoamines = (mean_ne + mean_5ht) * 0.5
 
             # REM-on disinhibition as monoamines decay
             target_rem_ach = 1.0 / (1.0 + math.exp(15.0 * (mean_monoamines - 0.22)))
@@ -2733,6 +2778,12 @@ def brain_step(
             is_asleep = False
             is_nrem = False
             is_rem = False
+            type2_active = False
+            type1_active = False
+
+        if len(vlpo_state) >= 3:
+            vlpo_state[1] = 1 if type2_active else 0
+            vlpo_state[2] = 1 if type1_active else 0
 
     # ====================================================================
     # 8. CONTINUOUS CHEMICAL PHYSICS (Runs EVERY frame)

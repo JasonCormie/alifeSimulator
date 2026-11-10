@@ -319,17 +319,21 @@ def test_bioactive_fragment_cleavage_and_dopamine_modulation():
     w_idx = src_node * bp.num_neurons + tgt_node
     d_tgt = env.node_to_domain[tgt_node]
 
-    # Supply active pre/post traces and synapse configuration
-    env.node_traces[src_node] = 0.50
-    env.node_traces[tgt_node] = 0.50
-    env.weights[w_idx] = 0.50
-    env.compile_sparse_matrices()
-    env.synaptic_tags[w_idx] = 0.80
-    env.dopamine[d_tgt] = 0.30
+    def _create_trial_env(mif1_val):
+        _, e = _build_test_env()
+        e.node_traces[src_node] = 0.50
+        e.node_traces[tgt_node] = 0.50
+        e.weights[w_idx] = 0.50
+        e.compile_sparse_matrices()
+        e.synaptic_tags[w_idx] = 0.80
+        e.dopamine[d_tgt] = 0.30
+        e.oxt_metabolite.fill(0.0)
+        e.oxt_metabolite[d_tgt] = mif1_val
+        return e
 
-    # Clone identical states for pure counterfactual comparison
-    env_base = copy.deepcopy(env)
-    env_mif1 = copy.deepcopy(env)
+    # Counterfactual comparison without unpicklable deepcopy
+    env_base = _create_trial_env(0.0)
+    env_mif1 = _create_trial_env(1.00)
 
     # Trial 1: Baseline Dopamine LTP without MIF-1
     env_base.oxt_metabolite.fill(0.0)

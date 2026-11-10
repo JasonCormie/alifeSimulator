@@ -136,7 +136,8 @@ def fast_physics_step(
     oxt_metabolite=None,
     idx_oxytocin_pvn=-1,
     idx_smell_bots_l=-1,
-    idx_smell_bots_r=-1
+    idx_smell_bots_r=-1,
+    iprgc_melanopsin=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -425,7 +426,9 @@ def fast_physics_step(
         idx_smell_bots_l,
         idx_smell_bots_r,
         idx_touch_l,
-        idx_touch_r
+        idx_touch_r,
+        iprgc_melanopsin,
+        sun_intensity
     )
 
     if vlpo_state[0] == 1:
@@ -638,7 +641,8 @@ def run_amortized_headless_kernel(
     oxt_metabolite=None,
     idx_oxytocin_pvn=-1,
     idx_smell_bots_l=-1,
-    idx_smell_bots_r=-1
+    idx_smell_bots_r=-1,
+    iprgc_melanopsin=None
 ):
     steps_executed = 0
     is_dead = False
@@ -728,7 +732,8 @@ def run_amortized_headless_kernel(
             oxt_metabolite,
             idx_oxytocin_pvn,
             idx_smell_bots_l,
-            idx_smell_bots_r
+            idx_smell_bots_r,
+            iprgc_melanopsin
         )
 
         if meal_triggered:
@@ -906,7 +911,8 @@ class WormEnvironment:
         # Endocrine and Somatic State
         self.stomach = np.array([self.starting_yolk], dtype=np.float64)
         self.melatonin = np.zeros(1, dtype=np.float64)
-        self.vlpo_state = np.zeros(1, dtype=np.int32)
+        self.vlpo_state = np.zeros(3, dtype=np.int32)
+        self.iprgc_melanopsin = np.zeros(1, dtype=np.float64)
         self.coma_counter = np.zeros(2, dtype=np.int64)
         self.worm_health = np.array([100.0], dtype=np.float32)
 
@@ -1185,6 +1191,7 @@ class WormEnvironment:
         self.worm_health[0] = 100.0
         self.melatonin.fill(0.0)
         self.vlpo_state.fill(0)
+        self.iprgc_melanopsin.fill(0.0)
         self.coma_counter.fill(0)
         self.circadian_phase.fill(0.0)
         self.rem_ach.fill(0.0)
@@ -1367,7 +1374,8 @@ class WormEnvironment:
                 self.oxt_metabolite,
                 getattr(self.blueprint, 'idx_oxytocin_pvn', -1),
                 getattr(self.blueprint, 'idx_smell_bots_l', -1),
-                getattr(self.blueprint, 'idx_smell_bots_r', -1)
+                getattr(self.blueprint, 'idx_smell_bots_r', -1),
+                self.iprgc_melanopsin
             )
 
             self.frames_lived += steps_done
@@ -1542,7 +1550,8 @@ class WormEnvironment:
             self.oxt_metabolite,
             getattr(self.blueprint, 'idx_oxytocin_pvn', -1),
             getattr(self.blueprint, 'idx_smell_bots_l', -1),
-            getattr(self.blueprint, 'idx_smell_bots_r', -1)
+            getattr(self.blueprint, 'idx_smell_bots_r', -1),
+            self.iprgc_melanopsin
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door
