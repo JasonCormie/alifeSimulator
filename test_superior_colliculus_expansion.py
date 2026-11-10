@@ -289,9 +289,9 @@ def test_multisensory_integration_inverse_effectiveness():
     premotor_node = [n for n in bp.lsc_premotor_nodes if env.allowed_node_mask[n]][0]
     assert bp.node_biophysics_type[premotor_node] == 7, "Node should be SC_PREMOTOR_VECTOR (Type 7)"
 
-    # Identify presynaptic inputs: one active visual source and one active non-visual source
-    vis_source = [n for n in bp.named_domains["VISUAL_CORTEX_L"] if env.allowed_node_mask[n]][0]
-    olf_source = [n for n in bp.named_domains["OLFACTORY_L"] if env.allowed_node_mask[n]][0]
+    # Identify presynaptic inputs: one active visual source and one active non-visual source (excitatory)
+    vis_source = [n for n in bp.named_domains["VISUAL_CORTEX_L"] if env.allowed_node_mask[n] and bp.node_signs[n] > 0][0]
+    olf_source = [n for n in bp.named_domains["OLFACTORY_L"] if env.allowed_node_mask[n] and bp.node_signs[n] > 0][0]
 
     # Wire strong isolated weights from both sources to premotor_node for controlled probe
     w_vis_idx = vis_source * bp.num_neurons + premotor_node
@@ -306,12 +306,13 @@ def test_multisensory_integration_inverse_effectiveness():
         e.weights[w_vis_idx] = 1.0
         e.weights[w_olf_idx] = 1.0
         e.compile_sparse_matrices()
+        e.allowed_node_mask.fill(True)
         e.neuron_health.fill(1.0)
         e.signals.fill(0.0)
-        e.signals[vis_source] = vis_signal
-        e.signals[olf_source] = olf_signal
         e.inputs.fill(0.0)
         e.activations.fill(0.0)
+        e.activations[vis_source] = vis_signal
+        e.activations[olf_source] = olf_signal
         e.refractory_timers.fill(0.0)
         e.neuron_fatigue.fill(0.0)
 
@@ -359,11 +360,12 @@ def test_multisensory_integration_inverse_effectiveness():
 
     # Weak stimulus probe:
     # Premotor threshold is (p_act_thresh * 1.25) = 0.50 * 1.25 = 0.625.
-    # Individually, vis=0.30 or olf=0.30 fails to activate the premotor burst generator (0.30 < 0.625).
-    # Linear sum alone (0.30 + 0.30 = 0.60) is also subthreshold.
-    # Coincident bimodal cues trigger superadditive MSI (Delta_V_MSI = 1.35 * 0.09 / 1.60 = +0.076),
-    # boosting total somatic drive to 0.676 > 0.625, reliably evoking the burst.
-    probe_stim = 0.30
+    # Presynaptic action potential drive (0.18) yields synaptic release signal ~0.302.
+    # Individually, vis=0.18 or olf=0.18 fails to activate the premotor burst generator (0.302 < 0.625).
+    # Linear sum alone (0.302 + 0.302 = 0.604) is also subthreshold (< 0.625).
+    # Coincident bimodal cues trigger superadditive MSI (Delta_V_MSI = 1.35 * (0.302^2) / 1.604 = +0.077),
+    # boosting total somatic drive to 0.681 > 0.625, reliably evoking the burst.
+    probe_stim = 0.18
     act_vis_only = probe_node_drive(probe_stim, 0.0)
     act_olf_only = probe_node_drive(0.0, probe_stim)
     # Combined, super-additive MSI enhancement pushes it over threshold

@@ -1459,8 +1459,10 @@ def brain_step(
                         sig_j = signals[j]
                         if b_type_j == 3:
                             # Mossy fiber bouton vesicular zinc (Zn2+) non-competitively antagonizes
-                            # NMDA postsynaptic excitation sensitive to GluN2A maturation
-                            zn_antagonism = 1.0 / (1.0 + (vesicular_zinc[j] * 1.5 * dom_nr2a[d]))
+                            # NMDA postsynaptic excitation sensitive to GluN2A maturation.
+                            # Co-released with glutamate during high-frequency bursts rather than at rest.
+                            cleft_zn = abs(signals[j]) * vesicular_zinc[j]
+                            zn_antagonism = 1.0 / (1.0 + (cleft_zn * 1.8 * dom_nr2a[d]))
                             sig_j = signals[j] * zn_antagonism
 
                         # Apply GABA_C shunting to visual domain interneuron transmission
@@ -2105,13 +2107,25 @@ def brain_step(
                     continue
 
                 if node_biophysics_type[i] == 3:
-                    # MOSSY FIBER PRESYNAPTIC DETONATION FACILITATION:
-                    # Presynaptic Tsodyks-Markram facilitation governed by internal calcium [Ca2+]d
-                    # rather than standard postsynaptic STDP.
-                    # Immature abGCs exhibit 2.2x enhanced facilitation tagging.
+                    # MOSSY FIBER TARGET-SPECIFIC DETONATOR PLASTICITY:
+                    # Target-specific divergence: Pyramidal CI-AMPAR synapses (node_signs[j] > 0)
+                    # undergo presynaptic cAMP/PKA LTP tagging, while Interneuron CP-AMPAR synapses
+                    # (node_signs[j] < 0) undergo presynaptic mGluR7-mediated LTD.
                     if activations[i] > 0.0 and calcium[i] > 0.15:
                         tag_boost = 2.2 if is_abgc_i else 1.0
-                        synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.12 * eff_lr_mult_d * tag_boost * calcium[i]))
+                        if node_signs[j] > 0.0:
+                            # Pyramidal target: Presynaptic LTP tagging (facilitated by high Ca2+ bursts)
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.12 * eff_lr_mult_d * tag_boost * calcium[i]))
+                        else:
+                            # Inhibitory interneuron target (SLIN/Basket): Presynaptic mGluR7 LTD
+                            # High-frequency bursts depress feedforward inhibition
+                            mglur7_ltd = 0.08 * eff_lr_mult_d * calcium[i]
+                            synaptic_tags[w_idx] = max(0.0, synaptic_tags[w_idx] - mglur7_ltd)
+                            if w > 0.0:
+                                w = max(0.01, w - (0.002 * eff_lr_mult_d * (calcium[i] - 0.15)))
+                            elif w < 0.0:
+                                w = min(-0.01, w + (0.002 * eff_lr_mult_d * (calcium[i] - 0.15)))
+                            weights[w_idx] = w
                 else:
                     # Postsynaptic BCM Sliding-Threshold STDP Coincidence Tagging:
                     # Astrocytic D-serine occupancy on synaptic GluN1/GluN2A shifts theta_m(d) leftward
