@@ -275,6 +275,7 @@
             "TOUCH_M_R": 984
         },
         "interoception": {
+            "OXYTOCIN_PVN": 822,
             "AMYGDALA_BLA": 791,
             "AMYGDALA_CEA": 792,
             "SCN_CLOCK": 823,

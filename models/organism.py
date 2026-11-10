@@ -190,7 +190,9 @@ class OrganismBlueprint:
         self.idx_io_climbing_r = self.resolve_node_id(intero.get("IO_CLIMBING_R", -1))
         self.idx_vestib_proprio_l = self.resolve_node_id(intero.get("VESTIB_PROPRIO_L", -1))
         self.idx_vestib_proprio_r = self.resolve_node_id(intero.get("VESTIB_PROPRIO_R", -1))
-        for _attr in ("idx_io_climbing_l", "idx_io_climbing_r", "idx_vestib_proprio_l", "idx_vestib_proprio_r"):
+        # Hypothalamic Oxytocin Hub (PVN/SON)
+        self.idx_oxytocin_pvn = self.resolve_node_id(intero.get("OXYTOCIN_PVN", 822 if self.num_neurons > 822 else -1))
+        for _attr in ("idx_io_climbing_l", "idx_io_climbing_r", "idx_vestib_proprio_l", "idx_vestib_proprio_r", "idx_oxytocin_pvn"):
             if not (0 <= getattr(self, _attr) < self.num_neurons):
                 setattr(self, _attr, -1)
 
@@ -207,6 +209,11 @@ class OrganismBlueprint:
         self.idx_smell_bird_l_1 = self.resolve_node_id(sensory.get("SMELL_BIRD_L_1", 16))
         self.idx_smell_bird_r_1 = self.resolve_node_id(sensory.get("SMELL_BIRD_R_1", 32))
         self.idx_smell_bird_r_2 = self.resolve_node_id(sensory.get("SMELL_BIRD_R_2", 40))
+        self.idx_smell_bots_l = self.resolve_node_id(sensory.get("SMELL_BOTS_L", -1))
+        self.idx_smell_bots_r = self.resolve_node_id(sensory.get("SMELL_BOTS_R", -1))
+        for _attr in ("idx_smell_bots_l", "idx_smell_bots_r"):
+            if not (0 <= getattr(self, _attr) < self.num_neurons):
+                setattr(self, _attr, -1)
 
         # Dual Muscle outputs
         self.idx_out_l_1 = self.resolve_node_id(motors.get("OUT_L_1", 23))

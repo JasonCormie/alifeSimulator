@@ -358,7 +358,14 @@ def brain_step(
     idx_vestib_proprio_l=-1,
     idx_vestib_proprio_r=-1,
     aldoc_domains_mask=None,
-    cerebellar_domains_mask=None
+    cerebellar_domains_mask=None,
+    oxytocin=None,
+    oxt_metabolite=None,
+    idx_oxytocin_pvn=-1,
+    idx_smell_bots_l=-1,
+    idx_smell_bots_r=-1,
+    idx_touch_l=-1,
+    idx_touch_r=-1
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -508,6 +515,22 @@ def brain_step(
         for d_idx_m in range(min(num_domains, len(aldoc_domains_mask))):
             is_aldoc_domain[d_idx_m] = aldoc_domains_mask[d_idx_m]
 
+    is_intero_domain = np.zeros(num_domains, dtype=np.bool_)
+    if 0 <= idx_hunger_hypothalamus < num_neurons:
+        is_intero_domain[node_to_domain[idx_hunger_hypothalamus]] = True
+    if 0 <= idx_sated < num_neurons:
+        is_intero_domain[node_to_domain[idx_sated]] = True
+    if 0 <= idx_stomach_cramp < num_neurons:
+        is_intero_domain[node_to_domain[idx_stomach_cramp]] = True
+    if 0 <= idx_oxytocin_pvn < num_neurons:
+        is_intero_domain[node_to_domain[idx_oxytocin_pvn]] = True
+
+    is_amygdala_domain = np.zeros(num_domains, dtype=np.bool_)
+    if 0 <= idx_amygdala_bla < num_neurons:
+        is_amygdala_domain[node_to_domain[idx_amygdala_bla]] = True
+    if 0 <= idx_amygdala_cea < num_neurons:
+        is_amygdala_domain[node_to_domain[idx_amygdala_cea]] = True
+
     # ====================================================================
     # BIOPHYSICAL NEUROENDOCRINE TRANSDUCTION (No Raw Stomach Telepathy)
     # ====================================================================
@@ -571,6 +594,61 @@ def brain_step(
         orexin_level = max(0.0, min(1.0, raw_orexin))
     else:
         orexin_level = max(0.0, min(1.0, 0.60 + (hunger_drive * 0.40) + (cramp_drive * 0.30) - (sated_drive * 0.50)))
+
+    # ====================================================================
+    # 1.86 OXYTOCIN NEUROMODULATORY SYSTEM (PVN/SON Synthesis & Bioactive Cleavage)
+    # ====================================================================
+    # Sources: 7e14ca77, 47ff41ef (Oxytocin Neurological Effects & Interactions)
+    # Triggers:
+    # 1. Conspecific olfactory cues (SMELL_BOTS_L/R)
+    # 2. Gentle somatosensory touch (non-noxious, pain_signal < 0.20)
+    # 3. Postprandial satiety / cooperative feeding (sated_drive, CCK)
+    oxt_release = 0.0
+    if oxytocin is not None:
+        # A. Conspecific Olfactory Detection
+        smell_bots = 0.0
+        if 0 <= idx_smell_bots_l < num_neurons:
+            smell_bots = max(smell_bots, max(0.0, inputs[idx_smell_bots_l]))
+        if 0 <= idx_smell_bots_r < num_neurons:
+            smell_bots = max(smell_bots, max(0.0, inputs[idx_smell_bots_r]))
+
+        # B. Gentle Cutaneous / Vagal Somatosensory Touch (non-noxious)
+        touch_drive = 0.0
+        if pain_signal < 0.20:
+            if 0 <= idx_touch_l < num_neurons:
+                touch_drive = max(touch_drive, max(0.0, inputs[idx_touch_l]))
+            if 0 <= idx_touch_r < num_neurons:
+                touch_drive = max(touch_drive, max(0.0, inputs[idx_touch_r]))
+
+        # C. Afferent Drive into Hypothalamic PVN/SON
+        cck_boost = (satiety_cck[0] * 0.40) if satiety_cck is not None else 0.0
+        pvn_drive = (1.20 * smell_bots) + (0.85 * touch_drive) + (0.45 * sated_drive) + cck_boost
+
+        if 0 <= idx_oxytocin_pvn < num_neurons and allowed_node_mask[idx_oxytocin_pvn] and neuron_health[idx_oxytocin_pvn] > 0.0:
+            if pvn_drive > 0.01:
+                inputs[idx_oxytocin_pvn] = max(inputs[idx_oxytocin_pvn], min(2.0, pvn_drive))
+            pvn_act = max(activations[idx_oxytocin_pvn], max(0.0, inputs[idx_oxytocin_pvn]))
+            oxt_release = 0.08 * pvn_act
+        else:
+            oxt_release = 0.06 * min(2.0, pvn_drive)
+
+        # Magnocellular Somatodendritic Volume Transmission & Enzymatic Prohormone Cleavage:
+        # Parent nonapeptide diffuses through extracellular space and CSF, reaching limbic hubs
+        # (Hypothalamus, Amygdala, Cognitive DG/CA2, Striatum) and broad cortical/sensory circuits.
+        # IRAP (oxytocinase) & PREP cleave parent oxytocin into bioactive fragment MIF-1 (Pro-Leu-Gly-NH2),
+        # an enduring positive allosteric modulator of dopamine D2/D4 receptors.
+        for d in range(num_domains):
+            is_limbic = is_intero_domain[d] or is_amygdala_domain[d] or is_dg_domain[d]
+            vol_mult = 1.0 if is_limbic else 0.45
+            oxytocin[d] += oxt_release * vol_mult
+
+            # Enzymatic degradation of parent cyclic oxytocin (~5% per step)
+            oxt_decay = oxytocin[d] * 0.05
+            oxytocin[d] = max(0.0, min(5.0, oxytocin[d] - oxt_decay))
+
+            # Bioactive fragment cleavage (MIF-1 / OT(4-9)): clears slowly (~0.5% per step)
+            if oxt_metabolite is not None:
+                oxt_metabolite[d] = max(0.0, min(5.0, (oxt_metabolite[d] * 0.995) + (0.70 * oxt_decay)))
 
     is_asleep = (vlpo_state[0] > 0)
     is_nrem = (vlpo_state[0] == 1)
@@ -839,20 +917,6 @@ def brain_step(
     dom_dser_syn_occ = np.full(num_domains, 0.50, dtype=np.float64)
 
     if domain_d_serine is not None:
-        is_intero_domain = np.zeros(num_domains, dtype=np.bool_)
-        if 0 <= idx_hunger_hypothalamus < num_neurons:
-            is_intero_domain[node_to_domain[idx_hunger_hypothalamus]] = True
-        if 0 <= idx_sated < num_neurons:
-            is_intero_domain[node_to_domain[idx_sated]] = True
-        if 0 <= idx_stomach_cramp < num_neurons:
-            is_intero_domain[node_to_domain[idx_stomach_cramp]] = True
-
-        is_amygdala_domain = np.zeros(num_domains, dtype=np.bool_)
-        if 0 <= idx_amygdala_bla < num_neurons:
-            is_amygdala_domain[node_to_domain[idx_amygdala_bla]] = True
-        if 0 <= idx_amygdala_cea < num_neurons:
-            is_amygdala_domain[node_to_domain[idx_amygdala_cea]] = True
-
         is_hindbrain_cpg_domain = np.zeros(num_domains, dtype=np.bool_)
         stomach_ratio_dser = max(0.0, min(1.0, stomach[0] / max(1.0, max_stomach_val)))
         glc_avail = stomach_ratio_dser / (stomach_ratio_dser + 0.12)
@@ -1109,15 +1173,19 @@ def brain_step(
             # Presynaptic and glial MAGL clearance
             ecb_2ag[i] *= (1.0 - p_magl_decay)
             # Postsynaptic on-demand synthesis upon depolarization and calcium influx
-            # Gq/11-coupled 5-HT2A activation amplifies PLCbeta -> DAG -> 2-AG mobilization
+            # Gq/11-coupled 5-HT2A & OXTR activation amplifies PLCbeta -> DAG -> 2-AG mobilization
+            oxt_ecb_boost = (0.35 * oxytocin[d]) if (oxytocin is not None and oxytocin[d] > 0.05 and (is_dg_domain[d] or is_intero_domain[d] or node_signs[i] > 0)) else 0.0
             if activations[i] > 0.0 and calcium[i] > 0.12:
-                dagl_synth = p_dagl_rate * (1.0 + (0.30 * o_5ht2a[d])) * activations[i] * ((calcium[i] - 0.12) / (calcium[i] + 0.35))
+                dagl_synth = p_dagl_rate * (1.0 + (0.30 * o_5ht2a[d]) + oxt_ecb_boost) * activations[i] * ((calcium[i] - 0.12) / (calcium[i] + 0.35))
                 ecb_2ag[i] = min(1.0, ecb_2ag[i] + dagl_synth)
                 # Astrocytic IP3 / ANLS Lactate recruitment via perisynaptic astroglial CB1 receptors
                 if domain_ip3 is not None:
                     domain_ip3[d] = min(2.0, domain_ip3[d] + (0.005 * ecb_2ag[i]))
                     if domain_lactate is not None and domain_ip3[d] > 0.1:
                         domain_lactate[d] = min(5.0, domain_lactate[d] + (0.002 * domain_ip3[d]))
+            elif oxt_ecb_boost > 0.0:
+                # Oxytocin receptor stimulation alone mobilizes basal endocannabinoid tone in social/reward hubs
+                ecb_2ag[i] = min(1.0, ecb_2ag[i] + (0.015 * oxt_ecb_boost))
 
         # CELL-SPECIFIC TRANSMITTER RELEASE & TRANSMISSION
         if b_type == 2:
@@ -1193,6 +1261,13 @@ def brain_step(
     hunger_inhibition = float(hunger_level * hunger_veto_strength)
     effective_threat = max(0.0, base_threat - hunger_inhibition)
 
+    # Social Buffering via Oxytocin:
+    # Conspecific presence / oxytocin volume bath attenuates perceived threat in amygdala
+    oxt_cea = 0.0
+    if oxytocin is not None and 0 <= idx_amygdala_cea < num_neurons:
+        oxt_cea = oxytocin[node_to_domain[idx_amygdala_cea]]
+    oxt_buffer = 1.0 / (1.0 + 1.80 * oxt_cea)
+
     if effective_threat > 0.1:
         for d in range(num_domains):
             ne_multiplier = 1.0 + (norepinephrine[d] * 0.8)
@@ -1201,7 +1276,7 @@ def brain_step(
             # exerts top-down threat inhibition strictly moderated by 5-HT1A tone.
             mpfc_2a_brake = 0.35 * mean_cortical_2a * max(0.15, 1.0 - (0.65 * o_5ht1a[d]))
             serotonin_dampener = max(0.20, 1.0 - (0.55 * o_5ht1a[d]) - mpfc_2a_brake)
-            perceived_threat = effective_threat * ne_multiplier * serotonin_dampener
+            perceived_threat = effective_threat * ne_multiplier * serotonin_dampener * oxt_buffer
         
             if perceived_threat > fear_threshold: 
                 is_fear_target = False
@@ -1222,6 +1297,13 @@ def brain_step(
 
                 if is_fear_target:
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.5)
+
+    # Basolateral Amygdala (BLA) Spontaneous GABA Release:
+    # Oxytocin selectively depolarizes fast-spiking interneurons, elevating local GABA release by up to 200%
+    if oxytocin is not None and 0 <= idx_amygdala_bla < num_neurons:
+        d_bla = node_to_domain[idx_amygdala_bla]
+        if oxytocin[d_bla] > 0.05:
+            ambient_gaba[d_bla] = min(10.0, ambient_gaba[d_bla] + (0.04 * oxytocin[d_bla]))
 
     noise_multiplier = 1.0 - orexin_level
 
@@ -1348,7 +1430,7 @@ def brain_step(
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
         d = node_to_domain[i]
         is_lhb = (b_type == 9 or i == idx_lhb_lateral or i == idx_lhb_medial)
-        is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_scn)
+        is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_scn or i == idx_oxytocin_pvn)
         is_sensory = ((protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero) and not is_lhb
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
 
@@ -1376,7 +1458,8 @@ def brain_step(
         eff_1a = o_5ht1a[d] * w_1a
         eff_2a = o_5ht2a[d] * w_2a
         ais_1a_gate = 0.04 * eff_1a
-        sahp_mod = max(0.45, 1.0 - (0.40 * eff_2a))
+        oxt_sahp_mod = (0.45 * oxytocin[d]) if (oxytocin is not None and (is_dg_domain[d] or b_type == 3 or b_type == 4)) else 0.0
+        sahp_mod = max(0.25, 1.0 - (0.40 * eff_2a) - oxt_sahp_mod)
 
         # AIS 5-HT1A Gi/o -> GIRK conductance suppresses spontaneous thermal/synaptic noise
         noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier * max(0.25, 1.0 - (0.55 * eff_1a))
@@ -1489,6 +1572,11 @@ def brain_step(
                             ser_syn_gain = 1.0
                             if idx_amygdala_bla >= 0 and i == idx_amygdala_bla:
                                 ser_syn_gain = max(0.42, 1.0 - (0.55 * o_5ht1a_raw[d])) * dom_nmda_epsc_gain[d]
+                                if oxytocin is not None and oxytocin[d] > 0.05:
+                                    # Presynaptic GABA_B receptor activation on cortical inputs blocks Ca2+ channels,
+                                    # reducing glutamate EPSC by up to ~60%
+                                    oxt_bla_brake = 1.0 / (1.0 + (1.50 * oxytocin[d]))
+                                    ser_syn_gain *= oxt_bla_brake
                             elif not is_sensory and not is_motor and not is_lhb:
                                 ser_syn_gain = (1.0 + (0.35 * eff_2a)) * dom_nmda_epsc_gain[d]
                             # Excitatory transmission modulated by retrograde Nitric Oxide gas, 2-AG DSE, and 5-HT1B/2A/D-serine gain
@@ -2166,13 +2254,18 @@ def brain_step(
                 if is_embryonic and node_traces[i] > 0.04 and node_traces[j] > 0.04:
                     synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.06 * eff_lr_mult_d))
 
+                # MIF-1 Bioactive Fragment Positive Allosteric Modulation of Dopamine D2/D4:
+                eff_da = dopamine[d]
+                if oxt_metabolite is not None and oxt_metabolite[d] > 0.01:
+                    eff_da = dopamine[d] * (1.0 + (0.80 * oxt_metabolite[d]))
+
                 if synaptic_tags[w_idx] > 0.01:
                     abgc_mult = 2.2 if is_abgc_conn else 1.0
                     effective_lr = (worm_lr * 0.05) * acetylcholine[d] * eff_lr_mult_d * abgc_mult * (1.0 + (0.65 * eff_2a_j))
                     
-                    if dopamine[d] > 0.05:
-                        ltp = dopamine[d] * synaptic_tags[w_idx] * effective_lr
-                        if ltp > 0.0001:
+                    if eff_da > 0.05:
+                        ltp = eff_da * synaptic_tags[w_idx] * effective_lr
+                        if ltp > 1e-7:
                             if w > 0: w += ltp
                             else: w -= ltp
                                 
@@ -2180,8 +2273,8 @@ def brain_step(
                     # Preserves daytime-tagged engrams at calm baseline tonic 5-HT for reward/REM capture,
                     # while pruning unrewarded tagged synapses during moderate aversive stress.
                     supra_tonic = max(0.0, serotonin[d] - (tonic_serotonin + 0.05))
-                    if supra_tonic > 0.0 and o_5ht1a[d] > 0.15 and dopamine[d] < 0.25:
-                        ltd = (1.10 * o_5ht1a[d] * min(1.5, supra_tonic)) * synaptic_tags[w_idx] * effective_lr * (1.0 - (dopamine[d] * 4.0))
+                    if supra_tonic > 0.0 and o_5ht1a[d] > 0.15 and eff_da < 0.25:
+                        ltd = (1.10 * o_5ht1a[d] * min(1.5, supra_tonic)) * synaptic_tags[w_idx] * effective_lr * (1.0 - (eff_da * 4.0))
                         if ltd > 1e-7:
                             if w > 0.0: w = max(0.0, w - ltd)
                             else: w = min(0.0, w + ltd)
@@ -2197,8 +2290,8 @@ def brain_step(
                     # during non-reward periods recruits calcineurin (PP2B) to dephosphorylate
                     # active-zone scaffolding RIM1alpha, depressing unreinforced active synapses
                     # while sparing silent daytime-tagged engrams.
-                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and node_traces[i] > 0.1 and dopamine[d] < 0.20:
-                        ecb_ltd = (ecb_2ag[j] * 0.5) * node_traces[i] * effective_lr * (1.0 - (dopamine[d] * 5.0))
+                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and node_traces[i] > 0.1 and eff_da < 0.20:
+                        ecb_ltd = (ecb_2ag[j] * 0.5) * node_traces[i] * effective_lr * (1.0 - (eff_da * 5.0))
                         if ecb_ltd > 0.00005:
                             if w > 0.0: w = max(0.0, w - ecb_ltd)
                             else: w = min(0.0, w + ecb_ltd)
@@ -2206,7 +2299,7 @@ def brain_step(
                 # Cooperative Homosynaptic BCM-LTD (0.02 <= y_j < theta_m(d)):
                 # Sub-threshold postsynaptic depolarization with active presynaptic firing (x_i > 0.15)
                 # recruits extrasynaptic GluN1/GluN2B (GlyT1 glycine) + synaptic co-agonist signaling.
-                elif domain_d_serine is not None and not is_embryonic and not is_asleep and node_traces[i] > 0.15 and node_traces[j] >= 0.02 and node_traces[j] < dom_bcm_theta[d] and dopamine[d] < 0.20:
+                elif domain_d_serine is not None and not is_embryonic and not is_asleep and node_traces[i] > 0.15 and node_traces[j] >= 0.02 and node_traces[j] < dom_bcm_theta[d] and eff_da < 0.20:
                     x_tr = node_traces[i]
                     y_tr = node_traces[j]
                     theta_m_d = dom_bcm_theta[d]
@@ -2216,7 +2309,7 @@ def brain_step(
                     gly_ltd_occ = gly_d / (gly_d + 0.25)
                     glun2b_ltd_fac = 0.55 + (0.45 * (1.0 - (0.50 * dom_nr2a[d])))
                     coag_ltd = gly_ltd_occ * (0.35 + (0.65 * dser_ltd_occ)) * glun2b_ltd_fac
-                    bcm_ltd = 0.60 * worm_lr * x_tr * y_tr * (theta_m_d - y_tr) * coag_ltd * (1.0 - (dopamine[d] * 5.0))
+                    bcm_ltd = 0.60 * worm_lr * x_tr * y_tr * (theta_m_d - y_tr) * coag_ltd * (1.0 - (eff_da * 5.0))
                     if bcm_ltd > 1e-7:
                         if w > 0.0: w = max(0.0, w - bcm_ltd)
                         else: w = min(0.0, w + bcm_ltd)
@@ -2224,14 +2317,14 @@ def brain_step(
                 # THE HARROWING: Preserved for discrete Stage 1 culmination audit (apply_the_harrowing).
                 # Continuous STDP and heterosynaptic depression govern active plasticity.
                 elif frames_lived > 100 and node_traces[i] > 0.1 and node_traces[j] < 0.01:
-                    penalty = 0.0005 * dopamine[d]
+                    penalty = 0.0005 * eff_da
                     if w > 0.0: w = max(0.0, w - penalty)
                     else: w = min(0.0, w + penalty)
 
                 # REBUS (Relaxed Beliefs Under High 5-HT2A Entropy):
                 # Crisis-level 5-HT2A signaling softens rigid, over-committed unrewarded priors (|w| > 0.55)
                 # toward flexible mid-range weights without erasing newly formed or moderate engrams.
-                if eff_2a_j > 0.25 and abs(w) > 0.55 and dopamine[d] < 0.20 and not is_asleep and not is_abgc_conn:
+                if eff_2a_j > 0.25 and abs(w) > 0.55 and eff_da < 0.20 and not is_asleep and not is_abgc_conn:
                     excess_prior = abs(w) - 0.55
                     rebus_relax = excess_prior * (0.008 * eff_2a_j)
                     if w > 0.0:
@@ -2483,8 +2576,9 @@ def brain_step(
             # Astrocytic 5-HT1A -> EAAT2 / Nrf2 / metallothionein upregulation accelerates glutamate & ROS clearance
             metabolic_waste[i] *= max(0.95, 1.0 - (0.012 * o_5ht1a[d_i]))
 
-        # Postsynaptic 5-HT2A Gq/PKC suppression of I_sAHP accelerates spike-frequency adaptation recovery
-        neuron_fatigue[i] = max(0.0, neuron_fatigue[i] - (0.005 * (1.0 + (1.20 * o_5ht2a[d_i]))))
+        # Postsynaptic 5-HT2A & OXTR Gq/PKC suppression of I_M/I_sAHP accelerates spike-frequency adaptation recovery
+        oxt_rec_boost = (0.80 * oxytocin[d_i]) if (oxytocin is not None and (is_dg_domain[d_i] or b_type_i == 3 or b_type_i == 4)) else 0.0
+        neuron_fatigue[i] = max(0.0, neuron_fatigue[i] - (0.005 * (1.0 + (1.20 * o_5ht2a[d_i]) + oxt_rec_boost)))
 
         if is_nrem:
             # --- CSR SPARSE MATH: Downscale only living synapses ---

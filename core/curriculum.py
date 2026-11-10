@@ -363,7 +363,7 @@ class Curriculum:
             score_threshold=7000,
             mutation_multiplier=0.325,
             spawn_radius=None, 
-            unlocked_nodes=self._resolve_nodes(["SMELL_BOTS_L", "SMELL_BOTS_R"]) 
+            unlocked_nodes=self._resolve_nodes(["SMELL_BOTS_L", "SMELL_BOTS_R", "OXYTOCIN_PVN"]) 
             + self._get_hidden_slice(["AMYGDALA"], 0.50, 1.00)
             + self._get_hidden_slice(["INTERO"], 0.70, 1.00)
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.70,1.00)

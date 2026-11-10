@@ -131,7 +131,12 @@ def fast_physics_step(
     idx_vestib_proprio_l=-1,
     idx_vestib_proprio_r=-1,
     aldoc_domains_mask=None,
-    cerebellar_domains_mask=None
+    cerebellar_domains_mask=None,
+    oxytocin=None,
+    oxt_metabolite=None,
+    idx_oxytocin_pvn=-1,
+    idx_smell_bots_l=-1,
+    idx_smell_bots_r=-1
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -413,7 +418,14 @@ def fast_physics_step(
         idx_vestib_proprio_l,
         idx_vestib_proprio_r,
         aldoc_domains_mask,
-        cerebellar_domains_mask
+        cerebellar_domains_mask,
+        oxytocin,
+        oxt_metabolite,
+        idx_oxytocin_pvn,
+        idx_smell_bots_l,
+        idx_smell_bots_r,
+        idx_touch_l,
+        idx_touch_r
     )
 
     if vlpo_state[0] == 1:
@@ -621,7 +633,12 @@ def run_amortized_headless_kernel(
     idx_vestib_proprio_l=-1,
     idx_vestib_proprio_r=-1,
     aldoc_domains_mask=None,
-    cerebellar_domains_mask=None
+    cerebellar_domains_mask=None,
+    oxytocin=None,
+    oxt_metabolite=None,
+    idx_oxytocin_pvn=-1,
+    idx_smell_bots_l=-1,
+    idx_smell_bots_r=-1
 ):
     steps_executed = 0
     is_dead = False
@@ -706,7 +723,12 @@ def run_amortized_headless_kernel(
             idx_vestib_proprio_l,
             idx_vestib_proprio_r,
             aldoc_domains_mask,
-            cerebellar_domains_mask
+            cerebellar_domains_mask,
+            oxytocin,
+            oxt_metabolite,
+            idx_oxytocin_pvn,
+            idx_smell_bots_l,
+            idx_smell_bots_r
         )
 
         if meal_triggered:
@@ -877,6 +899,9 @@ class WormEnvironment:
         self.domain_ip3 = np.zeros(nd, dtype=np.float64)
         self.domain_d_serine = np.full(nd, 0.35, dtype=np.float64)
         self.domain_glycine = np.full(nd, 0.20, dtype=np.float64)
+        # Oxytocin and Bioactive Cleavage Metabolites (MIF-1 / OT(4-9))
+        self.oxytocin = np.zeros(nd, dtype=np.float64)
+        self.oxt_metabolite = np.zeros(nd, dtype=np.float64)
         
         # Endocrine and Somatic State
         self.stomach = np.array([self.starting_yolk], dtype=np.float64)
@@ -1151,6 +1176,8 @@ class WormEnvironment:
         self.domain_ip3.fill(0.0)
         self.domain_d_serine.fill(0.35)
         self.domain_glycine.fill(0.20)
+        self.oxytocin.fill(0.0)
+        self.oxt_metabolite.fill(0.0)
         self.a1_receptors.fill(0.0)
 
         # Endocrine and Somatic State
@@ -1335,7 +1362,12 @@ class WormEnvironment:
                 getattr(self.blueprint, 'idx_vestib_proprio_l', -1),
                 getattr(self.blueprint, 'idx_vestib_proprio_r', -1),
                 getattr(self.blueprint, 'aldoc_domains_mask', None),
-                getattr(self.blueprint, 'cerebellar_domains_mask', None)
+                getattr(self.blueprint, 'cerebellar_domains_mask', None),
+                self.oxytocin,
+                self.oxt_metabolite,
+                getattr(self.blueprint, 'idx_oxytocin_pvn', -1),
+                getattr(self.blueprint, 'idx_smell_bots_l', -1),
+                getattr(self.blueprint, 'idx_smell_bots_r', -1)
             )
 
             self.frames_lived += steps_done
@@ -1505,7 +1537,12 @@ class WormEnvironment:
             getattr(self.blueprint, 'idx_vestib_proprio_l', -1),
             getattr(self.blueprint, 'idx_vestib_proprio_r', -1),
             getattr(self.blueprint, 'aldoc_domains_mask', None),
-            getattr(self.blueprint, 'cerebellar_domains_mask', None)
+            getattr(self.blueprint, 'cerebellar_domains_mask', None),
+            self.oxytocin,
+            self.oxt_metabolite,
+            getattr(self.blueprint, 'idx_oxytocin_pvn', -1),
+            getattr(self.blueprint, 'idx_smell_bots_l', -1),
+            getattr(self.blueprint, 'idx_smell_bots_r', -1)
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door
