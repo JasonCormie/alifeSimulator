@@ -150,7 +150,9 @@ def fast_physics_step(
     temp_amplitude = env_params[7]
     ambient_temp = calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude)
     
-    circadian_phase[0] = (time_of_day % (2.0 * math.pi)) / (2.0 * math.pi)
+    # Radians in [0, 2*pi): brain_step computes scn_signal = max(0, sin(phase)), matching
+    # sun_intensity = max(0, sin(time_of_day)) (day = first half-cycle, night = second).
+    circadian_phase[0] = time_of_day % (2.0 * math.pi)
     
     bird_attacking = step_predators(
         birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
