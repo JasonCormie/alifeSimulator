@@ -48,6 +48,10 @@ dash_surface = None
 clock = None
 args = None
 
+# Chemical Telemetry Pod Configuration (DA, 5-HT, NE, ACh)
+CHEM_COLORS = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+CHEM_MAXES = [5.0, 5.0, 1.0, 1.0]
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
     parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-5).")
@@ -253,7 +257,8 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
 
 # STREAMING_CHUNK:Defining chemical telemetry pod renderer... 
 def draw_telemetry_pods(surface, env, blueprint, offset_x, offset_y, grid_spacing_x, grid_spacing_y):
-    chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+    chem_colors = CHEM_COLORS
+    chem_maxes = CHEM_MAXES
     grid_w = int(math.sqrt(blueprint.num_neurons))
     
     for d in range(blueprint.num_domains):
@@ -279,7 +284,8 @@ def draw_telemetry_pods(surface, env, blueprint, offset_x, offset_y, grid_spacin
         rect = pygame.Rect(pod_x - 2, pod_y - 2, total_w + 2, max_h + 2)
         pygame.draw.rect(surface, (0, 0, 0), rect, 1)
         for i, level in enumerate(levels):
-            h = int(min(1.0, max(0.0, level)) * max_h)
+            norm_lvl = level / chem_maxes[i]
+            h = int(min(1.0, max(0.0, norm_lvl)) * max_h)
             if h > 0:
                 b_rect = pygame.Rect(pod_x + (i * (bar_w + 1)), pod_y + (max_h - h), bar_w, h)
                 pygame.draw.rect(surface, chem_colors[i], b_rect)
@@ -951,7 +957,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
     # 7. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
     if env is not None and hasattr(env, 'dopamine'):
-        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+        chem_colors = CHEM_COLORS
+        chem_maxes = CHEM_MAXES
         for d in range(blueprint.num_domains):
             if d not in domain_centers:
                 continue
@@ -965,7 +972,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
             pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
             for k, lvl in enumerate(levels):
-                h = int(min(1.0, max(0.0, lvl)) * max_h)
+                norm_lvl = lvl / chem_maxes[k]
+                h = int(min(1.0, max(0.0, norm_lvl)) * max_h)
                 if h > 0:
                     pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
 
@@ -1424,7 +1432,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
 
     # 6. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
     if env is not None and hasattr(env, 'dopamine'):
-        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+        chem_colors = CHEM_COLORS
+        chem_maxes = CHEM_MAXES
         for d_idx, (cx, cy) in domain_centers.items():
             levels = [env.dopamine[d_idx], env.serotonin[d_idx], env.norepinephrine[d_idx], env.acetylcholine[d_idx]]
             bar_w = 4 if ISO_COLLAPSE_ALL else 2
@@ -1435,7 +1444,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
             pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
             for k, lvl in enumerate(levels):
-                h = int(min(1.0, max(0.0, lvl)) * max_h)
+                norm_lvl = lvl / chem_maxes[k]
+                h = int(min(1.0, max(0.0, norm_lvl)) * max_h)
                 if h > 0:
                     pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
 
@@ -1651,6 +1661,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         dg_spikes = int(np.count_nonzero(dg_cells > 0.5))
         mc_cells = axon_cog[32:48]
         mc_spikes = int(np.count_nonzero(mc_cells > 0.5))
+        basket_gaba = min(1.0, dg_spikes * 0.25)
         hunger_val = float(axon_cog[51]) if len(axon_cog) > 51 else max(0.0, 1.0 - stomach / max_stomach)
         fear_val = float(axon_cog[52]) if len(axon_cog) > 52 else float(sensory[15])
         sleep_pressure = float(axon_cog[53]) if len(axon_cog) > 53 else (0.8 if is_asleep else 0.2)
@@ -1713,20 +1724,37 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         retinal_gaba = float(env.ambient_gaba[vis_dom]) if len(env.ambient_gaba) > vis_dom else 0.3
         excitotoxicity_alert = bool(np.max(vis_calcium) > 2.0)
         
-        dg_domain_6 = blueprint.astrocyte_domains[6] if len(blueprint.astrocyte_domains) > 6 else []
-        dg_domain_9 = blueprint.astrocyte_domains[9] if len(blueprint.astrocyte_domains) > 9 else []
-        dg_mature_nodes = dg_domain_6[:16] if dg_domain_6 else list(range(512, min(528, blueprint.num_neurons)))
-        dg_abgc_nodes = dg_domain_9[:16] if dg_domain_9 else list(range(528, min(544, blueprint.num_neurons)))
-        
-        dg_cells_mature = env.activations[dg_mature_nodes] if len(dg_mature_nodes) > 0 else np.zeros(16)
-        dg_cells_abgc = env.activations[dg_abgc_nodes] if len(dg_abgc_nodes) > 0 else np.zeros(16)
+        # Cognitive Core (Dentate Gyrus Mature, abGC, and Hilar Mossy Cells)
+        c1_nodes = blueprint.get_domain_nodes('CORE1') if hasattr(blueprint, 'get_domain_nodes') else []
+        c2_nodes = blueprint.get_domain_nodes('CORE2') if hasattr(blueprint, 'get_domain_nodes') else []
+        c3_nodes = blueprint.get_domain_nodes('CORE3') if hasattr(blueprint, 'get_domain_nodes') else []
+
+        d_cog1 = blueprint.resolve_domain_idx('CORE1') if hasattr(blueprint, 'resolve_domain_idx') else (8 if len(blueprint.astrocyte_domains) > 8 else 6)
+        d_cog2 = blueprint.resolve_domain_idx('CORE2') if hasattr(blueprint, 'resolve_domain_idx') else (9 if len(blueprint.astrocyte_domains) > 9 else 9)
+        d_cog3 = blueprint.resolve_domain_idx('CORE3') if hasattr(blueprint, 'resolve_domain_idx') else (10 if len(blueprint.astrocyte_domains) > 10 else 7)
+
+        dg_mature_nodes = c1_nodes if c1_nodes else (blueprint.astrocyte_domains[d_cog1] if len(blueprint.astrocyte_domains) > d_cog1 else list(range(512, min(592, blueprint.num_neurons))))
+        dg_abgc_nodes = c2_nodes if c2_nodes else (blueprint.astrocyte_domains[d_cog2] if len(blueprint.astrocyte_domains) > d_cog2 else list(range(592, min(672, blueprint.num_neurons))))
+        mc_nodes_all = c3_nodes if c3_nodes else (blueprint.astrocyte_domains[d_cog3] if len(blueprint.astrocyte_domains) > d_cog3 else list(range(672, min(768, blueprint.num_neurons))))
+
+        dg_mature_sample = dg_mature_nodes[:16]
+        dg_abgc_sample = dg_abgc_nodes[:16]
+        mc_sample = mc_nodes_all[:16]
+
+        dg_cells_mature = env.activations[dg_mature_sample] if len(dg_mature_sample) > 0 else np.zeros(16)
+        dg_cells_abgc = env.activations[dg_abgc_sample] if len(dg_abgc_sample) > 0 else np.zeros(16)
         dg_cells = np.concatenate([dg_cells_mature, dg_cells_abgc])
         dg_spikes = int(np.count_nonzero(dg_cells > 0.5))
-        
-        mc_domain = blueprint.astrocyte_domains[7] if len(blueprint.astrocyte_domains) > 7 else []
-        mc_nodes = mc_domain[:16] if mc_domain else list(range(544, min(560, blueprint.num_neurons)))
-        mc_cells = env.activations[mc_nodes] if len(mc_nodes) > 0 else np.zeros(16)
+
+        mc_cells = env.activations[mc_sample] if len(mc_sample) > 0 else np.zeros(16)
         mc_spikes = int(np.count_nonzero(mc_cells > 0.5))
+
+        # Real biophysical ambient GABA feedback pool on the cognitive board (Domains CORE1 / CORE2 / CORE3)
+        cog_doms = [d for d in [d_cog1, d_cog2, d_cog3] if d is not None and hasattr(env, 'ambient_gaba') and d < len(env.ambient_gaba)]
+        if cog_doms:
+            basket_gaba = min(1.0, float(np.mean([env.ambient_gaba[d] for d in cog_doms])))
+        else:
+            basket_gaba = min(1.0, dg_spikes * 0.25)
         
         idx_hunger = getattr(blueprint, 'idx_hunger_hypothalamus', -1)
         idx_sated = getattr(blueprint, 'idx_sated', -1)
@@ -1860,8 +1888,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
 
     dash_surface.blit(sub_font.render("HILAR MOSSY CELLS & BASKET INHIBITION", True, (180, 215, 255)), (mid_x, 408))
     draw_metric_bar(dash_surface, mid_x, 432, 250, 16, mc_spikes / 16.0, 1.0, (160, 120, 255), f"Mossy Cell Activity: {mc_spikes}/16 Cells")
-    basket_gaba = min(1.0, dg_spikes * 0.25)
-    draw_metric_bar(dash_surface, mid_x, 466, 250, 16, basket_gaba, 1.0, (255, 100, 160), f"Basket GABA Feedback: {basket_gaba*100:.0f}%")
+    draw_metric_bar(dash_surface, mid_x, 466, 250, 16, basket_gaba, 1.0, (255, 100, 160), f"Basket GABA Feedback: {basket_gaba*100:.1f}%")
     dash_surface.blit(sub_font.render("CIRCADIAN CLOCK & SLEEP GATE", True, (180, 215, 255)), (mid_x, 502))
     draw_metric_bar(dash_surface, mid_x, 526, 250, 16, sleep_pressure, 1.0, (100, 180, 255), f"Adenosine Somnogen: {sleep_pressure*100:.1f}%")
     dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if sleep_pressure > 0.6 else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
