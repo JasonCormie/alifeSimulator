@@ -2421,7 +2421,7 @@ class Curriculum:
             score_threshold=7000,
             mutation_multiplier=0.325,
             spawn_radius=None, 
-            unlocked_nodes=self._resolve_nodes(["SMELL_BOTS_L", "SMELL_BOTS_R"]) 
+            unlocked_nodes=self._resolve_nodes(["SMELL_BOTS_L", "SMELL_BOTS_R", "OXYTOCIN_PVN"]) 
             + self._get_hidden_slice(["AMYGDALA"], 0.50, 1.00)
             + self._get_hidden_slice(["INTERO"], 0.70, 1.00)
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.70,1.00)
@@ -2659,16 +2659,25 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     active_mut_mask = final_mutation_mask & was_active
     dormant_mut_mask = final_mutation_mask & (~was_active)
 
-    num_active_mutations = int(np.sum(active_mut_mask))
-    if num_active_mutations > 0:
-        synapses_1d[active_mut_mask] += np.random.uniform(-0.15, 0.15, num_active_mutations)
+    # Split active perturbations between current-tier synapses and rare prior-tier tweaks
+    new_active_mask = active_mut_mask & is_new_node_synapse
+    legacy_active_mask = active_mut_mask & (~is_new_node_synapse)
+
+    num_new_active = int(np.sum(new_active_mask))
+    if num_new_active > 0:
+        synapses_1d[new_active_mask] += np.random.uniform(-0.15, 0.15, num_new_active)
+
+    num_legacy_active = int(np.sum(legacy_active_mask))
+    if num_legacy_active > 0:
+        # Prior-tier circuits only take reduced-amplitude perturbations (0.2x) when they pass the 5% gate
+        synapses_1d[legacy_active_mask] += np.random.uniform(-0.03, 0.03, num_legacy_active)
 
     # ====================================================================
     # 3. THE HARROWING (Fetal Axonal Retraction - Vectorized)
-    # Target only mutated pre-existing synapses to prevent eroding unmutated circuitry
+    # Restrict fetal retraction to current-tier synapses so fine evolved ancestral weights are not wiped
     # ====================================================================
     harrow_mask = (
-        active_mut_mask &
+        new_active_mask &
         (np.abs(synapses_1d) > 0.0) &
         (np.abs(synapses_1d) < 0.08) &
         (np.random.rand(num_synapses) < 0.5)
@@ -2687,7 +2696,13 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
         sprout_prob = np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
         sprout_winners = dormant_indices[np.random.rand(len(dormant_indices)) < sprout_prob]
         if len(sprout_winners) > 0:
-            synapses_1d[sprout_winners] = np.random.uniform(0.02, 0.09, len(sprout_winners)) * signs_1d[sprout_winners]
+            is_new_sprout = is_new_node_synapse[sprout_winners]
+            sprout_mag = np.where(
+                is_new_sprout,
+                np.random.uniform(0.02, 0.09, len(sprout_winners)),
+                np.random.uniform(0.004, 0.018, len(sprout_winners))
+            )
+            synapses_1d[sprout_winners] = sprout_mag * signs_1d[sprout_winners]
     
     # ====================================================================
     # 4. ENFORCE DALE'S PRINCIPLE (The Boundary Wall)
@@ -2699,15 +2714,17 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     synapses_1d[neg_mask] = np.clip(synapses_1d[neg_mask], -2.0, 0.0)
 
     # 5. MUTATE PHYSIOLOGY
-    metabolic_chance = mutation_rate * 2.0 
+    # Preserve evolved systemic physiology in higher tiers via the same 5% gate and 0.2x impact
+    metabolic_chance = (mutation_rate * 2.0 * 0.05) if target_tier > 0 else (mutation_rate * 2.0)
+    physio_sigma = 0.01 if target_tier > 0 else 0.05
     num_physio = len(physio_dna)
     physio_mask = np.random.rand(num_physio) < metabolic_chance
 
     gene_ranges = blueprint.physio_max - blueprint.physio_min
-    physio_dna += np.random.normal(0, 0.05, num_physio) * gene_ranges * physio_mask
-    
+    physio_dna += np.random.normal(0, physio_sigma, num_physio) * gene_ranges * physio_mask
+
     # Homeostatic pressure: applied ONLY to mutated genes
-    pull_strength = 0.05 
+    pull_strength = 0.01 if target_tier > 0 else 0.05
     mid_point = (blueprint.physio_min + blueprint.physio_max) / 2.0
     physio_dna -= (physio_dna - mid_point) * pull_strength * physio_mask
     physio_dna = np.clip(physio_dna, blueprint.physio_min, blueprint.physio_max)
@@ -3533,7 +3550,8 @@ def apply_pcdh_culling(
     r_crowd=3.5,
     crowd_capacity=6,
     survival_coeff=0.08,
-    phylogenetic_mask=None
+    phylogenetic_mask=None,
+    flat_anatomy_mask=None
 ):
     """
     STAGE 1: EMBRYONIC PCDH-GAMMA HOMOPHILIC CULLING
@@ -3542,6 +3560,11 @@ def apply_pcdh_culling(
     Neurons in overcrowded clusters lacking sufficient homophilic matching
     contacts fail to maintain AKT survival signals, triggering Bax-mediated
     apoptosis and synaptic severance prior to behavioral evaluation.
+
+    When flat_anatomy_mask is provided, mature phylogenetic/protected neighbors
+    contribute reduced steric crowding pressure (0.25x vs 1.0x for active cohort
+    peers) and domains whose anatomy forbids local homophilic synapses derive
+    survival support from legal pathway innervation.
 
     Phylogenetic Memory Protection:
     Neurons inherited from prior curriculum tiers (or designated via phylogenetic_mask)
@@ -3560,30 +3583,48 @@ def apply_pcdh_culling(
             continue
 
         b_type_i = node_biophysics_type[i]
-        local_density = 0
+        local_density = 0.0
         homophilic_strength = 0.0
+        legal_trophic_strength = 0.0
+        has_legal_homophilic = False
 
         for j in range(num_neurons):
-            if i == j:
+            if i == j or neuron_health[j] <= 0.0:
                 continue
             w_idx = i * num_neurons + j
+            rev_idx = j * num_neurons + i
             dist = distance_buffer[w_idx]
+            w_pair = abs(weights[w_idx]) + abs(weights[rev_idx])
+
+            if flat_anatomy_mask is not None:
+                if flat_anatomy_mask[w_idx] > 0.0 or flat_anatomy_mask[rev_idx] > 0.0:
+                    legal_trophic_strength += w_pair
+                    if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
+                        has_legal_homophilic = True
 
             # Detect living homophilic neighbors within local spatial radius
-            if dist <= r_crowd and neuron_health[j] > 0.0 and node_biophysics_type[j] == b_type_i:
-                local_density += 1
-                w_out = abs(weights[w_idx])
-                w_in = abs(weights[j * num_neurons + i])
-                homophilic_strength += (w_out + w_in)
+            if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
+                is_established = bool(protected_nodes_mask[j])
+                if phylogenetic_mask is not None:
+                    if phylogenetic_mask[j]:
+                        is_established = True
+                if flat_anatomy_mask is not None and is_established:
+                    local_density += 0.25
+                else:
+                    local_density += 1.0
+                homophilic_strength += w_pair
 
         # Density-dependent competition threshold
-        # Overcrowding forces competition for homophilic survival signals
+        # Overcrowding forces competition for survival innervation
         if local_density > crowd_capacity:
             excess_crowd = local_density - crowd_capacity
             required_signal = excess_crowd * survival_coeff
+            survival_signal = homophilic_strength
+            if flat_anatomy_mask is not None and not has_legal_homophilic:
+                survival_signal = legal_trophic_strength
 
-            # Insufficient homophilic innervation -> Bax activation -> Apoptosis
-            if homophilic_strength < required_signal:
+            # Insufficient survival innervation -> Bax activation -> Apoptosis
+            if survival_signal < required_signal:
                 neuron_health[i] = 0.0
                 culled_count += 1
 
@@ -3849,7 +3890,16 @@ def brain_step(
     idx_vestib_proprio_l=-1,
     idx_vestib_proprio_r=-1,
     aldoc_domains_mask=None,
-    cerebellar_domains_mask=None
+    cerebellar_domains_mask=None,
+    oxytocin=None,
+    oxt_metabolite=None,
+    idx_oxytocin_pvn=-1,
+    idx_smell_bots_l=-1,
+    idx_smell_bots_r=-1,
+    idx_touch_l=-1,
+    idx_touch_r=-1,
+    iprgc_melanopsin=None,
+    sun_intensity=-1.0
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -3888,7 +3938,34 @@ def brain_step(
     dg_excess = np.full(num_neurons, -1.0, dtype=np.float64)
     dg_refr_pending = np.zeros(num_neurons, dtype=np.float64)
 
-    pain_signal = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
+    # ====================================================================
+    # 1. TAC1+ ZONA INCERTA ANALGESIA GATE & NOCICEPTIVE TRANSDUCTION
+    # ====================================================================
+    # During high appetitive predatory drive (OUT_BITE co-activation / jaw strike effort
+    # or Pitx2+ lateral tectal predatory pursuit), Substance P (Tac1+) co-release
+    # recruits the Zona Incerta to transiently damp somatic nociceptive inputs
+    # (idx_pain_l/r/int) by (1.0 + 1.5 * predatory_bite_drive).
+    # This prevents minor abrasions from aborting an active feeding strike mid-bite.
+    predatory_bite_drive = 0.0
+    if 0 <= idx_bite < num_neurons:
+        predatory_bite_drive = max(activations[idx_bite], max(0.0, inputs[idx_bite]))
+
+    if predatory_bite_drive > 0.05:
+        zi_analgesia = 1.0 + (1.5 * predatory_bite_drive)
+        if 0 <= idx_pain_l < num_neurons:
+            inputs[idx_pain_l] /= zi_analgesia
+        if 0 <= idx_pain_r < num_neurons:
+            inputs[idx_pain_r] /= zi_analgesia
+        if 0 <= idx_pain_int < num_neurons:
+            inputs[idx_pain_int] /= zi_analgesia
+
+    pain_signal = 0.0
+    if 0 <= idx_pain_int < num_neurons:
+        pain_signal = max(pain_signal, inputs[idx_pain_int])
+    if 0 <= idx_pain_l < num_neurons:
+        pain_signal = max(pain_signal, inputs[idx_pain_l])
+    if 0 <= idx_pain_r < num_neurons:
+        pain_signal = max(pain_signal, inputs[idx_pain_r])
     
     max_stomach_val = max_stomach
 
@@ -3972,6 +4049,22 @@ def brain_step(
         for d_idx_m in range(min(num_domains, len(aldoc_domains_mask))):
             is_aldoc_domain[d_idx_m] = aldoc_domains_mask[d_idx_m]
 
+    is_intero_domain = np.zeros(num_domains, dtype=np.bool_)
+    if 0 <= idx_hunger_hypothalamus < num_neurons:
+        is_intero_domain[node_to_domain[idx_hunger_hypothalamus]] = True
+    if 0 <= idx_sated < num_neurons:
+        is_intero_domain[node_to_domain[idx_sated]] = True
+    if 0 <= idx_stomach_cramp < num_neurons:
+        is_intero_domain[node_to_domain[idx_stomach_cramp]] = True
+    if 0 <= idx_oxytocin_pvn < num_neurons:
+        is_intero_domain[node_to_domain[idx_oxytocin_pvn]] = True
+
+    is_amygdala_domain = np.zeros(num_domains, dtype=np.bool_)
+    if 0 <= idx_amygdala_bla < num_neurons:
+        is_amygdala_domain[node_to_domain[idx_amygdala_bla]] = True
+    if 0 <= idx_amygdala_cea < num_neurons:
+        is_amygdala_domain[node_to_domain[idx_amygdala_cea]] = True
+
     # ====================================================================
     # BIOPHYSICAL NEUROENDOCRINE TRANSDUCTION (No Raw Stomach Telepathy)
     # ====================================================================
@@ -4035,6 +4128,61 @@ def brain_step(
         orexin_level = max(0.0, min(1.0, raw_orexin))
     else:
         orexin_level = max(0.0, min(1.0, 0.60 + (hunger_drive * 0.40) + (cramp_drive * 0.30) - (sated_drive * 0.50)))
+
+    # ====================================================================
+    # 1.86 OXYTOCIN NEUROMODULATORY SYSTEM (PVN/SON Synthesis & Bioactive Cleavage)
+    # ====================================================================
+    # Sources: 7e14ca77, 47ff41ef (Oxytocin Neurological Effects & Interactions)
+    # Triggers:
+    # 1. Conspecific olfactory cues (SMELL_BOTS_L/R)
+    # 2. Gentle somatosensory touch (non-noxious, pain_signal < 0.20)
+    # 3. Postprandial satiety / cooperative feeding (sated_drive, CCK)
+    oxt_release = 0.0
+    if oxytocin is not None:
+        # A. Conspecific Olfactory Detection
+        smell_bots = 0.0
+        if 0 <= idx_smell_bots_l < num_neurons:
+            smell_bots = max(smell_bots, max(0.0, inputs[idx_smell_bots_l]))
+        if 0 <= idx_smell_bots_r < num_neurons:
+            smell_bots = max(smell_bots, max(0.0, inputs[idx_smell_bots_r]))
+
+        # B. Gentle Cutaneous / Vagal Somatosensory Touch (non-noxious)
+        touch_drive = 0.0
+        if pain_signal < 0.20:
+            if 0 <= idx_touch_l < num_neurons:
+                touch_drive = max(touch_drive, max(0.0, inputs[idx_touch_l]))
+            if 0 <= idx_touch_r < num_neurons:
+                touch_drive = max(touch_drive, max(0.0, inputs[idx_touch_r]))
+
+        # C. Afferent Drive into Hypothalamic PVN/SON
+        cck_boost = (satiety_cck[0] * 0.40) if satiety_cck is not None else 0.0
+        pvn_drive = (1.20 * smell_bots) + (0.85 * touch_drive) + (0.45 * sated_drive) + cck_boost
+
+        if 0 <= idx_oxytocin_pvn < num_neurons and allowed_node_mask[idx_oxytocin_pvn] and neuron_health[idx_oxytocin_pvn] > 0.0:
+            if pvn_drive > 0.01:
+                inputs[idx_oxytocin_pvn] = max(inputs[idx_oxytocin_pvn], min(2.0, pvn_drive))
+            pvn_act = max(activations[idx_oxytocin_pvn], max(0.0, inputs[idx_oxytocin_pvn]))
+            oxt_release = 0.08 * pvn_act
+        else:
+            oxt_release = 0.06 * min(2.0, pvn_drive)
+
+        # Magnocellular Somatodendritic Volume Transmission & Enzymatic Prohormone Cleavage:
+        # Parent nonapeptide diffuses through extracellular space and CSF, reaching limbic hubs
+        # (Hypothalamus, Amygdala, Cognitive DG/CA2, Striatum) and broad cortical/sensory circuits.
+        # IRAP (oxytocinase) & PREP cleave parent oxytocin into bioactive fragment MIF-1 (Pro-Leu-Gly-NH2),
+        # an enduring positive allosteric modulator of dopamine D2/D4 receptors.
+        for d in range(num_domains):
+            is_limbic = is_intero_domain[d] or is_amygdala_domain[d] or is_dg_domain[d]
+            vol_mult = 1.0 if is_limbic else 0.45
+            oxytocin[d] += oxt_release * vol_mult
+
+            # Enzymatic degradation of parent cyclic oxytocin (~5% per step)
+            oxt_decay = oxytocin[d] * 0.05
+            oxytocin[d] = max(0.0, min(5.0, oxytocin[d] - oxt_decay))
+
+            # Bioactive fragment cleavage (MIF-1 / OT(4-9)): clears slowly (~0.5% per step)
+            if oxt_metabolite is not None:
+                oxt_metabolite[d] = max(0.0, min(5.0, (oxt_metabolite[d] * 0.995) + (0.70 * oxt_decay)))
 
     is_asleep = (vlpo_state[0] > 0)
     is_nrem = (vlpo_state[0] == 1)
@@ -4272,6 +4420,9 @@ def brain_step(
     # ====================================================================
     if is_asleep and pain_signal > 0.5:
         vlpo_state[0] = 0
+        if len(vlpo_state) >= 3:
+            vlpo_state[1] = 0
+            vlpo_state[2] = 0
         is_asleep = False
         is_nrem = False
         is_rem = False
@@ -4288,6 +4439,8 @@ def brain_step(
     # ====================================================================
     # Subcellular Co-Agonist Segregation & Metabolic Coupling:
     # - Astrocytic PHGDH branches off glycolytic 3-PG (stomach + ANLS domain_lactate) to synthesize L-serine.
+    # - Retrograde 2-AG endocannabinoid spillover engages astroglial CB1 receptors on PAPs, coupling via Gq/PLC
+    #   to mobilize astrocytic IP3, accelerating ANLS lactate export and vesicular SNARE D-serine exocytosis.
     # - Dual-pool cleft D-serine: neuronal SR/Asc-1 tonic baseline + wakefulness/IP3-gated SNARE phasic release
     #   with bell-shaped quadratic frequency tuning peaking in the physiological theta band (nu_theta ~ 0.22).
     # - Regional catabolism: low DAAO (slow SR beta-elimination) in forebrain/DG/retina vs. high postnatal
@@ -4301,20 +4454,6 @@ def brain_step(
     dom_dser_syn_occ = np.full(num_domains, 0.50, dtype=np.float64)
 
     if domain_d_serine is not None:
-        is_intero_domain = np.zeros(num_domains, dtype=np.bool_)
-        if 0 <= idx_hunger_hypothalamus < num_neurons:
-            is_intero_domain[node_to_domain[idx_hunger_hypothalamus]] = True
-        if 0 <= idx_sated < num_neurons:
-            is_intero_domain[node_to_domain[idx_sated]] = True
-        if 0 <= idx_stomach_cramp < num_neurons:
-            is_intero_domain[node_to_domain[idx_stomach_cramp]] = True
-
-        is_amygdala_domain = np.zeros(num_domains, dtype=np.bool_)
-        if 0 <= idx_amygdala_bla < num_neurons:
-            is_amygdala_domain[node_to_domain[idx_amygdala_bla]] = True
-        if 0 <= idx_amygdala_cea < num_neurons:
-            is_amygdala_domain[node_to_domain[idx_amygdala_cea]] = True
-
         is_hindbrain_cpg_domain = np.zeros(num_domains, dtype=np.bool_)
         stomach_ratio_dser = max(0.0, min(1.0, stomach[0] / max(1.0, max_stomach_val)))
         glc_avail = stomach_ratio_dser / (stomach_ratio_dser + 0.12)
@@ -4329,6 +4468,7 @@ def brain_step(
             y2_sum = 0.0
             ca_sum = 0.0
             waste_sum = 0.0
+            ecb_sum = 0.0
             for k_d in range(d_start, d_end):
                 n_d = flat_domains[k_d]
                 if 0 <= n_d < num_neurons:
@@ -4345,12 +4485,27 @@ def brain_step(
                         y2_sum += (tr_n * tr_n)
                         ca_sum += calcium[n_d]
                         waste_sum += metabolic_waste[n_d]
+                        if ecb_2ag is not None:
+                            ecb_sum += ecb_2ag[n_d]
             is_hindbrain_cpg_domain[d] = has_cpg_node
 
             nu_d = (act_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
             mean_y2_d = (y2_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
             mean_ca_d = (ca_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
             mean_waste_d = (waste_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
+            mean_ecb_d = (ecb_sum / float(liv_cnt)) if liv_cnt > 0 else 0.0
+
+            # Retrograde 2-AG Endocannabinoid -> Astroglial CB1 IP3 & ANLS Lactate Recruitment:
+            # Perisynaptic 2-AG spillover engages astrocytic CB1 receptors (Gq-coupled PLCbeta),
+            # generating IP3 and mobilizing ER Ca2+ to stimulate glycogenolysis and aerobic glycolysis.
+            if domain_ip3 is not None and mean_ecb_d > 0.005:
+                domain_ip3[d] = min(2.0, domain_ip3[d] + (0.080 * mean_ecb_d))
+                ip3_d = domain_ip3[d]
+            else:
+                ip3_d = domain_ip3[d] if domain_ip3 is not None else 0.0
+
+            if domain_lactate is not None and ip3_d > 0.1:
+                domain_lactate[d] = min(5.0, domain_lactate[d] + (0.010 * ip3_d * glc_avail))
 
             # 1. Glycolytic PHGDH Metabolic Gate (GLUT1 glucose + ANLS lactate -> 3-PG -> L-serine)
             lac_d = domain_lactate[d] if domain_lactate is not None else 1.5
@@ -4368,13 +4523,13 @@ def brain_step(
             else:
                 theta_bell = 0.0
 
-            ip3_d = domain_ip3[d] if domain_ip3 is not None else 0.0
             neuromod_gq = (
                 (0.30 * min(1.0, acetylcholine[d]))
                 + (0.35 * min(1.0, norepinephrine[d]))
                 + (0.25 * min(1.0, dopamine[d]))
                 + (0.45 * o_5ht2a[d])
                 + (0.60 * min(1.5, ip3_d))
+                + (0.75 * min(1.0, mean_ecb_d))
             )
             amyg_phasic_mult = 1.35 if is_amygdala_domain[d] else 1.0
             nociceptive_windup = (0.055 * pain_signal * p_dser_synth) if (has_cpg_node and pain_signal > 0.10) else 0.0
@@ -4555,15 +4710,19 @@ def brain_step(
             # Presynaptic and glial MAGL clearance
             ecb_2ag[i] *= (1.0 - p_magl_decay)
             # Postsynaptic on-demand synthesis upon depolarization and calcium influx
-            # Gq/11-coupled 5-HT2A activation amplifies PLCbeta -> DAG -> 2-AG mobilization
+            # Gq/11-coupled 5-HT2A & OXTR activation amplifies PLCbeta -> DAG -> 2-AG mobilization
+            oxt_ecb_boost = (0.35 * oxytocin[d]) if (oxytocin is not None and oxytocin[d] > 0.05 and (is_dg_domain[d] or is_intero_domain[d] or node_signs[i] > 0)) else 0.0
             if activations[i] > 0.0 and calcium[i] > 0.12:
-                dagl_synth = p_dagl_rate * (1.0 + (0.30 * o_5ht2a[d])) * activations[i] * ((calcium[i] - 0.12) / (calcium[i] + 0.35))
+                dagl_synth = p_dagl_rate * (1.0 + (0.30 * o_5ht2a[d]) + oxt_ecb_boost) * activations[i] * ((calcium[i] - 0.12) / (calcium[i] + 0.35))
                 ecb_2ag[i] = min(1.0, ecb_2ag[i] + dagl_synth)
                 # Astrocytic IP3 / ANLS Lactate recruitment via perisynaptic astroglial CB1 receptors
                 if domain_ip3 is not None:
                     domain_ip3[d] = min(2.0, domain_ip3[d] + (0.005 * ecb_2ag[i]))
                     if domain_lactate is not None and domain_ip3[d] > 0.1:
                         domain_lactate[d] = min(5.0, domain_lactate[d] + (0.002 * domain_ip3[d]))
+            elif oxt_ecb_boost > 0.0:
+                # Oxytocin receptor stimulation alone mobilizes basal endocannabinoid tone in social/reward hubs
+                ecb_2ag[i] = min(1.0, ecb_2ag[i] + (0.015 * oxt_ecb_boost))
 
         # CELL-SPECIFIC TRANSMITTER RELEASE & TRANSMISSION
         if b_type == 2:
@@ -4639,6 +4798,13 @@ def brain_step(
     hunger_inhibition = float(hunger_level * hunger_veto_strength)
     effective_threat = max(0.0, base_threat - hunger_inhibition)
 
+    # Social Buffering via Oxytocin:
+    # Conspecific presence / oxytocin volume bath attenuates perceived threat in amygdala
+    oxt_cea = 0.0
+    if oxytocin is not None and 0 <= idx_amygdala_cea < num_neurons:
+        oxt_cea = oxytocin[node_to_domain[idx_amygdala_cea]]
+    oxt_buffer = 1.0 / (1.0 + 1.80 * oxt_cea)
+
     if effective_threat > 0.1:
         for d in range(num_domains):
             ne_multiplier = 1.0 + (norepinephrine[d] * 0.8)
@@ -4647,7 +4813,7 @@ def brain_step(
             # exerts top-down threat inhibition strictly moderated by 5-HT1A tone.
             mpfc_2a_brake = 0.35 * mean_cortical_2a * max(0.15, 1.0 - (0.65 * o_5ht1a[d]))
             serotonin_dampener = max(0.20, 1.0 - (0.55 * o_5ht1a[d]) - mpfc_2a_brake)
-            perceived_threat = effective_threat * ne_multiplier * serotonin_dampener
+            perceived_threat = effective_threat * ne_multiplier * serotonin_dampener * oxt_buffer
         
             if perceived_threat > fear_threshold: 
                 is_fear_target = False
@@ -4669,10 +4835,17 @@ def brain_step(
                 if is_fear_target:
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.5)
 
+    # Basolateral Amygdala (BLA) Spontaneous GABA Release:
+    # Oxytocin selectively depolarizes fast-spiking interneurons, elevating local GABA release by up to 200%
+    if oxytocin is not None and 0 <= idx_amygdala_bla < num_neurons:
+        d_bla = node_to_domain[idx_amygdala_bla]
+        if oxytocin[d_bla] > 0.05:
+            ambient_gaba[d_bla] = min(10.0, ambient_gaba[d_bla] + (0.04 * oxytocin[d_bla]))
+
     noise_multiplier = 1.0 - orexin_level
 
     # ====================================================================
-    # 8.5 THALAMIC GATING (Sensory Disconnect During Sleep)
+    # 2.7 THALAMIC GATING (Sensory Disconnect During Sleep)
     # ====================================================================
     if is_asleep:
         # Full Retinotopic Blindfold: Gate all photoreceptor channels (left and right retinas)
@@ -4731,9 +4904,18 @@ def brain_step(
                 sum_light += inputs[idx_eye_r] * neuron_health[idx_eye_r]
                 valid_eyes += 1
 
-    current_light = (sum_light / valid_eyes) if valid_eyes > 0 else 0.0
-    tonic_serotonin = current_light * 0.3
-    if current_light > 0.5:
+    raw_retinal_light = (sum_light / valid_eyes) if valid_eyes > 0 else 0.0
+    ambient_irradiance = sun_intensity if sun_intensity >= 0.0 else raw_retinal_light
+
+    # ipRGC Melanopsin Photic Integration (Slow time-constant filtering of shadow flickers):
+    if iprgc_melanopsin is not None:
+        iprgc_melanopsin[0] += 0.05 * (ambient_irradiance - iprgc_melanopsin[0])
+        current_light = iprgc_melanopsin[0]
+    else:
+        current_light = ambient_irradiance
+
+    tonic_serotonin = current_light * 0.30
+    if current_light > 0.40:
         target_phase = math.pi / 2.0
         phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
         circadian_phase[0] += phase_error * 0.01
@@ -4744,9 +4926,19 @@ def brain_step(
 # ====================================================================
     # 2.9 COROLLARY DISCHARGE & SACCADIC SUPPRESSION
     # ====================================================================
-    # When motor actuators and steering circuits fire, an ascending inhibitory
-    # efference copy dampens retinal/visual sensitivity and looming excitability
-    # to eliminate false-positive panic from self-generated optic flow.
+    # Multi-timescale motor-visual suppression:
+    # 1. Instantaneous Collicular Efference Copy (cd_suppression):
+    #    When motor actuators fire, an ascending inhibitory efference copy
+    #    dampens superficial looming tectal excitability (SC_WFV_LOOMING, b_type == 6)
+    #    to eliminate false-positive panic triggers from self-generated optic flow.
+    #    (Note: Raw photoreceptors b_type == 1 transduce pure photic input without
+    #    retino-motor suppression, preserving BBB Rule 9 retinal input isolation).
+    # 2. Adaptive Cerebellar Forward Model Cancellation (CARD_CB, c_cb):
+    #    When CARD_CB is unlocked and kinematic prediction matches reality (m_prop high),
+    #    Purkinje / DCN forward model cancels self-generated sensory reafference on looming
+    #    (SC_WFV_LOOMING, b_type == 6) and vestibular comparators (DCN_VESTIBULAR_COMPARATOR, b_type == 12).
+    #    When pinned against a wall or obstacle (m_prop -> 0), forward cancellation is withheld immediately,
+    #    restoring 100% sensitivity to looming threats and collision forces.
     motor_activity = 0.0
     for idx_n in range(num_neurons):
         d_n = node_to_domain[idx_n]
@@ -4784,7 +4976,7 @@ def brain_step(
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
         d = node_to_domain[i]
         is_lhb = (b_type == 9 or i == idx_lhb_lateral or i == idx_lhb_medial)
-        is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_scn)
+        is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_scn or i == idx_oxytocin_pvn)
         is_sensory = ((protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero) and not is_lhb
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
 
@@ -4812,7 +5004,8 @@ def brain_step(
         eff_1a = o_5ht1a[d] * w_1a
         eff_2a = o_5ht2a[d] * w_2a
         ais_1a_gate = 0.04 * eff_1a
-        sahp_mod = max(0.45, 1.0 - (0.40 * eff_2a))
+        oxt_sahp_mod = (0.45 * oxytocin[d]) if (oxytocin is not None and (is_dg_domain[d] or b_type == 3 or b_type == 4)) else 0.0
+        sahp_mod = max(0.25, 1.0 - (0.40 * eff_2a) - oxt_sahp_mod)
 
         # AIS 5-HT1A Gi/o -> GIRK conductance suppresses spontaneous thermal/synaptic noise
         noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier * max(0.25, 1.0 - (0.55 * eff_1a))
@@ -4826,7 +5019,7 @@ def brain_step(
         # Müller Glia Direct Optical Waveguiding & Inverted Photoreceptor Dark Current
         if b_type == 1:
             raw_photons = min(1.0, inputs[i] * 1.15)
-            eff_photons = max(0.0, raw_photons - (0.35 * cd_suppression))
+            eff_photons = raw_photons
             # Constitutive inward dark current maintains depolarized state (1.0) in darkness;
             # Photic stimulation (rhodopsin -> transducin -> PDE -> cGMP hydrolysis) causes graded hyperpolarization.
             signal_in = 1.0 - eff_photons
@@ -4852,6 +5045,9 @@ def brain_step(
         retrograde_gain = 1.0
         if nitric_oxide is not None:
             retrograde_gain += 0.50 * nitric_oxide[i]
+
+        msi_vis_exc = 0.0
+        msi_nonvis_exc = 0.0
 
         # --- CSC SPARSE MATH: Find all incoming signals 'j' targeted at 'i' ---
         start_ptr = csc_indptr[i]
@@ -4892,8 +5088,10 @@ def brain_step(
                         sig_j = signals[j]
                         if b_type_j == 3:
                             # Mossy fiber bouton vesicular zinc (Zn2+) non-competitively antagonizes
-                            # NMDA postsynaptic excitation sensitive to GluN2A maturation
-                            zn_antagonism = 1.0 / (1.0 + (vesicular_zinc[j] * 1.5 * dom_nr2a[d]))
+                            # NMDA postsynaptic excitation sensitive to GluN2A maturation.
+                            # Co-released with glutamate during high-frequency bursts rather than at rest.
+                            cleft_zn = abs(signals[j]) * vesicular_zinc[j]
+                            zn_antagonism = 1.0 / (1.0 + (cleft_zn * 1.8 * dom_nr2a[d]))
                             sig_j = signals[j] * zn_antagonism
 
                         # Apply GABA_C shunting to visual domain interneuron transmission
@@ -4920,10 +5118,29 @@ def brain_step(
                             ser_syn_gain = 1.0
                             if idx_amygdala_bla >= 0 and i == idx_amygdala_bla:
                                 ser_syn_gain = max(0.42, 1.0 - (0.55 * o_5ht1a_raw[d])) * dom_nmda_epsc_gain[d]
+                                if oxytocin is not None and oxytocin[d] > 0.05:
+                                    # Presynaptic GABA_B receptor activation on cortical inputs blocks Ca2+ channels,
+                                    # reducing glutamate EPSC by up to ~60%
+                                    oxt_bla_brake = 1.0 / (1.0 + (1.50 * oxytocin[d]))
+                                    ser_syn_gain *= oxt_bla_brake
                             elif not is_sensory and not is_motor and not is_lhb:
                                 ser_syn_gain = (1.0 + (0.35 * eff_2a)) * dom_nmda_epsc_gain[d]
                             # Excitatory transmission modulated by retrograde Nitric Oxide gas, 2-AG DSE, and 5-HT1B/2A/D-serine gain
-                            signal_in += sig_j * w * retrograde_gain * dse_mod * ser_syn_gain
+                            exc_post = sig_j * w * retrograde_gain * dse_mod * ser_syn_gain
+                            signal_in += exc_post
+                            if b_type == 7:
+                                if is_vis_domain[d_src] or b_type_j == 1 or b_type_j == 2 or b_type_j == 6:
+                                    msi_vis_exc += exc_post
+                                else:
+                                    msi_nonvis_exc += exc_post
+
+        if b_type == 7 and msi_vis_exc > 0.01 and msi_nonvis_exc > 0.01:
+            # Multisensory Integration (MSI) via Law of Inverse Effectiveness:
+            # Deep tectal neurons combine weak cross-modal cues (distant vision + faint smell/touch)
+            # superadditively, while compressing high-amplitude point-blank inputs.
+            # Delta_V_MSI = k_msi * (I_vis * I_nonvis) / (1.0 + I_vis + I_nonvis)
+            superadditive_msi = 1.35 * (msi_vis_exc * msi_nonvis_exc) / (1.0 + msi_vis_exc + msi_nonvis_exc)
+            signal_in += superadditive_msi
 
         # Astrocyte GABA Brake / Depolarizing Growth Switch
         # Note: The Lateral Habenula (is_lhb) is devoid of local GABAergic interneurons;
@@ -5086,11 +5303,32 @@ def brain_step(
 
         elif b_type == 6:
             # --- SC_WFV_LOOMING (Superficial Wide-Field Vertical Looming Detector) ---
-            # Non-linear dendritic coincidence detection tuned to rapid visual expansion.
-            # Supralinear summation of converging visual inputs:
+            # Partitioned into:
+            # 1. Medial Tectum (mSC, upper visual field, rows 0..3):
+            #    Tuned to looming shadow expansion from above (aerial predators / bird attacks).
+            #    Supralinear coincidence detection triggers defensive arousal.
+            # 2. Lateral Tectum (lSC, lower visual field, rows 4..7):
+            #    Tuned to prey / food motion in the horizontal/lower visual field.
+            #    Feeds the Pitx2+ crossed orienting and jaw-strike capture circuit.
+            m_start = domain_offsets[d]
+            m_end = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
+            domain_half = max(1, (m_end - m_start) // 2)
+            local_idx = 0
+            for k_scan in range(m_start, m_end):
+                if flat_domains[k_scan] == i:
+                    local_idx = k_scan - m_start
+                    break
+            is_medial_sc = (local_idx < domain_half)
+
             wfv_drive = signal_in
             if signal_in > 0.0:
-                wfv_drive = signal_in * (1.0 + 0.8 * min(2.0, signal_in))
+                if is_medial_sc:
+                    # Medial SC: Non-linear dendritic coincidence detection tuned to looming shadow expansion
+                    wfv_drive = signal_in * (1.0 + 0.8 * min(2.0, signal_in))
+                else:
+                    # Lateral SC: High-gain prey feature detection
+                    wfv_drive = signal_in * (1.0 + 0.5 * min(1.5, signal_in))
+
             wfv_thresh = (p_act_thresh * 1.1) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
             if wfv_drive > wfv_thresh:
                 next_activations[i] = 1.0
@@ -5098,13 +5336,32 @@ def brain_step(
                 neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
                 if not is_asleep:
                     adenosine_pool[d] += 0.04
+                    if is_medial_sc:
+                        # Looming threat recruits locus coeruleus / norepinephrine arousal
+                        norepinephrine[d] = min(3.0, norepinephrine[d] + 0.02)
+                    else:
+                        # Appetitive target salience triggers pre-reward dopamine anticipation
+                        dopamine[d] = min(5.0, dopamine[d] + 0.02)
             else:
                 next_activations[i] = 0.0
 
         elif b_type == 7:
             # --- SC_PREMOTOR_VECTOR (Intermediate Buildup & Burst Generator) ---
-            # Multimodal sensorimotor integration nodes held under tonic GABA clamping.
-            # When released or sensory evidence crosses threshold, triggers high-frequency burst.
+            # Partitioned into:
+            # 1. Medial Premotor Colliculus (mSC premotor, first half of domain):
+            #    Defensive escape burst generator (uncrossed flight, avoidance steering).
+            # 2. Lateral Premotor Colliculus (lSC Pitx2+ predatory, second half of domain):
+            #    Appetitive prey capture (crossed orienting, jaw strike OUT_BITE, Tac1+ analgesia gate).
+            m_start = domain_offsets[d]
+            m_end = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
+            domain_half = max(1, (m_end - m_start) // 2)
+            local_idx = 0
+            for k_scan in range(m_start, m_end):
+                if flat_domains[k_scan] == i:
+                    local_idx = k_scan - m_start
+                    break
+            is_pitx2_lateral = (local_idx >= domain_half)
+
             premotor_thresh = (p_act_thresh * 1.25) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
             if signal_in > premotor_thresh:
                 next_activations[i] = 1.0
@@ -5112,6 +5369,16 @@ def brain_step(
                 neuron_fatigue[i] = min(0.5, neuron_fatigue[i] + 0.08)
                 if not is_asleep:
                     adenosine_pool[d] += 0.05
+                    if is_pitx2_lateral:
+                        # Pitx2+ appetitive burst triggers VTA dopamine reward anticipation
+                        # and co-releases Substance P (Tac1+) for predatory analgesia
+                        dopamine[d] = min(5.0, dopamine[d] + 0.06)
+                        if 0 <= idx_bite < num_neurons and not is_asleep:
+                            # Facilitates jaw strike trigger during final approach
+                            inputs[idx_bite] = max(inputs[idx_bite], 0.30)
+                    else:
+                        # Medial escape burst accelerates flight arousal
+                        norepinephrine[d] = min(3.0, norepinephrine[d] + 0.05)
             else:
                 next_activations[i] = 0.0
 
@@ -5474,13 +5741,25 @@ def brain_step(
                     continue
 
                 if node_biophysics_type[i] == 3:
-                    # MOSSY FIBER PRESYNAPTIC DETONATION FACILITATION:
-                    # Presynaptic Tsodyks-Markram facilitation governed by internal calcium [Ca2+]d
-                    # rather than standard postsynaptic STDP.
-                    # Immature abGCs exhibit 2.2x enhanced facilitation tagging.
+                    # MOSSY FIBER TARGET-SPECIFIC DETONATOR PLASTICITY:
+                    # Target-specific divergence: Pyramidal CI-AMPAR synapses (node_signs[j] > 0)
+                    # undergo presynaptic cAMP/PKA LTP tagging, while Interneuron CP-AMPAR synapses
+                    # (node_signs[j] < 0) undergo presynaptic mGluR7-mediated LTD.
                     if activations[i] > 0.0 and calcium[i] > 0.15:
                         tag_boost = 2.2 if is_abgc_i else 1.0
-                        synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.12 * eff_lr_mult_d * tag_boost * calcium[i]))
+                        if node_signs[j] > 0.0:
+                            # Pyramidal target: Presynaptic LTP tagging (facilitated by high Ca2+ bursts)
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.12 * eff_lr_mult_d * tag_boost * calcium[i]))
+                        else:
+                            # Inhibitory interneuron target (SLIN/Basket): Presynaptic mGluR7 LTD
+                            # High-frequency bursts depress feedforward inhibition
+                            mglur7_ltd = 0.08 * eff_lr_mult_d * calcium[i]
+                            synaptic_tags[w_idx] = max(0.0, synaptic_tags[w_idx] - mglur7_ltd)
+                            if w > 0.0:
+                                w = max(0.01, w - (0.002 * eff_lr_mult_d * (calcium[i] - 0.15)))
+                            elif w < 0.0:
+                                w = min(-0.01, w + (0.002 * eff_lr_mult_d * (calcium[i] - 0.15)))
+                            weights[w_idx] = w
                 else:
                     # Postsynaptic BCM Sliding-Threshold STDP Coincidence Tagging:
                     # Astrocytic D-serine occupancy on synaptic GluN1/GluN2A shifts theta_m(d) leftward
@@ -5489,12 +5768,21 @@ def brain_step(
                     if nitric_oxide is not None:
                         no_tag_factor += 0.40 * nitric_oxide[j]
                     d_ip3 = domain_ip3[d] if domain_ip3 is not None else 0.0
+                    local_cb1_boost = (0.50 * ecb_2ag[j]) if ecb_2ag is not None else 0.0
                     if domain_d_serine is not None:
-                        o_syn_d = dom_dser_syn_occ[d]
-                        dser_coag_gate = 0.35 + (1.30 * o_syn_d)
-                        ser_tag_mod = dser_coag_gate * (1.0 + (0.45 * eff_2a_j * min(1.2, 0.35 + d_ip3))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
+                        # Perisynaptic Astrocytic CB1R Microdomain Coupling:
+                        # Postsynaptic 2-AG spillover binds ensheathing PAP astrocytic CB1 receptors,
+                        # triggering localized SNARE D-serine exocytosis directly into cleft microdomain 'j'.
+                        o_syn_base = dom_dser_syn_occ[d]
+                        o_syn_d = min(1.0, o_syn_base + (0.35 * local_cb1_boost * (1.0 if o_syn_base > 0.10 else 0.0)))
+                        # GlyT1 Cleft Scavenging Boundary: synaptic GluN2A NMDARs are gated strictly by D-serine.
+                        # GlyT1 prevents ambient glycine from substituting for D-serine at the synaptic cleft.
+                        # Normalizes to 1.00 at baseline tonic (o_syn ~ 0.50) and clamps strictly to 0 when D-serine is depleted (< 0.10).
+                        eff_o_syn = max(0.0, (o_syn_d - 0.10) / 0.40)
+                        dser_coag_gate = min(2.50, eff_o_syn * (0.35 + (1.30 * o_syn_d)))
+                        ser_tag_mod = dser_coag_gate * (1.0 + (0.45 * eff_2a_j * min(1.2, 0.35 + d_ip3 + local_cb1_boost))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
                     else:
-                        ser_tag_mod = (1.0 + (0.45 * eff_2a_j * min(1.0, 0.35 + d_ip3))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
+                        ser_tag_mod = (1.0 + (0.45 * eff_2a_j * min(1.0, 0.35 + d_ip3 + local_cb1_boost))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
                     no_tag_factor *= ser_tag_mod
 
                     theta_m_d = dom_bcm_theta[d]
@@ -5512,13 +5800,18 @@ def brain_step(
                 if is_embryonic and node_traces[i] > 0.04 and node_traces[j] > 0.04:
                     synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.06 * eff_lr_mult_d))
 
+                # MIF-1 Bioactive Fragment Positive Allosteric Modulation of Dopamine D2/D4:
+                eff_da = dopamine[d]
+                if oxt_metabolite is not None and oxt_metabolite[d] > 0.01:
+                    eff_da = dopamine[d] * (1.0 + (0.80 * oxt_metabolite[d]))
+
                 if synaptic_tags[w_idx] > 0.01:
                     abgc_mult = 2.2 if is_abgc_conn else 1.0
                     effective_lr = (worm_lr * 0.05) * acetylcholine[d] * eff_lr_mult_d * abgc_mult * (1.0 + (0.65 * eff_2a_j))
                     
-                    if dopamine[d] > 0.05:
-                        ltp = dopamine[d] * synaptic_tags[w_idx] * effective_lr
-                        if ltp > 0.0001:
+                    if eff_da > 0.05:
+                        ltp = eff_da * synaptic_tags[w_idx] * effective_lr
+                        if ltp > 1e-7:
                             if w > 0: w += ltp
                             else: w -= ltp
                                 
@@ -5526,8 +5819,8 @@ def brain_step(
                     # Preserves daytime-tagged engrams at calm baseline tonic 5-HT for reward/REM capture,
                     # while pruning unrewarded tagged synapses during moderate aversive stress.
                     supra_tonic = max(0.0, serotonin[d] - (tonic_serotonin + 0.05))
-                    if supra_tonic > 0.0 and o_5ht1a[d] > 0.15 and dopamine[d] < 0.25:
-                        ltd = (1.10 * o_5ht1a[d] * min(1.5, supra_tonic)) * synaptic_tags[w_idx] * effective_lr * (1.0 - (dopamine[d] * 4.0))
+                    if supra_tonic > 0.0 and o_5ht1a[d] > 0.15 and eff_da < 0.25:
+                        ltd = (1.10 * o_5ht1a[d] * min(1.5, supra_tonic)) * synaptic_tags[w_idx] * effective_lr * (1.0 - (eff_da * 4.0))
                         if ltd > 1e-7:
                             if w > 0.0: w = max(0.0, w - ltd)
                             else: w = min(0.0, w + ltd)
@@ -5543,8 +5836,8 @@ def brain_step(
                     # during non-reward periods recruits calcineurin (PP2B) to dephosphorylate
                     # active-zone scaffolding RIM1alpha, depressing unreinforced active synapses
                     # while sparing silent daytime-tagged engrams.
-                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and node_traces[i] > 0.1 and dopamine[d] < 0.20:
-                        ecb_ltd = (ecb_2ag[j] * 0.5) * node_traces[i] * effective_lr * (1.0 - (dopamine[d] * 5.0))
+                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and node_traces[i] > 0.1 and eff_da < 0.20:
+                        ecb_ltd = (ecb_2ag[j] * 0.5) * node_traces[i] * effective_lr * (1.0 - (eff_da * 5.0))
                         if ecb_ltd > 0.00005:
                             if w > 0.0: w = max(0.0, w - ecb_ltd)
                             else: w = min(0.0, w + ecb_ltd)
@@ -5552,7 +5845,7 @@ def brain_step(
                 # Cooperative Homosynaptic BCM-LTD (0.02 <= y_j < theta_m(d)):
                 # Sub-threshold postsynaptic depolarization with active presynaptic firing (x_i > 0.15)
                 # recruits extrasynaptic GluN1/GluN2B (GlyT1 glycine) + synaptic co-agonist signaling.
-                elif domain_d_serine is not None and not is_embryonic and not is_asleep and node_traces[i] > 0.15 and node_traces[j] >= 0.02 and node_traces[j] < dom_bcm_theta[d] and dopamine[d] < 0.20:
+                elif domain_d_serine is not None and not is_embryonic and not is_asleep and node_traces[i] > 0.15 and node_traces[j] >= 0.02 and node_traces[j] < dom_bcm_theta[d] and eff_da < 0.20:
                     x_tr = node_traces[i]
                     y_tr = node_traces[j]
                     theta_m_d = dom_bcm_theta[d]
@@ -5562,7 +5855,7 @@ def brain_step(
                     gly_ltd_occ = gly_d / (gly_d + 0.25)
                     glun2b_ltd_fac = 0.55 + (0.45 * (1.0 - (0.50 * dom_nr2a[d])))
                     coag_ltd = gly_ltd_occ * (0.35 + (0.65 * dser_ltd_occ)) * glun2b_ltd_fac
-                    bcm_ltd = 0.60 * worm_lr * x_tr * y_tr * (theta_m_d - y_tr) * coag_ltd * (1.0 - (dopamine[d] * 5.0))
+                    bcm_ltd = 0.60 * worm_lr * x_tr * y_tr * (theta_m_d - y_tr) * coag_ltd * (1.0 - (eff_da * 5.0))
                     if bcm_ltd > 1e-7:
                         if w > 0.0: w = max(0.0, w - bcm_ltd)
                         else: w = min(0.0, w + bcm_ltd)
@@ -5570,14 +5863,14 @@ def brain_step(
                 # THE HARROWING: Preserved for discrete Stage 1 culmination audit (apply_the_harrowing).
                 # Continuous STDP and heterosynaptic depression govern active plasticity.
                 elif frames_lived > 100 and node_traces[i] > 0.1 and node_traces[j] < 0.01:
-                    penalty = 0.0005 * dopamine[d]
+                    penalty = 0.0005 * eff_da
                     if w > 0.0: w = max(0.0, w - penalty)
                     else: w = min(0.0, w + penalty)
 
                 # REBUS (Relaxed Beliefs Under High 5-HT2A Entropy):
                 # Crisis-level 5-HT2A signaling softens rigid, over-committed unrewarded priors (|w| > 0.55)
                 # toward flexible mid-range weights without erasing newly formed or moderate engrams.
-                if eff_2a_j > 0.25 and abs(w) > 0.55 and dopamine[d] < 0.20 and not is_asleep and not is_abgc_conn:
+                if eff_2a_j > 0.25 and abs(w) > 0.55 and eff_da < 0.20 and not is_asleep and not is_abgc_conn:
                     excess_prior = abs(w) - 0.55
                     rebus_relax = excess_prior * (0.008 * eff_2a_j)
                     if w > 0.0:
@@ -5590,8 +5883,6 @@ def brain_step(
             w *= flat_anatomy_mask[w_idx]
             weights[w_idx] = max(-2.0, min(2.0, w))
 
-    # ====================================================================
-    # 5. TROPHIC STARVATION & WIRING ECONOMY
     # ====================================================================
     # 5. RETROGRADE TARGET NEUROTROPHIN COMPETITION & WIRING ECONOMY
     # ====================================================================
@@ -5831,8 +6122,9 @@ def brain_step(
             # Astrocytic 5-HT1A -> EAAT2 / Nrf2 / metallothionein upregulation accelerates glutamate & ROS clearance
             metabolic_waste[i] *= max(0.95, 1.0 - (0.012 * o_5ht1a[d_i]))
 
-        # Postsynaptic 5-HT2A Gq/PKC suppression of I_sAHP accelerates spike-frequency adaptation recovery
-        neuron_fatigue[i] = max(0.0, neuron_fatigue[i] - (0.005 * (1.0 + (1.20 * o_5ht2a[d_i]))))
+        # Postsynaptic 5-HT2A & OXTR Gq/PKC suppression of I_M/I_sAHP accelerates spike-frequency adaptation recovery
+        oxt_rec_boost = (0.80 * oxytocin[d_i]) if (oxytocin is not None and (is_dg_domain[d_i] or b_type_i == 3 or b_type_i == 4)) else 0.0
+        neuron_fatigue[i] = max(0.0, neuron_fatigue[i] - (0.005 * (1.0 + (1.20 * o_5ht2a[d_i]) + oxt_rec_boost)))
 
         if is_nrem:
             # --- CSR SPARSE MATH: Downscale only living synapses ---
@@ -5890,6 +6182,15 @@ def brain_step(
     # Postsynaptic A2A Receptor Somnogenic Drive (Gs-coupled activation of VLPO core):
     a2a_drive = (mean_adenosine / (mean_adenosine + 60.0)) * 100.0
 
+    mean_ne = 0.0
+    mean_5ht = 0.0
+    for d in range(num_domains):
+        mean_ne += norepinephrine[d]
+        mean_5ht += serotonin[d]
+    inv_num_domains = 1.0 / max(1, num_domains)
+    mean_ne *= inv_num_domains
+    mean_5ht *= inv_num_domains
+
     if not is_asleep: 
         for d in range(num_domains):
             adenosine_pool[d] += 0.02
@@ -5910,25 +6211,47 @@ def brain_step(
         
         dynamic_sleep_thresh = max(20.0, p_sleep_thresh + hunger_panic + thermal_modifier + histamine_arousal - circadian_relief)
         
-        # Dual trigger: Postsynaptic A2A saturation drive OR high raw adenosine threshold
-        if (a2a_drive > dynamic_sleep_thresh) or (mean_adenosine > dynamic_sleep_thresh):
+        # ====================================================================
+        # TWO-STAGE VLPO RELAY (Type-2 Permissive -> Type-1 Executive)
+        # ====================================================================
+        # Stage 1: Type-2 Permissive Sleep-Initiator Neurons
+        # High threshold, stimulated by A2A (cAMP-PKA-CREB) and waking 5-HT (5-HT2C / Gq)
+        # Insensitive to monoaminergic / NE inhibition
+        ht2c_mod = 1.0 + 0.40 * min(1.0, mean_5ht)
+        type2_drive = a2a_drive * ht2c_mod
+
+        type2_active = (type2_drive > dynamic_sleep_thresh) or (mean_adenosine > dynamic_sleep_thresh)
+        type1_disinhibition = 1.0 if type2_active else 0.0
+
+        # Stage 2: Type-1 Executive Sleep-Maintaining Neurons (Melatonin-modulated Monoaminergic Clamp)
+        # Low threshold, highly excitable once disinhibited by Type-2 local GABA relief.
+        # Profoundly inhibited by wake monoamines (5-HT via 5-HT1A, NE via alpha-2, histamine via TMN).
+        # Melatonin relieves this clamp by suppressing aminergic firing.
+        i_mono = (1.80 * mean_5ht + 1.50 * mean_ne + 0.50 * histamine_level) / (1.0 + 2.50 * melatonin[0])
+        extreme_ado_override = max(0.0, (mean_adenosine - 120.0) * 0.05)
+        e_v1 = (2.0 * type1_disinhibition) + extreme_ado_override - i_mono
+
+        type1_active = False
+        if type2_active and (e_v1 > 0.40):
             vlpo_state[0] = 1
             is_asleep = True
             is_nrem = True
             is_rem = False
+            type1_active = True
+
+        if len(vlpo_state) >= 3:
+            vlpo_state[1] = 1 if type2_active else 0
+            vlpo_state[2] = 1 if type1_active else 0
 
         if rem_ach is not None:
             rem_ach[0] = max(0.0, rem_ach[0] * 0.95)
 
     else: 
+        type2_active = True
+        type1_active = True
         # Emergent Aminergic-Cholinergic REM Flip-Flop (Hobson-McCarley coupled limit cycle)
         if rem_ach is not None:
-            mean_ne = 0.0
-            mean_5ht = 0.0
-            for d in range(num_domains):
-                mean_ne += norepinephrine[d]
-                mean_5ht += serotonin[d]
-            mean_monoamines = (mean_ne + mean_5ht) / (2.0 * max(1, num_domains))
+            mean_monoamines = (mean_ne + mean_5ht) * 0.5
 
             # REM-on disinhibition as monoamines decay
             target_rem_ach = 1.0 / (1.0 + math.exp(15.0 * (mean_monoamines - 0.22)))
@@ -5987,6 +6310,12 @@ def brain_step(
             is_asleep = False
             is_nrem = False
             is_rem = False
+            type2_active = False
+            type1_active = False
+
+        if len(vlpo_state) >= 3:
+            vlpo_state[1] = 1 if type2_active else 0
+            vlpo_state[2] = 1 if type1_active else 0
 
     # ====================================================================
     # 8. CONTINUOUS CHEMICAL PHYSICS (Runs EVERY frame)
@@ -6051,7 +6380,7 @@ def brain_step(
 
 
     # ====================================================================
-    # 10. GLYMPHATIC METABOLIC CLEARANCE (Pulsed by Slow Waves)
+    # 9. GLYMPHATIC METABOLIC CLEARANCE (Pulsed by Infraslow Slow Waves)
     # ====================================================================
     for d in range(num_domains):
         wash_multiplier = 1.0
@@ -6069,7 +6398,7 @@ def brain_step(
             metabolic_waste[i] *= wash_multiplier 
 
     # ====================================================================
-    # 11. STATE COMMIT & MOTOR ATONIA
+    # 10. STATE COMMIT & MOTOR ATONIA
     # ====================================================================
     total_activity = 0.0
     for i in range(num_neurons):
@@ -6681,7 +7010,9 @@ class OrganismBlueprint:
         self.idx_io_climbing_r = self.resolve_node_id(intero.get("IO_CLIMBING_R", -1))
         self.idx_vestib_proprio_l = self.resolve_node_id(intero.get("VESTIB_PROPRIO_L", -1))
         self.idx_vestib_proprio_r = self.resolve_node_id(intero.get("VESTIB_PROPRIO_R", -1))
-        for _attr in ("idx_io_climbing_l", "idx_io_climbing_r", "idx_vestib_proprio_l", "idx_vestib_proprio_r"):
+        # Hypothalamic Oxytocin Hub (PVN/SON)
+        self.idx_oxytocin_pvn = self.resolve_node_id(intero.get("OXYTOCIN_PVN", 822 if self.num_neurons > 822 else -1))
+        for _attr in ("idx_io_climbing_l", "idx_io_climbing_r", "idx_vestib_proprio_l", "idx_vestib_proprio_r", "idx_oxytocin_pvn"):
             if not (0 <= getattr(self, _attr) < self.num_neurons):
                 setattr(self, _attr, -1)
 
@@ -6698,6 +7029,11 @@ class OrganismBlueprint:
         self.idx_smell_bird_l_1 = self.resolve_node_id(sensory.get("SMELL_BIRD_L_1", 16))
         self.idx_smell_bird_r_1 = self.resolve_node_id(sensory.get("SMELL_BIRD_R_1", 32))
         self.idx_smell_bird_r_2 = self.resolve_node_id(sensory.get("SMELL_BIRD_R_2", 40))
+        self.idx_smell_bots_l = self.resolve_node_id(sensory.get("SMELL_BOTS_L", -1))
+        self.idx_smell_bots_r = self.resolve_node_id(sensory.get("SMELL_BOTS_R", -1))
+        for _attr in ("idx_smell_bots_l", "idx_smell_bots_r"):
+            if not (0 <= getattr(self, _attr) < self.num_neurons):
+                setattr(self, _attr, -1)
 
         # Dual Muscle outputs
         self.idx_out_l_1 = self.resolve_node_id(motors.get("OUT_L_1", 23))
@@ -6846,6 +7182,30 @@ class OrganismBlueprint:
                          self.idx_vestib_proprio_l, self.idx_vestib_proprio_r):
             if 0 <= n_cb_hub < self.num_neurons:
                 self.node_biophysics_type[n_cb_hub] = 0
+
+        # Superior Colliculus Mediolateral Partition:
+        # - Medial Colliculus (mSC): Upper visual field (rows 0..3) looming threat / defense
+        # - Lateral Colliculus (lSC): Lower visual field (rows 4..7) Pitx2+ appetitive prey capture
+        self.msc_nodes = []
+        self.lsc_nodes = []
+        for dom_name in ("SSC_L", "SSC_R"):
+            nodes = self.named_domains.get(dom_name, [])
+            if len(nodes) >= 64:
+                self.msc_nodes.extend(nodes[:32])   # Medial: rows 0..3 (looming defense)
+                self.lsc_nodes.extend(nodes[32:])  # Lateral: rows 4..7 (Pitx2+ prey capture)
+            elif len(nodes) > 0:
+                half = len(nodes) // 2
+                self.msc_nodes.extend(nodes[:half])
+                self.lsc_nodes.extend(nodes[half:])
+
+        self.msc_premotor_nodes = []
+        self.lsc_premotor_nodes = []
+        for dom_name in ("GEN3_L", "GEN3_R"):
+            nodes = self.named_domains.get(dom_name, [])
+            if len(nodes) > 0:
+                half = len(nodes) // 2
+                self.msc_premotor_nodes.extend(nodes[:half])  # Medial premotor: uncrossed flight
+                self.lsc_premotor_nodes.extend(nodes[half:]) # Lateral premotor: Pitx2+ crossed orienting
                     
 
 
@@ -7271,6 +7631,8 @@ class OrganismBlueprint:
                                     mask[src_n, dst_n] = 0.0
 
         # 6. SC_WFV_LOOMING (Type 6): Superficial looming detector
+        # - Partitioned into Medial Colliculus (mSC: upper visual field looming defense)
+        #   and Lateral Colliculus (lSC: lower visual field Pitx2+ appetitive prey capture)
         # - Masked to 0.0 against direct motor actuators (OUT_L, OUT_R, OUT_M, OUT_BITE)
         #   (Must route via intermediate/deep SC_PREMOTOR_VECTOR or AMYGDALA)
         # - Direct projections to OUT_BITE strictly masked to 0.0 (looming shadow cannot trigger bite)
@@ -7286,6 +7648,8 @@ class OrganismBlueprint:
                 mask[np.ix_(wfv_nodes, hippo_nodes)] = 0.0
 
         # 7. SC_PREMOTOR_VECTOR (Type 7): Intermediate/deep burst generator
+        # - Medial Premotor (mSC premotor): uncrossed flight/escape burst generator
+        # - Lateral Premotor (lSC Pitx2+): crossed orienting via predorsal bundle & jaw strike capture
         # - Drives motor actuators directly (1.0)
         # - Ascending projections to Hippocampus (DG & Hilus) masked to 0.0 (protects DG pattern separation from motor noise)
         # - Ascending projections back to superficial visual/retinal layers: Excitatory (+1) blocked (0.0),
@@ -7846,6 +8210,10 @@ dash_surface = None
 clock = None
 args = None
 
+# Chemical Telemetry Pod Configuration (DA, 5-HT, NE, ACh)
+CHEM_COLORS = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+CHEM_MAXES = [5.0, 5.0, 1.0, 1.0]
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
     parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-5).")
@@ -8051,7 +8419,8 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
 
 # STREAMING_CHUNK:Defining chemical telemetry pod renderer... 
 def draw_telemetry_pods(surface, env, blueprint, offset_x, offset_y, grid_spacing_x, grid_spacing_y):
-    chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+    chem_colors = CHEM_COLORS
+    chem_maxes = CHEM_MAXES
     grid_w = int(math.sqrt(blueprint.num_neurons))
     
     for d in range(blueprint.num_domains):
@@ -8077,7 +8446,8 @@ def draw_telemetry_pods(surface, env, blueprint, offset_x, offset_y, grid_spacin
         rect = pygame.Rect(pod_x - 2, pod_y - 2, total_w + 2, max_h + 2)
         pygame.draw.rect(surface, (0, 0, 0), rect, 1)
         for i, level in enumerate(levels):
-            h = int(min(1.0, max(0.0, level)) * max_h)
+            norm_lvl = level / chem_maxes[i]
+            h = int(min(1.0, max(0.0, norm_lvl)) * max_h)
             if h > 0:
                 b_rect = pygame.Rect(pod_x + (i * (bar_w + 1)), pod_y + (max_h - h), bar_w, h)
                 pygame.draw.rect(surface, chem_colors[i], b_rect)
@@ -8749,7 +9119,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
     # 7. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
     if env is not None and hasattr(env, 'dopamine'):
-        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+        chem_colors = CHEM_COLORS
+        chem_maxes = CHEM_MAXES
         for d in range(blueprint.num_domains):
             if d not in domain_centers:
                 continue
@@ -8763,7 +9134,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
             pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
             for k, lvl in enumerate(levels):
-                h = int(min(1.0, max(0.0, lvl)) * max_h)
+                norm_lvl = lvl / chem_maxes[k]
+                h = int(min(1.0, max(0.0, norm_lvl)) * max_h)
                 if h > 0:
                     pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
 
@@ -9181,14 +9553,14 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         card = blueprint.get_node_card(i)
         if not board_configs.get(card, {}).get("active", True): continue
         x, y = node_screen_pos[i]
-        intensity = int(neuron_health[i] * 255)
+        intensity = max(0, min(255, int(neuron_health[i] * 255)))
 
         if i in blueprint.sensory_and_cpg_nodes:
-            base_col = (90, 130, 210)
+            base_col = (100, 100, intensity)
         elif i in blueprint.motor_nodes:
-            base_col = (50, 190, 150)
+            base_col = (intensity, 128, 128)
         else:
-            base_col = (130, 110, 160)
+            base_col = (150, intensity, 150)
 
         if i in tactile_nodes and env_inputs[i] > 0.1:
             base_col = (200, 200, 255)
@@ -9222,7 +9594,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
 
     # 6. Chemical Telemetry Pods (DA, 5HT, NE, ACh)
     if env is not None and hasattr(env, 'dopamine'):
-        chem_colors = [(255, 50, 255), (255, 255, 50), (50, 255, 255), (50, 255, 50)]
+        chem_colors = CHEM_COLORS
+        chem_maxes = CHEM_MAXES
         for d_idx, (cx, cy) in domain_centers.items():
             levels = [env.dopamine[d_idx], env.serotonin[d_idx], env.norepinephrine[d_idx], env.acetylcholine[d_idx]]
             bar_w = 4 if ISO_COLLAPSE_ALL else 2
@@ -9233,7 +9606,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             pygame.draw.rect(surface, (10, 14, 20), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2))
             pygame.draw.rect(surface, (50, 65, 85), (pod_x - 1, pod_y - 1, total_w + 2, max_h + 2), 1)
             for k, lvl in enumerate(levels):
-                h = int(min(1.0, max(0.0, lvl)) * max_h)
+                norm_lvl = lvl / chem_maxes[k]
+                h = int(min(1.0, max(0.0, norm_lvl)) * max_h)
                 if h > 0:
                     pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
 
@@ -9449,6 +9823,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         dg_spikes = int(np.count_nonzero(dg_cells > 0.5))
         mc_cells = axon_cog[32:48]
         mc_spikes = int(np.count_nonzero(mc_cells > 0.5))
+        basket_gaba = min(1.0, dg_spikes * 0.25)
         hunger_val = float(axon_cog[51]) if len(axon_cog) > 51 else max(0.0, 1.0 - stomach / max_stomach)
         fear_val = float(axon_cog[52]) if len(axon_cog) > 52 else float(sensory[15])
         sleep_pressure = float(axon_cog[53]) if len(axon_cog) > 53 else (0.8 if is_asleep else 0.2)
@@ -9511,20 +9886,37 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         retinal_gaba = float(env.ambient_gaba[vis_dom]) if len(env.ambient_gaba) > vis_dom else 0.3
         excitotoxicity_alert = bool(np.max(vis_calcium) > 2.0)
         
-        dg_domain_6 = blueprint.astrocyte_domains[6] if len(blueprint.astrocyte_domains) > 6 else []
-        dg_domain_9 = blueprint.astrocyte_domains[9] if len(blueprint.astrocyte_domains) > 9 else []
-        dg_mature_nodes = dg_domain_6[:16] if dg_domain_6 else list(range(512, min(528, blueprint.num_neurons)))
-        dg_abgc_nodes = dg_domain_9[:16] if dg_domain_9 else list(range(528, min(544, blueprint.num_neurons)))
-        
-        dg_cells_mature = env.activations[dg_mature_nodes] if len(dg_mature_nodes) > 0 else np.zeros(16)
-        dg_cells_abgc = env.activations[dg_abgc_nodes] if len(dg_abgc_nodes) > 0 else np.zeros(16)
+        # Cognitive Core (Dentate Gyrus Mature, abGC, and Hilar Mossy Cells)
+        c1_nodes = blueprint.get_domain_nodes('CORE1') if hasattr(blueprint, 'get_domain_nodes') else []
+        c2_nodes = blueprint.get_domain_nodes('CORE2') if hasattr(blueprint, 'get_domain_nodes') else []
+        c3_nodes = blueprint.get_domain_nodes('CORE3') if hasattr(blueprint, 'get_domain_nodes') else []
+
+        d_cog1 = blueprint.resolve_domain_idx('CORE1') if hasattr(blueprint, 'resolve_domain_idx') else (8 if len(blueprint.astrocyte_domains) > 8 else 6)
+        d_cog2 = blueprint.resolve_domain_idx('CORE2') if hasattr(blueprint, 'resolve_domain_idx') else (9 if len(blueprint.astrocyte_domains) > 9 else 9)
+        d_cog3 = blueprint.resolve_domain_idx('CORE3') if hasattr(blueprint, 'resolve_domain_idx') else (10 if len(blueprint.astrocyte_domains) > 10 else 7)
+
+        dg_mature_nodes = c1_nodes if c1_nodes else (blueprint.astrocyte_domains[d_cog1] if len(blueprint.astrocyte_domains) > d_cog1 else list(range(512, min(592, blueprint.num_neurons))))
+        dg_abgc_nodes = c2_nodes if c2_nodes else (blueprint.astrocyte_domains[d_cog2] if len(blueprint.astrocyte_domains) > d_cog2 else list(range(592, min(672, blueprint.num_neurons))))
+        mc_nodes_all = c3_nodes if c3_nodes else (blueprint.astrocyte_domains[d_cog3] if len(blueprint.astrocyte_domains) > d_cog3 else list(range(672, min(768, blueprint.num_neurons))))
+
+        dg_mature_sample = dg_mature_nodes[:16]
+        dg_abgc_sample = dg_abgc_nodes[:16]
+        mc_sample = mc_nodes_all[:16]
+
+        dg_cells_mature = env.activations[dg_mature_sample] if len(dg_mature_sample) > 0 else np.zeros(16)
+        dg_cells_abgc = env.activations[dg_abgc_sample] if len(dg_abgc_sample) > 0 else np.zeros(16)
         dg_cells = np.concatenate([dg_cells_mature, dg_cells_abgc])
         dg_spikes = int(np.count_nonzero(dg_cells > 0.5))
-        
-        mc_domain = blueprint.astrocyte_domains[7] if len(blueprint.astrocyte_domains) > 7 else []
-        mc_nodes = mc_domain[:16] if mc_domain else list(range(544, min(560, blueprint.num_neurons)))
-        mc_cells = env.activations[mc_nodes] if len(mc_nodes) > 0 else np.zeros(16)
+
+        mc_cells = env.activations[mc_sample] if len(mc_sample) > 0 else np.zeros(16)
         mc_spikes = int(np.count_nonzero(mc_cells > 0.5))
+
+        # Real biophysical ambient GABA feedback pool on the cognitive board (Domains CORE1 / CORE2 / CORE3)
+        cog_doms = [d for d in [d_cog1, d_cog2, d_cog3] if d is not None and hasattr(env, 'ambient_gaba') and d < len(env.ambient_gaba)]
+        if cog_doms:
+            basket_gaba = min(1.0, float(np.mean([env.ambient_gaba[d] for d in cog_doms])))
+        else:
+            basket_gaba = min(1.0, dg_spikes * 0.25)
         
         idx_hunger = getattr(blueprint, 'idx_hunger_hypothalamus', -1)
         idx_sated = getattr(blueprint, 'idx_sated', -1)
@@ -9658,8 +10050,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
 
     dash_surface.blit(sub_font.render("HILAR MOSSY CELLS & BASKET INHIBITION", True, (180, 215, 255)), (mid_x, 408))
     draw_metric_bar(dash_surface, mid_x, 432, 250, 16, mc_spikes / 16.0, 1.0, (160, 120, 255), f"Mossy Cell Activity: {mc_spikes}/16 Cells")
-    basket_gaba = min(1.0, dg_spikes * 0.25)
-    draw_metric_bar(dash_surface, mid_x, 466, 250, 16, basket_gaba, 1.0, (255, 100, 160), f"Basket GABA Feedback: {basket_gaba*100:.0f}%")
+    draw_metric_bar(dash_surface, mid_x, 466, 250, 16, basket_gaba, 1.0, (255, 100, 160), f"Basket GABA Feedback: {basket_gaba*100:.1f}%")
     dash_surface.blit(sub_font.render("CIRCADIAN CLOCK & SLEEP GATE", True, (180, 215, 255)), (mid_x, 502))
     draw_metric_bar(dash_surface, mid_x, 526, 250, 16, sleep_pressure, 1.0, (100, 180, 255), f"Adenosine Somnogen: {sleep_pressure*100:.1f}%")
     dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if sleep_pressure > 0.6 else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
@@ -11197,7 +11588,13 @@ def fast_physics_step(
     idx_vestib_proprio_l=-1,
     idx_vestib_proprio_r=-1,
     aldoc_domains_mask=None,
-    cerebellar_domains_mask=None
+    cerebellar_domains_mask=None,
+    oxytocin=None,
+    oxt_metabolite=None,
+    idx_oxytocin_pvn=-1,
+    idx_smell_bots_l=-1,
+    idx_smell_bots_r=-1,
+    iprgc_melanopsin=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -11210,7 +11607,9 @@ def fast_physics_step(
     temp_amplitude = env_params[7]
     ambient_temp = calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude)
     
-    circadian_phase[0] = (time_of_day % (2.0 * math.pi)) / (2.0 * math.pi)
+    # Radians in [0, 2*pi): brain_step computes scn_signal = max(0, sin(phase)), matching
+    # sun_intensity = max(0, sin(time_of_day)) (day = first half-cycle, night = second).
+    circadian_phase[0] = time_of_day % (2.0 * math.pi)
     
     bird_attacking = step_predators(
         birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
@@ -11479,7 +11878,16 @@ def fast_physics_step(
         idx_vestib_proprio_l,
         idx_vestib_proprio_r,
         aldoc_domains_mask,
-        cerebellar_domains_mask
+        cerebellar_domains_mask,
+        oxytocin,
+        oxt_metabolite,
+        idx_oxytocin_pvn,
+        idx_smell_bots_l,
+        idx_smell_bots_r,
+        idx_touch_l,
+        idx_touch_r,
+        iprgc_melanopsin,
+        sun_intensity
     )
 
     if vlpo_state[0] == 1:
@@ -11687,7 +12095,13 @@ def run_amortized_headless_kernel(
     idx_vestib_proprio_l=-1,
     idx_vestib_proprio_r=-1,
     aldoc_domains_mask=None,
-    cerebellar_domains_mask=None
+    cerebellar_domains_mask=None,
+    oxytocin=None,
+    oxt_metabolite=None,
+    idx_oxytocin_pvn=-1,
+    idx_smell_bots_l=-1,
+    idx_smell_bots_r=-1,
+    iprgc_melanopsin=None
 ):
     steps_executed = 0
     is_dead = False
@@ -11772,7 +12186,13 @@ def run_amortized_headless_kernel(
             idx_vestib_proprio_l,
             idx_vestib_proprio_r,
             aldoc_domains_mask,
-            cerebellar_domains_mask
+            cerebellar_domains_mask,
+            oxytocin,
+            oxt_metabolite,
+            idx_oxytocin_pvn,
+            idx_smell_bots_l,
+            idx_smell_bots_r,
+            iprgc_melanopsin
         )
 
         if meal_triggered:
@@ -11943,11 +12363,15 @@ class WormEnvironment:
         self.domain_ip3 = np.zeros(nd, dtype=np.float64)
         self.domain_d_serine = np.full(nd, 0.35, dtype=np.float64)
         self.domain_glycine = np.full(nd, 0.20, dtype=np.float64)
+        # Oxytocin and Bioactive Cleavage Metabolites (MIF-1 / OT(4-9))
+        self.oxytocin = np.zeros(nd, dtype=np.float64)
+        self.oxt_metabolite = np.zeros(nd, dtype=np.float64)
         
         # Endocrine and Somatic State
         self.stomach = np.array([self.starting_yolk], dtype=np.float64)
         self.melatonin = np.zeros(1, dtype=np.float64)
-        self.vlpo_state = np.zeros(1, dtype=np.int32)
+        self.vlpo_state = np.zeros(3, dtype=np.int32)
+        self.iprgc_melanopsin = np.zeros(1, dtype=np.float64)
         self.coma_counter = np.zeros(2, dtype=np.int64)
         self.worm_health = np.array([100.0], dtype=np.float32)
 
@@ -12116,7 +12540,8 @@ class WormEnvironment:
             r_crowd=3.5,
             crowd_capacity=6,
             survival_coeff=0.08,
-            phylogenetic_mask=self.phylogenetic_mask
+            phylogenetic_mask=self.phylogenetic_mask,
+            flat_anatomy_mask=self.blueprint.flat_anatomy_mask
         )
 
         self.compile_sparse_matrices()
@@ -12175,7 +12600,8 @@ class WormEnvironment:
             r_crowd=3.5,
             crowd_capacity=6,
             survival_coeff=0.08,
-            phylogenetic_mask=self.phylogenetic_mask
+            phylogenetic_mask=self.phylogenetic_mask,
+            flat_anatomy_mask=self.blueprint.flat_anatomy_mask
         )
 
         # 2. Recompile sparse matrices
@@ -12217,6 +12643,8 @@ class WormEnvironment:
         self.domain_ip3.fill(0.0)
         self.domain_d_serine.fill(0.35)
         self.domain_glycine.fill(0.20)
+        self.oxytocin.fill(0.0)
+        self.oxt_metabolite.fill(0.0)
         self.a1_receptors.fill(0.0)
 
         # Endocrine and Somatic State
@@ -12224,6 +12652,7 @@ class WormEnvironment:
         self.worm_health[0] = 100.0
         self.melatonin.fill(0.0)
         self.vlpo_state.fill(0)
+        self.iprgc_melanopsin.fill(0.0)
         self.coma_counter.fill(0)
         self.circadian_phase.fill(0.0)
         self.rem_ach.fill(0.0)
@@ -12401,7 +12830,13 @@ class WormEnvironment:
                 getattr(self.blueprint, 'idx_vestib_proprio_l', -1),
                 getattr(self.blueprint, 'idx_vestib_proprio_r', -1),
                 getattr(self.blueprint, 'aldoc_domains_mask', None),
-                getattr(self.blueprint, 'cerebellar_domains_mask', None)
+                getattr(self.blueprint, 'cerebellar_domains_mask', None),
+                self.oxytocin,
+                self.oxt_metabolite,
+                getattr(self.blueprint, 'idx_oxytocin_pvn', -1),
+                getattr(self.blueprint, 'idx_smell_bots_l', -1),
+                getattr(self.blueprint, 'idx_smell_bots_r', -1),
+                self.iprgc_melanopsin
             )
 
             self.frames_lived += steps_done
@@ -12571,7 +13006,13 @@ class WormEnvironment:
             getattr(self.blueprint, 'idx_vestib_proprio_l', -1),
             getattr(self.blueprint, 'idx_vestib_proprio_r', -1),
             getattr(self.blueprint, 'aldoc_domains_mask', None),
-            getattr(self.blueprint, 'cerebellar_domains_mask', None)
+            getattr(self.blueprint, 'cerebellar_domains_mask', None),
+            self.oxytocin,
+            self.oxt_metabolite,
+            getattr(self.blueprint, 'idx_oxytocin_pvn', -1),
+            getattr(self.blueprint, 'idx_smell_bots_l', -1),
+            getattr(self.blueprint, 'idx_smell_bots_r', -1),
+            self.iprgc_melanopsin
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door

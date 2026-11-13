@@ -42,7 +42,8 @@ def apply_pcdh_culling(
     r_crowd=3.5,
     crowd_capacity=6,
     survival_coeff=0.08,
-    phylogenetic_mask=None
+    phylogenetic_mask=None,
+    flat_anatomy_mask=None
 ):
     """
     STAGE 1: EMBRYONIC PCDH-GAMMA HOMOPHILIC CULLING
@@ -51,6 +52,11 @@ def apply_pcdh_culling(
     Neurons in overcrowded clusters lacking sufficient homophilic matching
     contacts fail to maintain AKT survival signals, triggering Bax-mediated
     apoptosis and synaptic severance prior to behavioral evaluation.
+
+    When flat_anatomy_mask is provided, mature phylogenetic/protected neighbors
+    contribute reduced steric crowding pressure (0.25x vs 1.0x for active cohort
+    peers) and domains whose anatomy forbids local homophilic synapses derive
+    survival support from legal pathway innervation.
 
     Phylogenetic Memory Protection:
     Neurons inherited from prior curriculum tiers (or designated via phylogenetic_mask)
@@ -69,30 +75,48 @@ def apply_pcdh_culling(
             continue
 
         b_type_i = node_biophysics_type[i]
-        local_density = 0
+        local_density = 0.0
         homophilic_strength = 0.0
+        legal_trophic_strength = 0.0
+        has_legal_homophilic = False
 
         for j in range(num_neurons):
-            if i == j:
+            if i == j or neuron_health[j] <= 0.0:
                 continue
             w_idx = i * num_neurons + j
+            rev_idx = j * num_neurons + i
             dist = distance_buffer[w_idx]
+            w_pair = abs(weights[w_idx]) + abs(weights[rev_idx])
+
+            if flat_anatomy_mask is not None:
+                if flat_anatomy_mask[w_idx] > 0.0 or flat_anatomy_mask[rev_idx] > 0.0:
+                    legal_trophic_strength += w_pair
+                    if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
+                        has_legal_homophilic = True
 
             # Detect living homophilic neighbors within local spatial radius
-            if dist <= r_crowd and neuron_health[j] > 0.0 and node_biophysics_type[j] == b_type_i:
-                local_density += 1
-                w_out = abs(weights[w_idx])
-                w_in = abs(weights[j * num_neurons + i])
-                homophilic_strength += (w_out + w_in)
+            if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
+                is_established = bool(protected_nodes_mask[j])
+                if phylogenetic_mask is not None:
+                    if phylogenetic_mask[j]:
+                        is_established = True
+                if flat_anatomy_mask is not None and is_established:
+                    local_density += 0.25
+                else:
+                    local_density += 1.0
+                homophilic_strength += w_pair
 
         # Density-dependent competition threshold
-        # Overcrowding forces competition for homophilic survival signals
+        # Overcrowding forces competition for survival innervation
         if local_density > crowd_capacity:
             excess_crowd = local_density - crowd_capacity
             required_signal = excess_crowd * survival_coeff
+            survival_signal = homophilic_strength
+            if flat_anatomy_mask is not None and not has_legal_homophilic:
+                survival_signal = legal_trophic_strength
 
-            # Insufficient homophilic innervation -> Bax activation -> Apoptosis
-            if homophilic_strength < required_signal:
+            # Insufficient survival innervation -> Bax activation -> Apoptosis
+            if survival_signal < required_signal:
                 neuron_health[i] = 0.0
                 culled_count += 1
 

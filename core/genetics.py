@@ -197,16 +197,25 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     active_mut_mask = final_mutation_mask & was_active
     dormant_mut_mask = final_mutation_mask & (~was_active)
 
-    num_active_mutations = int(np.sum(active_mut_mask))
-    if num_active_mutations > 0:
-        synapses_1d[active_mut_mask] += np.random.uniform(-0.15, 0.15, num_active_mutations)
+    # Split active perturbations between current-tier synapses and rare prior-tier tweaks
+    new_active_mask = active_mut_mask & is_new_node_synapse
+    legacy_active_mask = active_mut_mask & (~is_new_node_synapse)
+
+    num_new_active = int(np.sum(new_active_mask))
+    if num_new_active > 0:
+        synapses_1d[new_active_mask] += np.random.uniform(-0.15, 0.15, num_new_active)
+
+    num_legacy_active = int(np.sum(legacy_active_mask))
+    if num_legacy_active > 0:
+        # Prior-tier circuits only take reduced-amplitude perturbations (0.2x) when they pass the 5% gate
+        synapses_1d[legacy_active_mask] += np.random.uniform(-0.03, 0.03, num_legacy_active)
 
     # ====================================================================
     # 3. THE HARROWING (Fetal Axonal Retraction - Vectorized)
-    # Target only mutated pre-existing synapses to prevent eroding unmutated circuitry
+    # Restrict fetal retraction to current-tier synapses so fine evolved ancestral weights are not wiped
     # ====================================================================
     harrow_mask = (
-        active_mut_mask &
+        new_active_mask &
         (np.abs(synapses_1d) > 0.0) &
         (np.abs(synapses_1d) < 0.08) &
         (np.random.rand(num_synapses) < 0.5)
@@ -225,7 +234,13 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
         sprout_prob = np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
         sprout_winners = dormant_indices[np.random.rand(len(dormant_indices)) < sprout_prob]
         if len(sprout_winners) > 0:
-            synapses_1d[sprout_winners] = np.random.uniform(0.02, 0.09, len(sprout_winners)) * signs_1d[sprout_winners]
+            is_new_sprout = is_new_node_synapse[sprout_winners]
+            sprout_mag = np.where(
+                is_new_sprout,
+                np.random.uniform(0.02, 0.09, len(sprout_winners)),
+                np.random.uniform(0.004, 0.018, len(sprout_winners))
+            )
+            synapses_1d[sprout_winners] = sprout_mag * signs_1d[sprout_winners]
     
     # ====================================================================
     # 4. ENFORCE DALE'S PRINCIPLE (The Boundary Wall)
@@ -237,15 +252,17 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     synapses_1d[neg_mask] = np.clip(synapses_1d[neg_mask], -2.0, 0.0)
 
     # 5. MUTATE PHYSIOLOGY
-    metabolic_chance = mutation_rate * 2.0 
+    # Preserve evolved systemic physiology in higher tiers via the same 5% gate and 0.2x impact
+    metabolic_chance = (mutation_rate * 2.0 * 0.05) if target_tier > 0 else (mutation_rate * 2.0)
+    physio_sigma = 0.01 if target_tier > 0 else 0.05
     num_physio = len(physio_dna)
     physio_mask = np.random.rand(num_physio) < metabolic_chance
 
     gene_ranges = blueprint.physio_max - blueprint.physio_min
-    physio_dna += np.random.normal(0, 0.05, num_physio) * gene_ranges * physio_mask
-    
+    physio_dna += np.random.normal(0, physio_sigma, num_physio) * gene_ranges * physio_mask
+
     # Homeostatic pressure: applied ONLY to mutated genes
-    pull_strength = 0.05 
+    pull_strength = 0.01 if target_tier > 0 else 0.05
     mid_point = (blueprint.physio_min + blueprint.physio_max) / 2.0
     physio_dna -= (physio_dna - mid_point) * pull_strength * physio_mask
     physio_dna = np.clip(physio_dna, blueprint.physio_min, blueprint.physio_max)

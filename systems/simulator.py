@@ -1083,7 +1083,8 @@ class WormEnvironment:
             r_crowd=3.5,
             crowd_capacity=6,
             survival_coeff=0.08,
-            phylogenetic_mask=self.phylogenetic_mask
+            phylogenetic_mask=self.phylogenetic_mask,
+            flat_anatomy_mask=self.blueprint.flat_anatomy_mask
         )
 
         self.compile_sparse_matrices()
@@ -1142,7 +1143,8 @@ class WormEnvironment:
             r_crowd=3.5,
             crowd_capacity=6,
             survival_coeff=0.08,
-            phylogenetic_mask=self.phylogenetic_mask
+            phylogenetic_mask=self.phylogenetic_mask,
+            flat_anatomy_mask=self.blueprint.flat_anatomy_mask
         )
 
         # 2. Recompile sparse matrices
