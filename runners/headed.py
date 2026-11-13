@@ -1391,14 +1391,14 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         card = blueprint.get_node_card(i)
         if not board_configs.get(card, {}).get("active", True): continue
         x, y = node_screen_pos[i]
-        intensity = int(neuron_health[i] * 255)
+        intensity = max(0, min(255, int(neuron_health[i] * 255)))
 
         if i in blueprint.sensory_and_cpg_nodes:
-            base_col = (90, 130, 210)
+            base_col = (100, 100, intensity)
         elif i in blueprint.motor_nodes:
-            base_col = (50, 190, 150)
+            base_col = (intensity, 128, 128)
         else:
-            base_col = (130, 110, 160)
+            base_col = (150, intensity, 150)
 
         if i in tactile_nodes and env_inputs[i] > 0.1:
             base_col = (200, 200, 255)
