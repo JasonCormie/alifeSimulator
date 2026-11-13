@@ -137,7 +137,10 @@ def fast_physics_step(
     idx_oxytocin_pvn=-1,
     idx_smell_bots_l=-1,
     idx_smell_bots_r=-1,
-    iprgc_melanopsin=None
+    iprgc_melanopsin=None,
+    lc_state=None,
+    cx43_state=None,
+    dopegal=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -430,7 +433,10 @@ def fast_physics_step(
         idx_touch_l,
         idx_touch_r,
         iprgc_melanopsin,
-        sun_intensity
+        sun_intensity,
+        lc_state,
+        cx43_state,
+        dopegal
     )
 
     if vlpo_state[0] == 1:
@@ -644,7 +650,10 @@ def run_amortized_headless_kernel(
     idx_oxytocin_pvn=-1,
     idx_smell_bots_l=-1,
     idx_smell_bots_r=-1,
-    iprgc_melanopsin=None
+    iprgc_melanopsin=None,
+    lc_state=None,
+    cx43_state=None,
+    dopegal=None
 ):
     steps_executed = 0
     is_dead = False
@@ -735,7 +744,10 @@ def run_amortized_headless_kernel(
             idx_oxytocin_pvn,
             idx_smell_bots_l,
             idx_smell_bots_r,
-            iprgc_melanopsin
+            iprgc_melanopsin,
+            lc_state,
+            cx43_state,
+            dopegal
         )
 
         if meal_triggered:
@@ -763,7 +775,8 @@ def run_amortized_headless_kernel(
                 6,
                 domain_calcium, p_seiz_thresh,
                 domain_potassium, domain_lactate, domain_ip3,
-                domain_d_serine
+                domain_d_serine,
+                cx43_state
             )
 
         # Stage 1 Culmination: The Harrowing
@@ -820,7 +833,6 @@ def run_amortized_headless_kernel(
         if damage_taken > 0.0:
             pain_signal = min(1.0, damage_taken / 10.0)
             inputs[idx_pain_int] = pain_signal
-            norepinephrine[:] = np.minimum(2.0, norepinephrine + (pain_signal * 2.0))
             stomach[0] = max(0.0, stomach[0] - 4.0)
         else:
             inputs[idx_pain_int] = 0.0
@@ -924,6 +936,10 @@ class WormEnvironment:
         self.satiety_leptin = np.full(1, 0.5, dtype=np.float64)
         self.satiety_ghrelin = np.zeros(1, dtype=np.float64)
         self.a1_receptors = np.zeros(nd, dtype=np.float64)
+        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0], dtype=np.float64)
+        self.cx43_state = np.zeros((nd, 4), dtype=np.float64)
+        self.cx43_state[:, 0] = 0.75
+        self.dopegal = np.full(nd, 1.4, dtype=np.float64)
 
         anatomy = blueprint.raw_json.get("anatomy", {}).get("sensory", {})
         self.idx_eye_l = anatomy.get("EYE_L", 0)
@@ -1202,6 +1218,10 @@ class WormEnvironment:
         self.satiety_cck.fill(0.0)
         self.satiety_leptin.fill(0.5)
         self.satiety_ghrelin.fill(0.0)
+        self.lc_state[:] = [0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0]
+        self.cx43_state.fill(0.0)
+        self.cx43_state[:, 0] = 0.75
+        self.dopegal.fill(1.4)
 
         # Kinematics and spawn position
         self.worm_x[0] = self.spawn_x[0]
@@ -1379,7 +1399,10 @@ class WormEnvironment:
                 getattr(self.blueprint, 'idx_oxytocin_pvn', -1),
                 getattr(self.blueprint, 'idx_smell_bots_l', -1),
                 getattr(self.blueprint, 'idx_smell_bots_r', -1),
-                self.iprgc_melanopsin
+                self.iprgc_melanopsin,
+                self.lc_state,
+                self.cx43_state,
+                self.dopegal
             )
 
             self.frames_lived += steps_done
@@ -1555,7 +1578,10 @@ class WormEnvironment:
             getattr(self.blueprint, 'idx_oxytocin_pvn', -1),
             getattr(self.blueprint, 'idx_smell_bots_l', -1),
             getattr(self.blueprint, 'idx_smell_bots_r', -1),
-            self.iprgc_melanopsin
+            self.iprgc_melanopsin,
+            self.lc_state,
+            self.cx43_state,
+            self.dopegal
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door
@@ -1573,7 +1599,8 @@ class WormEnvironment:
                 6,
                 self.domain_calcium, self.blueprint.seizure_threshold,
                 self.domain_potassium, self.domain_lactate, self.domain_ip3,
-                self.domain_d_serine
+                self.domain_d_serine,
+                self.cx43_state
             )
 
         # ====================================================================
@@ -1652,7 +1679,6 @@ class WormEnvironment:
         if damage_taken > 0:
             pain_signal = min(1.0, damage_taken / 10.0)
             self.inputs[self.blueprint.idx_pain_int] = pain_signal
-            self.norepinephrine[:] = np.minimum(2.0, self.norepinephrine + (pain_signal * 2.0))
             self.stomach[0] = max(0.0, self.stomach[0] - 4.0)
         else:
             self.inputs[self.blueprint.idx_pain_int] = 0.0

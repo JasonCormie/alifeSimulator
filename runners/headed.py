@@ -33,6 +33,25 @@ ENABLE_DEEP_LOGGING = False
 # True  = Mini Stereoscopic Vision Retinotopic Calcium Map (2x 8x8 Grids)
 SHOW_VISION_HEATMAP = False
 SHOW_ISOMETRIC = True
+
+
+def is_cx43_bridge_open(env, blueprint, d1, d2):
+    """Returns True when the astrocytic Cx43 gap-junction bridge between d1 and d2 is conductive."""
+    if env is None:
+        return True
+    if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
+        return False
+    if hasattr(env, 'domain_calcium') and len(env.domain_calcium) > max(d1, d2):
+        seiz_thresh = getattr(blueprint, 'seizure_threshold', 1.5)
+        if env.domain_calcium[d1] > seiz_thresh or env.domain_calcium[d2] > seiz_thresh:
+            return False
+    if hasattr(env, 'cx43_state') and env.cx43_state is not None and env.cx43_state.shape[0] > max(d1, d2) and env.cx43_state.shape[1] >= 3:
+        g1 = max(0.0, min(1.0, env.cx43_state[d1, 0] * (1.0 - 0.85 * env.cx43_state[d1, 1]) * (1.0 - 0.85 * env.cx43_state[d1, 2])))
+        g2 = max(0.0, min(1.0, env.cx43_state[d2, 0] * (1.0 - 0.85 * env.cx43_state[d2, 1]) * (1.0 - 0.85 * env.cx43_state[d2, 2])))
+        return bool(min(g1, g2) > 0.10)
+    if hasattr(env, 'norepinephrine') and (env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5):
+        return False
+    return True
 ISO_ORBIT_ANGLE = 0
 ISO_SHOW_CARD_VIS_L = True
 ISO_SHOW_CARD_VIS_R = True
@@ -228,11 +247,7 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
                     else:
                         pts_2d = [(r1["cx"], r1["cy"]), (r1["cx"], r2["cy"]), (r2["cx"], r2["cy"])]
 
-                is_open = True
-                if env.stomach[0] < (blueprint.max_stomach * 0.1):
-                    is_open = False
-                if env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5:
-                    is_open = False
+                is_open = is_cx43_bridge_open(env, blueprint, d1, d2)
                 
                 if is_open:
                     if env.vlpo_state[0] > 0:
@@ -789,12 +804,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
                     pts_2d = [project_iso_point(*pt)[:2] for pt in pts_3d]
 
-                    is_open = True
-                    if env is not None:
-                        if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
-                            is_open = False
-                        if hasattr(env, 'norepinephrine') and (env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5):
-                            is_open = False
+                    is_open = is_cx43_bridge_open(env, blueprint, d1, d2)
 
                     if is_open:
                         if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
@@ -1340,12 +1350,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
                         else:
                             pts_2d = [(r1.centerx, r1.centery), (r1.centerx, r2.centery), (r2.centerx, r2.centery)]
 
-                    is_open = True
-                    if env is not None:
-                        if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
-                            is_open = False
-                        if hasattr(env, 'norepinephrine') and (env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5):
-                            is_open = False
+                    is_open = is_cx43_bridge_open(env, blueprint, d1, d2)
 
                     if is_open:
                         if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
@@ -1913,6 +1918,13 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     cb_spe = max(env.cb_state[8], env.cb_state[9]) if (env is not None and hasattr(env, 'cb_state') and len(env.cb_state) >= 12) else 0.0
     cb_col = (100, 220, 255) if cb_mprop > 0.70 else ((255, 140, 80) if cb_mprop < 0.35 else (200, 200, 140))
     dash_surface.blit(small_font.render(f"CB Cancel:{cb_cancel:.2f} | M_prop:{cb_mprop:.2f} | SPE:{cb_spe:.2f} | W_BG:{cb_wbg:.2f}", True, cb_col), (r_x, 626))
+    lc_r_disp = float(env.lc_state[0]) if (env is not None and hasattr(env, 'lc_state') and len(env.lc_state) >= 10) else 0.0
+    lc_p_disp = float(env.lc_state[4]) if (env is not None and hasattr(env, 'lc_state') and len(env.lc_state) >= 10) else 0.5
+    lc_g_disp = float(env.lc_state[8]) if (env is not None and hasattr(env, 'lc_state') and len(env.lc_state) >= 10) else 1.0
+    dop_max = float(np.max(env.dopegal)) if (env is not None and hasattr(env, 'dopegal') and len(env.dopegal) > 0) else 1.4
+    lc_mode = "REM-OFF" if (env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] == 2) else ("PHASIC" if lc_p_disp >= 0.55 else "TONIC")
+    lc_col = (255, 110, 90) if dop_max > 6.0 else ((130, 230, 255) if lc_mode == "PHASIC" else ((180, 170, 255) if lc_mode == "REM-OFF" else (245, 210, 120)))
+    dash_surface.blit(small_font.render(f"LC:{lc_r_disp:.2f}Hz [{lc_mode}] g:{lc_g_disp:.2f} | DOPEGAL:{dop_max:.1f}uM", True, lc_col), (r_x, 644))
 
     # Panel 3: MOTOR HUB
     p3_rect = pygame.Rect(10, 674, width - 20, 296)

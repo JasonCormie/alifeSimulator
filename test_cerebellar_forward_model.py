@@ -99,10 +99,10 @@ def test_phase1_blueprint_topology_and_genome():
     assert bp.idx_vestib_proprio_r == 1033
     assert bp.idx_io_climbing_r == 1034
 
-    # 6. 30-Gene Genome integration
-    expected_dna_len = (1088 * 1088) + 30
-    assert bp.dna_length == expected_dna_len, f"Expected DNA length {expected_dna_len}, got {bp.dna_length}"
-    assert len(bp.physio_start) == 30, f"Expected 30 genes in physio_start, got {len(bp.physio_start)}"
+    # 6. Multi-Gene Genome integration (Cerebellar genes 28-29 preserved across subsequent expansions)
+    expected_min_dna_len = (1088 * 1088) + 30
+    assert bp.dna_length >= expected_min_dna_len, f"Expected DNA length >= {expected_min_dna_len}, got {bp.dna_length}"
+    assert len(bp.physio_start) >= 30, f"Expected >= 30 genes in physio_start, got {len(bp.physio_start)}"
     assert bp.physio_start[28] == 1.00, f"Gene 28 (Cerebellar Forward Gain) default must be 1.00, got {bp.physio_start[28]}"
     assert bp.physio_start[29] == 1.00, f"Gene 29 (Climbing Fiber LTD Gate) default must be 1.00, got {bp.physio_start[29]}"
 

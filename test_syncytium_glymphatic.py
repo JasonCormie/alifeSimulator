@@ -15,29 +15,26 @@ from core.curriculum import Curriculum
 
 def test_volume_transmission_vs_fire_door():
     print("=================================================================")
-    print("🧪 1. EXTRACELLULAR VOLUME TRANSMISSION VS. GAP JUNCTION FIRE DOOR")
+    print("🧪 1. EXTRACELLULAR VOLUME TRANSMISSION VS. BIPHASIC CX43 FIRE DOOR")
     print("=================================================================")
     num_domains = 2
     adj = np.zeros((2, 2), dtype=np.int32)
     adj[0, 1] = 1
     adj[1, 0] = 1
 
-    # Initialize monoamines: domain 0 loaded, domain 1 empty
+    # Part A: Acute high NE (0.8) with PKA Ser365 shielding must keep Cx43 plaques OPEN for K+/Lactate buffering!
     dopamine = np.array([1.0, 0.0], dtype=np.float64)
     serotonin = np.array([1.0, 0.0], dtype=np.float64)
-    norepinephrine = np.array([0.8, 0.0], dtype=np.float64)  # NE > 0.5 triggers Fire Door!
+    norepinephrine = np.array([0.8, 0.0], dtype=np.float64)
     acetylcholine = np.array([1.0, 0.0], dtype=np.float64)
-
-    # Initialize gap junction substrates: domain 0 loaded, domain 1 empty
-    ambient_gaba = np.array([1.0, 0.0], dtype=np.float64)
     adenosine_pool = np.array([50.0, 0.0], dtype=np.float64)
     domain_potassium = np.array([8.0, 4.0], dtype=np.float64)
     domain_lactate = np.array([4.0, 1.0], dtype=np.float64)
     domain_ip3 = np.array([2.0, 0.0], dtype=np.float64)
     domain_calcium = np.array([0.1, 0.1], dtype=np.float64)
-
     stomach = np.array([1000.0], dtype=np.float64)
     vlpo_state = np.array([0], dtype=np.int32)
+    cx43_open = np.array([[0.90, 0.0, 0.0, 0.0], [0.90, 0.0, 0.0, 0.0]], dtype=np.float64)
 
     syncytium_step(
         num_domains, adj,
@@ -46,27 +43,59 @@ def test_volume_transmission_vs_fire_door():
         stomach, 1000.0, vlpo_state,
         1,
         domain_calcium, 1.5,
-        domain_potassium, domain_lactate, domain_ip3
+        domain_potassium, domain_lactate, domain_ip3,
+        None,
+        cx43_open
+    )
+
+    assert domain_potassium[1] > 4.0, "Acute PKA Ser365 shielding must keep Kir4.1 K+ buffering open even under NE=0.8!"
+    assert domain_lactate[1] > 1.0, "Acute PKA Ser365 shielding must keep ANLS lactate shuttling open under NE=0.8!"
+    assert domain_ip3[1] > 0.0, "Acute PKA Ser365 shielding must keep IP3 signaling open under NE=0.8!"
+    print(f"  ✅ Acute NE + Ser365 shielding preserved Cx43 buffering: K+ D1={domain_potassium[1]:.4f}, Lac D1={domain_lactate[1]:.4f}")
+
+    # Part B: Sustained dephosphorylation (Ser365=0.05 -> PKC Ser368/C-Src Tyr247) triggers Firedoor quarantine,
+    # while extracellular volume transmission continues uninhibited!
+    dopamine = np.array([1.0, 0.0], dtype=np.float64)
+    serotonin = np.array([1.0, 0.0], dtype=np.float64)
+    norepinephrine = np.array([0.8, 0.0], dtype=np.float64)
+    acetylcholine = np.array([1.0, 0.0], dtype=np.float64)
+    ambient_gaba = np.array([1.0, 0.0], dtype=np.float64)
+    adenosine_pool = np.array([50.0, 0.0], dtype=np.float64)
+    domain_potassium = np.array([8.0, 4.0], dtype=np.float64)
+    domain_lactate = np.array([4.0, 1.0], dtype=np.float64)
+    domain_ip3 = np.array([2.0, 0.0], dtype=np.float64)
+    cx43_closed = np.array([[0.05, 0.85, 0.80, 0.70], [0.90, 0.0, 0.0, 0.0]], dtype=np.float64)
+
+    syncytium_step(
+        num_domains, adj,
+        dopamine, serotonin, norepinephrine, acetylcholine,
+        adenosine_pool,
+        stomach, 1000.0, vlpo_state,
+        1,
+        domain_calcium, 1.5,
+        domain_potassium, domain_lactate, domain_ip3,
+        None,
+        cx43_closed
     )
 
     print(f"  Dopamine post-step: D0={dopamine[0]:.4f}, D1={dopamine[1]:.4f}")
     print(f"  Serotonin post-step: D0={serotonin[0]:.4f}, D1={serotonin[1]:.4f}")
     print(f"  Ambient GABA post-step: D0={ambient_gaba[0]:.4f}, D1={ambient_gaba[1]:.4f}")
-    print(f"  Domain K+ post-step: D0={domain_potassium[0]:.4f}, D1={domain_potassium[1]:.4f}")
+    print(f"  Domain K+ post-step (Fire Door): D0={domain_potassium[0]:.4f}, D1={domain_potassium[1]:.4f}")
 
     # Volume transmission must diffuse monoamines even when fire door is active
     assert dopamine[1] > 0.0, "Volume transmission failed: Dopamine should diffuse extracellularly!"
     assert serotonin[1] > 0.0, "Volume transmission failed: Serotonin should diffuse extracellularly!"
     assert acetylcholine[1] > 0.0, "Volume transmission failed: Acetylcholine should diffuse extracellularly!"
 
-    # Gap junction substrates MUST be quarantined by NE > 0.5 fire door
+    # Gap junction substrates MUST be quarantined by Ser368/Tyr247 fire door
     assert ambient_gaba[1] == 0.0, "Fire Door failed: Ambient GABA must NOT cross decoupled gap junctions!"
     assert adenosine_pool[1] == 0.0, "Fire Door failed: Adenosine must NOT cross decoupled gap junctions!"
     assert domain_potassium[1] == 4.0, "Fire Door failed: Potassium must NOT cross decoupled gap junctions!"
     assert domain_lactate[1] == 1.0, "Fire Door failed: Lactate must NOT cross decoupled gap junctions!"
     assert domain_ip3[1] == 0.0, "Fire Door failed: IP3 must NOT cross decoupled gap junctions!"
 
-    print("  ✅ Volume transmission diffuses monoamines extracellularly while Fire Door isolates gap junctions!")
+    print("  ✅ Volume transmission diffuses monoamines extracellularly while Ser368/Tyr247 Fire Door isolates gap junctions!")
 
 
 def test_authentic_syncytial_substrates_open():

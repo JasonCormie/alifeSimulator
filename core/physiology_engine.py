@@ -216,15 +216,18 @@ def syncytium_step(
     ticks_to_simulate,
     domain_calcium=None, p_seiz_thresh=1.5,
     domain_potassium=None, domain_lactate=None, domain_ip3=None,
-    domain_d_serine=None
+    domain_d_serine=None,
+    cx43_state=None
 ):
     """
     SECONDARY ROUTER: Handles slow biochemical diffusion across:
     1. Extracellular Volume Transmission (diffuse monoamines: DA, 5-HT, NE, ACh).
     2. Astrocyte Gap Junction Connexin 43/30 Syncytium (K+ spatial buffering via Kir4.1, 
-       lactate shuttling via ANLS, IP3 second messengers, and adenosine).
+       lactate shuttling via ANLS, IP3 second messengers, adenosine, and D-serine),
+       modulated by biphasic PKA Ser365 opening vs PKC/C-Src Ser368/Tyr247 firedoor closure.
     Decoupled from the high-speed SNN electrical loop to allow asynchronous batch processing.
     """
+    has_cx43 = (cx43_state is not None)
     for _ in range(ticks_to_simulate):
         base_P = 0.15 if vlpo_state[0] > 0 else 0.05
         if stomach[0] < (max_stomach_val * 0.1):
@@ -260,52 +263,60 @@ def syncytium_step(
         # - Kir4.1 Potassium (K+) spatial buffering
         # - Astrocyte-Neuron Lactate Shuttle (ANLS) energy distribution
         # - Intracellular IP3 second messengers
-        # - Ambient GABA & Adenosine metabolic pools
-        # Gated by the Biophysical Fire Door (severed upon seizure-level calcium or high NE).
+        # - Adenosine & D-serine metabolic pools
+        # Gated by Biophysical Fire Doors:
+        #   a) Immediate excitotoxic calcium seizure cutoff (domain_calcium > p_seiz_thresh)
+        #   b) Biphasic Cx43 phospho-switch (Ser365 PKA open/shielded vs Ser368/Tyr247 closed)
         # ====================================================================
         if base_P > 0.0:
             for d1 in range(num_domains):
                 for d2 in range(d1 + 1, num_domains):
                     if syncytium_adjacency[d1, d2] == 1:
-                        # Biophysical Fire Door Protocol:
-                        # Decouple gap junctions if either domain has seizure-level intracellular calcium
-                        # or high Norepinephrine (> 0.5), quarantining local excitotoxicity.
                         is_calcium_toxic = False
                         if domain_calcium is not None:
                             if domain_calcium[d1] > p_seiz_thresh or domain_calcium[d2] > p_seiz_thresh:
                                 is_calcium_toxic = True
-                        
-                        if is_calcium_toxic or norepinephrine[d1] > 0.5 or norepinephrine[d2] > 0.5:
-                            continue 
-                        
+
+                        if is_calcium_toxic:
+                            continue
+
+                        eff_P = base_P
+                        if has_cx43 and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 3:
+                            g_d1 = max(0.0, min(1.0, cx43_state[d1, 0] * (1.0 - 0.85 * cx43_state[d1, 1]) * (1.0 - 0.85 * cx43_state[d1, 2])))
+                            g_d2 = max(0.0, min(1.0, cx43_state[d2, 0] * (1.0 - 0.85 * cx43_state[d2, 1]) * (1.0 - 0.85 * cx43_state[d2, 2])))
+                            g_edge = min(g_d1, g_d2)
+                            if g_edge <= 0.10:
+                                continue
+                            eff_P = base_P * min(1.25, 0.30 + (0.95 * g_edge))
+
                         # Authentic Gap Junction Substrates:
                         # A. Kir4.1 Potassium (K+) Spatial Buffering
                         if domain_potassium is not None:
-                            diff_k = (domain_potassium[d1] - domain_potassium[d2]) * base_P
+                            diff_k = (domain_potassium[d1] - domain_potassium[d2]) * eff_P
                             domain_potassium[d1] -= diff_k
                             domain_potassium[d2] += diff_k
                         
                         # B. Astrocyte-Neuron Lactate Shuttle (ANLS)
                         if domain_lactate is not None:
-                            diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * base_P
+                            diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * eff_P
                             domain_lactate[d1] -= diff_lac
                             domain_lactate[d2] += diff_lac
                         
                         # C. Intracellular IP3 Second Messengers
                         if domain_ip3 is not None:
-                            diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * base_P
+                            diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * eff_P
                             domain_ip3[d1] -= diff_ip3
                             domain_ip3[d2] += diff_ip3
                         
                         # D. Adenosine Metabolic Pool (Ambient GABA is strictly confined to local microdomains)
-                        diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * base_P
+                        diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * eff_P
                         adenosine_pool[d1] -= diff_ado
                         adenosine_pool[d2] += diff_ado
 
                         # E. Astrocytic L-Serine / D-Serine Syncytial Equilibration (Cx43 Gap Junctions)
                         # Glycine remains locally confined by perisynaptic GlyT1 sinks.
                         if domain_d_serine is not None:
-                            diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (base_P * 0.60)
+                            diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (eff_P * 0.60)
                             domain_d_serine[d1] -= diff_dser
                             domain_d_serine[d2] += diff_dser
 
@@ -391,7 +402,10 @@ def brain_step(
     idx_touch_l=-1,
     idx_touch_r=-1,
     iprgc_melanopsin=None,
-    sun_intensity=-1.0
+    sun_intensity=-1.0,
+    lc_state=None,
+    cx43_state=None,
+    dopegal=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -422,6 +436,10 @@ def brain_step(
     p_daao_clear         = physio_dna[27] if (len(physio_dna) > 27 and physio_dna[27] > 0.0) else 1.00 # Gene 27: DAAO / GlyT1 Gate
     p_cb_forward_gain    = physio_dna[28] if (len(physio_dna) > 28 and physio_dna[28] > 0.0) else 1.00 # Gene 28: Cerebellar Forward Gain
     p_cb_ltd_gate        = physio_dna[29] if (len(physio_dna) > 29 and physio_dna[29] > 0.0) else 1.00 # Gene 29: Climbing Fiber LTD / EAAT4 Gate
+    p_lc_phasic_gain     = physio_dna[30] if (len(physio_dna) > 30 and physio_dna[30] > 0.0) else 1.00 # Gene 30: LC Phasic Utility Gain
+    p_alpha2_brake       = physio_dna[31] if (len(physio_dna) > 31 and physio_dna[31] > 0.0) else 1.00 # Gene 31: Alpha2A-GIRK Brake
+    p_oct3_cort_sens     = physio_dna[32] if (len(physio_dna) > 32 and physio_dna[32] > 0.0) else 1.00 # Gene 32: OCT3 CORT Sensitivity
+    p_cx43_shield        = physio_dna[33] if (len(physio_dna) > 33 and physio_dna[33] > 0.0) else 1.00 # Gene 33: Cx43 Ser365 Shield
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -927,6 +945,94 @@ def brain_step(
             activations[idx_amygdala_cea] = 1.0
 
     # ====================================================================
+    # 1.97 LOCUS COERULEUS (LC-NE) UTILITY ARBITER (OFC/ACC) & CORT/Cx43 STATE
+    # ====================================================================
+    mean_da_lc = 0.0
+    forebrain_cnt_lc = 0
+    for d in range(num_domains):
+        if not motor_domain_mask[d]:
+            mean_da_lc += dopamine[d]
+            forebrain_cnt_lc += 1
+    if forebrain_cnt_lc > 0:
+        mean_da_lc /= float(forebrain_cnt_lc)
+    else:
+        for d in range(num_domains):
+            mean_da_lc += dopamine[d]
+        mean_da_lc /= float(max(1, num_domains))
+
+    lhb_omission_lc = 0.0
+    if 0 <= idx_lhb_lateral < num_neurons:
+        lhb_omission_lc = max(activations[idx_lhb_lateral], max(0.0, inputs[idx_lhb_lateral]))
+    lhb_dep_lc = lhb_state[3] if (lhb_state is not None and len(lhb_state) >= 6) else 0.0
+    cck_lc = satiety_cck[0] if satiety_cck is not None else 0.0
+
+    # Hunger safeguard: active reward/food proximity offsets hunger cost so foraging
+    # toward visible food remains in focused phasic exploitation rather than random drift.
+    eff_reward_lc = min(1.0, max(mean_da_lc * 0.85, sated_drive, cck_lc * 0.80))
+    unrewarded_hunger_lc = max(0.0, hunger_drive - eff_reward_lc)
+
+    ofc_util = max(0.0, min(1.0, (0.45 * min(1.0, mean_da_lc)) + (0.25 * min(1.0, v_expect)) + (0.20 * agency_level) + (0.10 * sated_drive)))
+    acc_util = max(0.0, min(1.0, (0.35 * pain_signal) + (0.25 * min(1.0, lhb_omission_lc)) + (0.25 * min(1.0, lhb_dep_lc * 0.60)) + (0.15 * unrewarded_hunger_lc) + (0.10 * min(1.0, t_expect))))
+    utility_u = max(-8.0, min(8.0, (3.20 * p_lc_phasic_gain * ofc_util) - (3.60 * acc_util) + 0.25))
+    target_p_phasic = 1.0 / (1.0 + math.exp(-utility_u))
+
+    has_lc_state = (lc_state is not None and len(lc_state) >= 10)
+    if has_lc_state:
+        lc_p_phasic = lc_state[4] + 0.25 * (target_p_phasic - lc_state[4])
+        lc_state[4] = lc_p_phasic
+        target_gain_g = 0.35 + (2.85 * lc_p_phasic)
+        lc_gain_g = lc_state[8] + 0.25 * (target_gain_g - lc_state[8])
+        lc_state[8] = lc_gain_g
+        lc_r_prev = max(0.0, lc_state[0])
+        lc_ca_soma = max(0.0, lc_state[1])
+        lc_girk_x = max(0.0, lc_state[2])
+        lc_girk_g = max(0.0, lc_state[3])
+        lc_u_stf = max(0.15, min(1.0, lc_state[5]))
+        lc_tect_int = max(0.0, lc_state[6])
+        lc_th_store = max(0.05, min(2.0, lc_state[7]))
+        lc_rem_off_recov = max(0.0, min(1.0, lc_state[9]))
+    else:
+        lc_p_phasic = target_p_phasic
+        lc_gain_g = 1.0
+        lc_r_prev = 0.88
+        lc_ca_soma = 0.15
+        lc_girk_x = 0.0
+        lc_girk_g = 0.0
+        lc_u_stf = 0.15
+        lc_tect_int = 0.0
+        lc_th_store = 1.0
+        lc_rem_off_recov = 0.0
+
+    base_cort_lc = max(0.0, min(1.0, (0.45 * pain_signal) + (0.45 * min(1.0, lhb_dep_lc * 0.65)) + (0.30 * cramp_drive)))
+    dom_i_cort = np.zeros(num_domains, dtype=np.float64)
+    for d in range(num_domains):
+        cort_mult_d = 1.25 if (is_amygdala_domain[d] or is_vis_domain[d]) else 0.65
+        dom_i_cort[d] = max(0.0, min(0.96, base_cort_lc * cort_mult_d * p_oct3_cort_sens))
+
+    tectal_pgi_drive = 0.0
+    tectal_urgent_dom = np.zeros(num_domains, dtype=np.int32)
+
+    stomach_ratio_lc = max(0.0, min(1.0, stomach[0] / max(1.0, max_stomach_val)))
+    glc_avail_lc = stomach_ratio_lc / (stomach_ratio_lc + 0.12)
+    dom_mean_ca = np.zeros(num_domains, dtype=np.float64)
+    dom_mean_waste = np.zeros(num_domains, dtype=np.float64)
+    for d in range(num_domains):
+        d_start_m = domain_offsets[d]
+        d_end_m = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
+        cnt_m = 0
+        ca_m = 0.0
+        w_m = 0.0
+        for k_m2 in range(d_start_m, d_end_m):
+            n_m2 = flat_domains[k_m2]
+            if 0 <= n_m2 < num_neurons and allowed_node_mask[n_m2] and neuron_health[n_m2] > 0.0:
+                cnt_m += 1
+                ca_m += calcium[n_m2]
+                w_m += metabolic_waste[n_m2]
+        if cnt_m > 0:
+            dom_mean_ca[d] = ca_m / float(cnt_m)
+            dom_mean_waste[d] = w_m / float(cnt_m)
+
+    # ====================================================================
     # 1.98 TRIPARTITE ASTROCYTIC D-SERINE SHUTTLE, GLYT1 SINK & REGIONAL DAAO
     # ====================================================================
     # Subcellular Co-Agonist Segregation & Metabolic Coupling:
@@ -1090,7 +1196,71 @@ def brain_step(
             dom_dser_syn_occ[d] = o_syn_d
             dom_bcm_theta[d] = max(0.06, min(0.42, 0.14 + (0.24 * (0.50 - o_syn_d)) + (0.12 * mean_y2_d)))
 
-# ====================================================================
+    # ====================================================================
+    # 1.99 NORADRENERGIC BETA2-AR GLYCOGENOLYSIS & BIPHASIC CX43 PHOSPHO-SWITCH
+    # ====================================================================
+    # - Acute phasic NE -> astrocytic beta2-AR -> cAMP/PKA -> glycogenolysis (L-lactate)
+    #   and PKA/Ezrin phosphorylation of Cx43 Ser365 (opens gap junctions & sterically shields Ser368).
+    # - Sustained alpha1-AR (Gq/PKC) + CORT/hypoxia/ROS dephosphorylates Ser365 (~180 frames),
+    #   unmasking PKC Ser368 and C-Src Tyr247 to close G_Cx43 and open leaky unopposed hemichannels.
+    has_cx43_b = (cx43_state is not None and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 4)
+    has_dopegal_b = (dopegal is not None and len(dopegal) >= num_domains)
+    for d in range(num_domains):
+        ne_d_pos = max(0.0, norepinephrine[d])
+        beta2_occ = (ne_d_pos * ne_d_pos) / ((ne_d_pos * ne_d_pos) + 0.20)
+        if domain_lactate is not None and beta2_occ > 0.08 and stomach[0] > 0.0:
+            lac_glyco = 0.018 * beta2_occ * glc_avail_lc * (0.45 + 0.55 * lc_p_phasic)
+            domain_lactate[d] = min(5.0, domain_lactate[d] + lac_glyco)
+            stomach[0] = max(0.0, stomach[0] - (0.04 * lac_glyco))
+
+        if has_cx43_b:
+            ser365 = cx43_state[d, 0]
+            ser368 = cx43_state[d, 1]
+            tyr247 = cx43_state[d, 2]
+            hemi_leak = cx43_state[d, 3]
+
+            alpha1_drive = (ne_d_pos * ne_d_pos) / ((ne_d_pos * ne_d_pos) + 0.72)
+            lac_d_cx = domain_lactate[d] if domain_lactate is not None else 1.5
+            hypo_stress = 1.0 if (stomach_ratio_lc < 0.15 or lac_d_cx < 0.40) else 0.0
+            dopegal_d = dopegal[d] if has_dopegal_b else 1.4
+            ros_stress = max(0.0, min(1.0, (max(0.0, dopegal_d - 4.0) / 4.0) + (0.50 * max(0.0, dom_mean_waste[d] - (0.50 * p_toxic_thresh)))))
+            ca_seiz_push = 0.35 if dom_mean_ca[d] > 1.25 else 0.0
+            overload_d = min(1.5, (alpha1_drive * (0.45 + 0.65 * dom_i_cort[d])) + (0.40 * hypo_stress) + (0.50 * ros_stress) + ca_seiz_push)
+
+            if overload_d < 0.55 and glc_avail_lc > 0.25:
+                ser365_target = min(1.0, 0.75 + (0.25 * beta2_occ) + (0.10 if is_nrem else 0.0))
+                ser365_rate = 0.030 * p_cx43_shield
+                ser365 = max(0.0, min(1.0, ser365 + (ser365_rate * (ser365_target - ser365))))
+            else:
+                dephos_rate = (0.0056 * overload_d) / max(0.35, p_cx43_shield)
+                ser365 = max(0.0, ser365 - dephos_rate)
+
+            shield_365 = max(0.0, min(1.0, (ser365 - 0.15) / 0.25))
+            if shield_365 < 1.0 and overload_d > 0.35:
+                pkc_push = (1.0 - shield_365) * min(1.0, alpha1_drive + (0.40 * dom_i_cort[d]) + (0.35 * hypo_stress))
+                csrc_push = (1.0 - shield_365) * min(1.0, ros_stress + (0.40 * dom_i_cort[d]) + (0.50 if dom_mean_ca[d] > 1.25 else 0.0))
+                ser368 = min(1.0, ser368 + (0.06 * pkc_push))
+                tyr247 = min(1.0, tyr247 + (0.05 * csrc_push))
+            else:
+                ser368 = max(0.0, ser368 * (0.88 if is_nrem else 0.94))
+                tyr247 = max(0.0, tyr247 * (0.90 if is_nrem else 0.95))
+
+            if ser365 < 0.35 and (ser368 > 0.30 or tyr247 > 0.30):
+                target_leak = min(1.0, (1.0 - shield_365) * max(ser368, tyr247))
+                hemi_leak = min(1.0, hemi_leak + (0.08 * max(0.0, target_leak - hemi_leak)))
+                if hemi_leak > 0.10:
+                    adenosine_pool[d] += 0.08 * hemi_leak
+                    if domain_lactate is not None:
+                        domain_lactate[d] = max(0.0, domain_lactate[d] - (0.008 * hemi_leak))
+            else:
+                hemi_leak = max(0.0, hemi_leak * 0.92)
+
+            cx43_state[d, 0] = ser365
+            cx43_state[d, 1] = ser368
+            cx43_state[d, 2] = tyr247
+            cx43_state[d, 3] = hemi_leak
+
+    # ====================================================================
     # 2. SHORT-TERM PLASTICITY & POTENTIATION (STP/STD)
     # ====================================================================
     signals.fill(0.0) 
@@ -1271,7 +1441,15 @@ def brain_step(
                 release_attempt *= shunt_eaat5
 
             actual_release = min(vesicles[i], release_attempt)
-            
+
+            # Presynaptic alpha2A-AR Gi/o heteroreceptor braking (inhibits CaV2 Prel under NE surge)
+            if not protected_nodes_mask[i] and b_type != 1 and b_type != 6 and b_type != 7 and b_type != 9:
+                ne_pre_ex = max(0.0, norepinephrine[d] - 0.25)
+                if ne_pre_ex > 0.0:
+                    a2_pre_occ = (ne_pre_ex * ne_pre_ex) / ((ne_pre_ex * ne_pre_ex) + 0.64)
+                    a2_pre_rel = max(0.55, 1.0 - (0.30 * p_alpha2_brake * a2_pre_occ))
+                    actual_release *= a2_pre_rel
+
             fatigue_penalty = max(0.2, 1.0 - (metabolic_waste[i] / p_toxic_thresh))
             signals[i] = (actual_release / max(1e-5, vesicle_depletion_rate)) * node_signs[i] * fatigue_penalty
             vesicles[i] -= actual_release
@@ -1499,8 +1677,10 @@ def brain_step(
         oxt_sahp_mod = (0.45 * oxytocin[d]) if (oxytocin is not None and (is_dg_domain[d] or b_type == 3 or b_type == 4)) else 0.0
         sahp_mod = max(0.25, 1.0 - (0.40 * eff_2a) - oxt_sahp_mod)
 
-        # AIS 5-HT1A Gi/o -> GIRK conductance suppresses spontaneous thermal/synaptic noise
-        noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier * max(0.25, 1.0 - (0.55 * eff_1a))
+        # AIS 5-HT1A Gi/o -> GIRK conductance suppresses spontaneous thermal/synaptic noise,
+        # while LC tonic exploration mode (1 - lc_p_phasic) widens exploratory behavioral entropy.
+        lc_noise_scale = (0.70 + (0.85 * (1.0 - lc_p_phasic))) if has_lc_state else 1.0
+        noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier * max(0.25, 1.0 - (0.55 * eff_1a)) * lc_noise_scale
         
         # Presynaptic A1 receptor dampening (Gi-coupled inhibition of cognitive transmission)
         a1_val = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
@@ -1692,6 +1872,14 @@ def brain_step(
                 # Locomotor motoneurons: Saturating 5-HT1A AIS shunting (allosterically uncoupled by 5-HT2A during crisis escape)
                 signal_in = signal_in / (1.0 + (0.65 * o_5ht1a[d]))
 
+        # Aston-Jones / Cohen Adaptive LC Gain Control (g):
+        # Sharpens signal gain in associative / integrative cortex & hippocampus during phasic
+        # exploitation (g -> 3.2) and flattens contrast during tonic exploration (g -> 0.35),
+        # while shielding primary sensors, photoreceptors, CPG, tectal escape & motor hubs.
+        if has_lc_state and not is_sensory and not is_motor and not is_lhb and (b_type == 0 or b_type == 3 or b_type == 4):
+            lc_gain_mod = 0.72 + (0.28 * min(3.2, lc_gain_g))
+            signal_in *= lc_gain_mod
+
         # Record raw somatic driving current for population sparse coding audits
         signals_in[i] = signal_in
 
@@ -1821,7 +2009,9 @@ def brain_step(
                     # Lateral SC: High-gain prey feature detection
                     wfv_drive = signal_in * (1.0 + 0.5 * min(1.5, signal_in))
 
-            wfv_thresh = (p_act_thresh * 1.1) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
+            # Reciprocal LC^TH+ -> dmSC noradrenergic threat sensitization (Li et al., 2018)
+            sc_lc_sens = max(0.82, 1.0 - (0.15 * min(1.2, norepinephrine[d]))) if is_medial_sc else 1.0
+            wfv_thresh = ((p_act_thresh * 1.1) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate) * sc_lc_sens
             if wfv_drive > wfv_thresh:
                 next_activations[i] = 1.0
                 refractory_timers[i] = 1.0
@@ -1829,8 +2019,21 @@ def brain_step(
                 if not is_asleep:
                     adenosine_pool[d] += 0.04
                     if is_medial_sc:
-                        # Looming threat recruits locus coeruleus / norepinephrine arousal
-                        norepinephrine[d] = min(3.0, norepinephrine[d] + 0.02)
+                        # Weak, high-failure dmSC -> dPAG synapse (20.3% basal failure) with
+                        # Short-Term Facilitation (tau_STF = 15 frames) -> PGi -> LC relay.
+                        p_fail_tect = max(0.03, min(0.65, 0.203 * max(0.25, 1.0 - (0.65 * (lc_u_stf - 0.15))) * (1.0 + (0.30 * o_5ht1a[d]))))
+                        n_trials_tect = 1 if wfv_drive < (1.25 * wfv_thresh) else min(6, max(1, int(wfv_drive)))
+                        n_hits_tect = 0
+                        for _kt in range(n_trials_tect):
+                            if np.random.rand() >= p_fail_tect:
+                                n_hits_tect += 1
+                        if n_hits_tect > 0:
+                            lc_u_stf = min(1.0, 0.15 + ((lc_u_stf - 0.15) * 0.9355) + (0.35 * (1.0 - lc_u_stf)))
+                            tect_epsc = float(n_hits_tect) * 0.14 * lc_u_stf
+                            lc_tect_int = min(2.0, (lc_tect_int * 0.9817) + tect_epsc)
+                            if lc_tect_int > 0.045 or wfv_drive > (4.0 * wfv_thresh):
+                                tectal_pgi_drive += min(0.80, tect_epsc * 1.50)
+                                tectal_urgent_dom[d] = 1
                     else:
                         # Appetitive target salience triggers pre-reward dopamine anticipation
                         dopamine[d] = min(5.0, dopamine[d] + 0.02)
@@ -1869,8 +2072,9 @@ def brain_step(
                             # Facilitates jaw strike trigger during final approach
                             inputs[idx_bite] = max(inputs[idx_bite], 0.30)
                     else:
-                        # Medial escape burst accelerates flight arousal
-                        norepinephrine[d] = min(3.0, norepinephrine[d] + 0.05)
+                        # Medial escape burst recruits PGi -> LC emergency arousal
+                        tectal_pgi_drive += min(0.60, 0.25 * lc_u_stf)
+                        tectal_urgent_dom[d] = 1
             else:
                 next_activations[i] = 0.0
 
@@ -2302,7 +2506,11 @@ def brain_step(
                     effective_lr = (worm_lr * 0.05) * acetylcholine[d] * eff_lr_mult_d * abgc_mult * (1.0 + (0.65 * eff_2a_j))
                     
                     if eff_da > 0.05:
-                        ltp = eff_da * synaptic_tags[w_idx] * effective_lr
+                        lac_consol = 1.0
+                        if domain_lactate is not None:
+                            # Beta2-AR astrocytic L-lactate shifts NADH/NAD+ ratio to boost NMDAR LTP consolidation
+                            lac_consol = max(0.75, min(1.35, 1.0 + (0.18 * (domain_lactate[d] - 1.5))))
+                        ltp = eff_da * synaptic_tags[w_idx] * effective_lr * lac_consol
                         if ltp > 1e-7:
                             if w > 0: w += ltp
                             else: w -= ltp
@@ -2737,6 +2945,7 @@ def brain_step(
 
         if rem_ach is not None:
             rem_ach[0] = max(0.0, rem_ach[0] * 0.95)
+        lc_rem_off_recov = max(0.0, lc_rem_off_recov * 0.94)
 
     else: 
         type2_active = True
@@ -2744,25 +2953,27 @@ def brain_step(
         # Emergent Aminergic-Cholinergic REM Flip-Flop (Hobson-McCarley coupled limit cycle)
         if rem_ach is not None:
             mean_monoamines = (mean_ne + mean_5ht) * 0.5
+            effective_mono = mean_monoamines + (0.45 * lc_rem_off_recov if has_lc_state else 0.0)
 
             # REM-on disinhibition as monoamines decay
-            target_rem_ach = 1.0 / (1.0 + math.exp(15.0 * (mean_monoamines - 0.22)))
+            target_rem_ach = 1.0 / (1.0 + math.exp(15.0 * (effective_mono - 0.22)))
             rem_ach[0] += 0.08 * (target_rem_ach - rem_ach[0])
 
             if rem_ach[0] >= 0.50:
                 vlpo_state[0] = 2
                 is_nrem = False
                 is_rem = True
-                # Authentic Hobson-McCarley coupled limit cycle:
-                # REM cholinergic burst drives monoaminergic recovery (NE & 5-HT replenishment)
-                # As monoamines accumulate, they inhibit rem_ach, terminating the REM bout naturally
+                # Authentic Hobson-McCarley limit cycle with strict 0.0 Hz LC REM-off quiescence:
+                # LC stays completely silent in REM (no extracellular NE bump); DRN 5-HT & latent
+                # REM-off recovery accumulate to inhibit rem_ach and terminate the REM bout cleanly.
+                lc_rem_off_recov = min(1.0, lc_rem_off_recov + (0.022 * rem_ach[0]))
                 for d in range(num_domains):
-                    norepinephrine[d] = min(0.60, norepinephrine[d] + 0.020 * rem_ach[0])
                     serotonin[d] = min(0.60, serotonin[d] + 0.015 * rem_ach[0])
             else:
                 vlpo_state[0] = 1
                 is_nrem = True
                 is_rem = False
+                lc_rem_off_recov = max(0.0, lc_rem_off_recov * 0.94)
         else:
             if frames_lived % 200 < 150:
                 vlpo_state[0] = 1
@@ -2798,6 +3009,7 @@ def brain_step(
                 ambient_gaba[d] = 0.0
             if rem_ach is not None:
                 rem_ach[0] = 0.0
+            lc_rem_off_recov = 0.0
             vlpo_state[0] = 0
             is_asleep = False
             is_nrem = False
@@ -2820,9 +3032,121 @@ def brain_step(
             # Chronic LHb hyperactivity recruits DRN GABAergic interneurons to clamp tonic 5-HT output
             eff_tonic_serotonin = tonic_serotonin * max(0.45, 1.0 - (0.35 * lhb_state[3]))
 
+    # --- Locus Coeruleus (LC-NE) Soma Firing, Alpha2A-GIRK Autoreceptor Brake & TH Store ---
+    cur_mean_ne = 0.0
+    mean_o_5ht2a = 0.0
+    mean_amb_gaba = 0.0
+    mean_dopegal = 1.4
+    for d_lc in range(num_domains):
+        cur_mean_ne += max(0.0, norepinephrine[d_lc])
+        mean_o_5ht2a += o_5ht2a[d_lc]
+        mean_amb_gaba += ambient_gaba[d_lc]
+    inv_nd_lc = 1.0 / float(max(1, num_domains))
+    cur_mean_ne *= inv_nd_lc
+    mean_o_5ht2a *= inv_nd_lc
+    mean_amb_gaba *= inv_nd_lc
+    if has_dopegal_b:
+        mean_dopegal = 0.0
+        for d_lc in range(num_domains):
+            mean_dopegal += dopegal[d_lc]
+        mean_dopegal *= inv_nd_lc
+
+    # 5-HT2A -> Raphe GABAergic & peri-LC GABA cross-brake on LC burst drive
+    ht2a_gaba_brake = max(0.25, 1.0 - (0.35 * min(1.5, mean_o_5ht2a)) - (0.30 * min(1.5, mean_amb_gaba)))
+    i_tonic_lc = (0.85 + (0.45 * orexin_level) + (0.25 * (1.0 - lc_p_phasic))) * max(0.35, 1.0 - (0.50 * melatonin[0]))
+    burst_urg = (1.60 * tectal_pgi_drive) + (1.80 * pain_signal)
+    burst_sal = (1.10 * max(0.0, cea_activity - 0.20) + (0.65 * lhb_omission_lc)) * (0.45 + (0.55 * lc_p_phasic))
+    i_burst_lc = burst_urg + burst_sal
+
+    # Somatodendritic [Ca2+]i (tau_Ca = 4.8 frames / 80 ms, M_Ca = 42.4 uM, [Ca]_high = 1.3 uM)
+    ca_target_lc = min(42.4, 0.12 + (0.28 * lc_r_prev) + (0.45 * min(3.0, i_burst_lc)))
+    lc_ca_soma = max(0.0, min(42.4, lc_ca_soma + ((ca_target_lc - lc_ca_soma) / 4.8)))
+    ca_hill_lc = (lc_ca_soma * lc_ca_soma) / ((lc_ca_soma * lc_ca_soma) + (1.30 * 1.30))
+
+    # Non-desensitizing alpha2A-AR -> GIRK (V_rev,K clamp: tau_rise = 6 frames, tau_decay = 24..240 frames)
+    alpha2_occ_lc = (cur_mean_ne * cur_mean_ne) / ((cur_mean_ne * cur_mean_ne) + 0.18)
+    girk_drive_lc = min(1.5, (alpha2_occ_lc + (0.35 * ca_hill_lc)) * p_alpha2_brake)
+    lc_girk_x += (girk_drive_lc - lc_girk_x) / 6.0
+    if lc_girk_x > lc_girk_g:
+        lc_girk_g += (lc_girk_x - lc_girk_g) / 6.0
+    else:
+        net_sat_lc = cur_mean_ne / (cur_mean_ne + 0.219)
+        sig_net_lc = 1.0 / (1.0 + math.exp(-10.0 * (net_sat_lc - 0.55)))
+        ca_prolong_lc = 1.0 / (1.0 + math.exp(-4.0 * (lc_ca_soma - 1.30)))
+        tau_girk_decay = 24.0 + (216.0 * max(sig_net_lc, 0.75 * ca_prolong_lc))
+        lc_girk_g += (lc_girk_x - lc_girk_g) / tau_girk_decay
+    lc_girk_g = max(0.0, lc_girk_g)
+
+    if is_rem:
+        lc_r_now = 0.0
+    elif is_nrem:
+        lc_r_now = 0.15 * max(0.0, 1.0 - (0.85 * lc_girk_g))
+    else:
+        lc_r_now = max(0.0, min(12.0, (i_tonic_lc + (i_burst_lc * ht2a_gaba_brake)) - (2.15 * lc_girk_g)))
+
+    # Tyrosine Hydroxylase (TH) synthesis & alpha2A ATP savings (inhibited by DOPEGAL > 6.0 uM)
+    th_inhib_dopegal = max(0.25, 1.0 - (0.25 * max(0.0, mean_dopegal - 6.0)))
+    girk_atp_save = max(0.25, 1.0 - (0.55 * min(1.2, lc_girk_g)))
+    if not is_rem and stomach[0] > 0.0 and lc_th_store < 1.25:
+        th_synth = 0.025 * glc_avail_lc * th_inhib_dopegal * girk_atp_save
+        lc_th_store = min(2.0, lc_th_store + th_synth)
+        stomach[0] = max(0.0, stomach[0] - (0.008 * th_synth))
+    lc_th_store = max(0.05, lc_th_store - (0.008 * lc_r_now))
+
+    # Decay tectal Short-Term Facilitation (tau_STF = 15 frames -> exp(-1/15)=0.9355) and 900 ms integrator (tau=54 -> 0.9817)
+    lc_u_stf = max(0.15, 0.15 + ((lc_u_stf - 0.15) * 0.9355))
+    lc_tect_int *= 0.9817
+
+    if has_lc_state:
+        lc_state[0] = lc_r_now
+        lc_state[1] = lc_ca_soma
+        lc_state[2] = lc_girk_x
+        lc_state[3] = lc_girk_g
+        lc_state[5] = lc_u_stf
+        lc_state[6] = lc_tect_int
+        lc_state[7] = lc_th_store
+        lc_state[9] = lc_rem_off_recov
+
+    mean_dopegal_post = 1.4
     for d in range(num_domains):
         dopamine[d] = max(0.0, dopamine[d] * 0.98)
-        norepinephrine[d] = max(0.0, norepinephrine[d] * 0.99)
+
+        # Locus Coeruleus Release + Dual NET (Km=0.219) / I_CORT-gated OCT3 (Km=2.52) Clearance
+        ne_pos = max(0.0, norepinephrine[d])
+        j_net = (0.036 * ne_pos) / (0.219 + ne_pos)
+        j_oct3 = (1.0 - dom_i_cort[d]) * ((0.18 * ne_pos) / (2.52 + ne_pos))
+        total_ne_clear = min(ne_pos, j_net + j_oct3)
+
+        if is_rem:
+            release_ne = 0.0
+        else:
+            r_eff_d = lc_r_now * min(1.30, 0.40 + (0.60 * lc_th_store))
+            urgent_dom_boost = 0.16 if tectal_urgent_dom[d] > 0 else (0.08 * tectal_pgi_drive if (is_amygdala_domain[d] or is_vis_domain[d]) else 0.0)
+            release_ne = (0.022 * r_eff_d) + urgent_dom_boost
+            if stomach[0] > 0.0:
+                # NET vesicular recycling lowers de novo TH ATP demand
+                de_novo_ne = max(0.0, release_ne - (j_net * 0.85))
+                stomach[0] = max(0.0, stomach[0] - (0.012 * de_novo_ne))
+
+        if has_lc_state:
+            # Recycled NET NE replenishes vesicular TH store fractionally
+            lc_state[7] = min(2.0, lc_state[7] + (0.12 * j_net * inv_nd_lc))
+
+        norepinephrine[d] = max(0.0, min(3.0, ne_pos - total_ne_clear + release_ne))
+
+        # Mitochondrial MAO-A -> DOPEGAL metabolic toxicity (basal ~1.4 uM, toxic > 6.0 uM)
+        if has_dopegal_b:
+            dop_d = max(1.0, dopegal[d])
+            vmat_spill = 0.15 + (0.60 * max(0.0, 1.0 - glc_avail_lc))
+            excess_ne_d = max(0.0, ne_pos - 0.15)
+            mao_prod = (0.045 * ne_pos * vmat_spill) + (0.22 * excess_ne_d)
+            aldh_eff = max(0.20, 1.0 - (0.18 * max(0.0, dop_d - 5.5)))
+            aldh_clear = 0.04 * aldh_eff * max(0.0, dop_d - 1.4)
+            dopegal[d] = max(1.0, min(15.0, dop_d + mao_prod - aldh_clear))
+            if d == 0:
+                mean_dopegal_post = dopegal[d]
+            else:
+                mean_dopegal_post += dopegal[d]
         
         if serotonin[d] > eff_tonic_serotonin:
             # Synaptic SERT reuptake + Cortical Layer V 5-HT2A -> DRN local GABA negative feedback loop:
@@ -2841,7 +3165,6 @@ def brain_step(
 
         dopamine[d] = min(5.0, dopamine[d])
         serotonin[d] = min(5.0, serotonin[d])
-        norepinephrine[d] = min(1.0, norepinephrine[d])
         
         acetylcholine[d] = max(0.0, acetylcholine[d] * 0.96)
         
@@ -2879,15 +3202,23 @@ def brain_step(
         if is_nrem:
             wash_multiplier = max(0.2, 0.95 - (norepinephrine[d] * 0.40))
             adenosine_pool[d] = max(0.0, adenosine_pool[d] - (1.0 + norepinephrine[d] * 2.0))
+            if has_dopegal_b and dopegal[d] > 1.4:
+                dopegal[d] = 1.4 + ((dopegal[d] - 1.4) * wash_multiplier)
         elif is_rem:
             wash_multiplier = 0.90
             adenosine_pool[d] = max(0.0, adenosine_pool[d] - 0.50)
-        
+            if has_dopegal_b and dopegal[d] > 1.4:
+                dopegal[d] = 1.4 + ((dopegal[d] - 1.4) * 0.90)
+
+        dopegal_tox_inj = 0.0
+        if has_dopegal_b and dopegal[d] > 6.0:
+            dopegal_tox_inj = 0.018 * min(3.0, dopegal[d] - 6.0)
+
         start = domain_offsets[d]
         end = domain_offsets[d+1] if d + 1 < len(domain_offsets) else len(flat_domains)
         for idx in range(start, end):
             i = flat_domains[idx]
-            metabolic_waste[i] *= wash_multiplier 
+            metabolic_waste[i] = (metabolic_waste[i] * wash_multiplier) + dopegal_tox_inj
 
     # ====================================================================
     # 10. STATE COMMIT & MOTOR ATONIA
