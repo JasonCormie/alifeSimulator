@@ -457,7 +457,7 @@ def brain_step(
     # (idx_pain_l/r/int) by (1.0 + 1.5 * predatory_bite_drive).
     # This prevents minor abrasions from aborting an active feeding strike mid-bite.
     predatory_bite_drive = 0.0
-    if 0 <= idx_bite < num_neurons:
+    if vlpo_state[0] <= 0 and 0 <= idx_bite < num_neurons:
         predatory_bite_drive = max(activations[idx_bite], max(0.0, inputs[idx_bite]))
 
     if predatory_bite_drive > 0.05:
@@ -1575,7 +1575,13 @@ def brain_step(
                 valid_eyes += 1
 
     raw_retinal_light = (sum_light / valid_eyes) if valid_eyes > 0 else 0.0
-    ambient_irradiance = sun_intensity if sun_intensity >= 0.0 else raw_retinal_light
+    if sun_intensity >= 0.0:
+        if valid_eyes > 0 and raw_retinal_light > 0.0:
+            ambient_irradiance = min(1.0, raw_retinal_light * 1.6) if sun_intensity > 0.0 else 0.0
+        else:
+            ambient_irradiance = sun_intensity
+    else:
+        ambient_irradiance = raw_retinal_light
 
     # ipRGC Melanopsin Photic Integration (Slow time-constant filtering of shadow flickers):
     if iprgc_melanopsin is not None:
@@ -1584,12 +1590,21 @@ def brain_step(
     else:
         current_light = ambient_irradiance
 
-    tonic_serotonin = current_light * 0.30
     if current_light > 0.40:
-        target_phase = math.pi / 2.0
-        phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
-        circadian_phase[0] += phase_error * 0.01
+        # Photic entrainment during subjective night / twilight without pinning afternoon phase backward
+        if math.sin(circadian_phase[0]) < 0.35:
+            target_phase = math.pi / 2.0
+            phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
+            circadian_phase[0] = (circadian_phase[0] + phase_error * 0.01) % (2.0 * math.pi)
+    elif iprgc_melanopsin is not None and sun_intensity == 0.0 and current_light < 0.15:
+        # Sustained darkness after melanopsin decay entrains subjective day toward nocturnal phase
+        if math.sin(circadian_phase[0]) > 0.0:
+            target_phase = 1.5 * math.pi
+            phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
+            circadian_phase[0] = (circadian_phase[0] + phase_error * 0.02) % (2.0 * math.pi)
+
     scn_signal = max(0.0, math.sin(circadian_phase[0]))
+    tonic_serotonin = max(current_light, scn_signal) * 0.30
     if 0 <= idx_scn < num_neurons:
         inputs[idx_scn] = scn_signal
 
@@ -2891,18 +2906,21 @@ def brain_step(
     mean_ne *= inv_num_domains
     mean_5ht *= inv_num_domains
 
+    # Pineal melatonin synthesis follows SCN dark phase continuously across wake and sleep
+    is_dark_phase = (scn_signal < 0.2) or (iprgc_melanopsin is not None and sun_intensity == 0.0 and current_light < 0.15)
+    if is_dark_phase:
+        melatonin[0] = min(1.0, melatonin[0] + 0.005)
+    else:
+        melatonin[0] = max(0.0, melatonin[0] - 0.02)
+
     if not is_asleep: 
         for d in range(num_domains):
             adenosine_pool[d] += 0.02
-
-        if scn_signal < 0.2:
-            melatonin[0] = min(1.0, melatonin[0] + 0.005)
-        else:
-            melatonin[0] = max(0.0, melatonin[0] - 0.02)
             
         circadian_relief = melatonin[0] * 30.0
         hunger_panic = orexin_level * 50.0
-        thermal_modifier = (avg_cold * 100.0) - (avg_hot * 30.0)
+        hypothermic_stress = max(0.0, avg_cold - 0.50) * 100.0 + (avg_cold * 10.0)
+        thermal_modifier = hypothermic_stress - (avg_hot * 30.0)
         
         # Histaminergic ARAS Wake Driver (TMN / HDC):
         # Sustains baseline cognitive arousal and resists premature sleep transitions.
@@ -2983,8 +3001,6 @@ def brain_step(
                 vlpo_state[0] = 2
                 is_nrem = False
                 is_rem = True
-        
-        melatonin[0] = max(0.0, melatonin[0] - 0.01)
         
         # Smooth sinusoidal infraslow noradrenergic vasomotor oscillations (~50 frames rhythm)
         # Drives coordinated vascular pumping through interstitial space during NREM sleep.

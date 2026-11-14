@@ -1725,6 +1725,8 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         hunger_val = float(axon_cog[51]) if len(axon_cog) > 51 else max(0.0, 1.0 - stomach / max_stomach)
         fear_val = float(axon_cog[52]) if len(axon_cog) > 52 else float(sensory[15])
         sleep_pressure = float(axon_cog[53]) if len(axon_cog) > 53 else (0.8 if is_asleep else 0.2)
+        sun_int_shm = float(sensory[7]) if len(sensory) > 7 else (0.0 if is_asleep else 1.0)
+        scn_is_night = (sun_int_shm <= 0.001)
         bla_val = fear_val
         cea_val = fear_val * 0.9
         sated_val = max(0.0, min(1.0, stomach / max_stomach))
@@ -1850,6 +1852,11 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         occ_2a = min(1.5, g_2a * ((s_mean * s_mean) / ((s_mean * s_mean) + 1.8225)))
         occ_1a = min(1.5, g_1a * (s_mean / (s_mean + 0.22)) * max(0.20, 1.0 - (0.65 * occ_2a)))
         sleep_pressure = min(1.0, float(np.mean(env.adenosine_pool)) / 200.0)
+        scn_phase_val = float(env.circadian_phase[0]) if (hasattr(env, 'circadian_phase') and len(env.circadian_phase) > 0) else 0.0
+        scn_sig_disp = max(0.0, math.sin(scn_phase_val))
+        mel_disp = float(env.melatonin[0]) if (hasattr(env, 'melatonin') and len(env.melatonin) > 0) else 0.0
+        sun_int_env = float(getattr(env, 'sun_intensity', scn_sig_disp))
+        scn_is_night = (sun_int_env <= 0.001 and scn_sig_disp < 0.2) or (scn_sig_disp < 0.2 and mel_disp > 0.15)
         
         cpg_period = int(getattr(env, 'cpg_period', 16))
         cpg_phase = env.frames_lived * (2.0 * math.pi / float(cpg_period))
@@ -1951,7 +1958,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     draw_metric_bar(dash_surface, mid_x, 466, 250, 16, basket_gaba, 1.0, (255, 100, 160), f"Basket GABA Feedback: {basket_gaba*100:.1f}%")
     dash_surface.blit(sub_font.render("CIRCADIAN CLOCK & SLEEP GATE", True, (180, 215, 255)), (mid_x, 502))
     draw_metric_bar(dash_surface, mid_x, 526, 250, 16, sleep_pressure, 1.0, (100, 180, 255), f"Adenosine Somnogen: {sleep_pressure*100:.1f}%")
-    dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if sleep_pressure > 0.6 else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
+    dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if scn_is_night else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
 
     dash_surface.blit(sub_font.render("LIMBIC AFFECT, LHb ANTI-REWARD & GLIOTRANSMISSION", True, (180, 215, 255)), (r_x, 408))
     draw_metric_bar(dash_surface, r_x, 430, 290, 15, max(bla_val, cea_val), 1.0, (255, 90, 60), f"Amygdala BLA/CeA: {bla_val*100:.0f}% / {cea_val*100:.0f}%")

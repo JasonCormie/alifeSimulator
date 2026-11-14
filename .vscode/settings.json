@@ -1,0 +1,9 @@
+{
+    "python.defaultInterpreterPath": "/home/jason/.venvs/worm/bin/python",
+    "python.testing.pytestEnabled": true,
+    "python.testing.unittestEnabled": false,
+    "python.testing.pytestArgs": [
+        "."
+    ]
+}
+
