@@ -74,13 +74,12 @@ def test_apply_pcdh_culling_phylogenetic_protection_isolated():
     print("✅ Isolated apply_pcdh_culling test passed: Ancestor node & synapses preserved.")
 
 def test_worm_environment_tier_phylogenetic_masks():
-    """Verify that WormEnvironment constructs and applies phylogenetic_mask correctly across tiers."""
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    """Verify that WormEnvironment constructs and applies phylogenetic_mask correctly across Tiers 0..2 on 1088-neuron v10."""
+    blueprint = OrganismBlueprint("species_org_v10.json")
     curriculum = Curriculum(blueprint=blueprint)
     env_bp = EnvironmentBlueprint(width=900.0, height=800.0)
 
-    # Fake DNA: 1,048,576 synapses + 30 physio
-    dna = np.zeros(blueprint.num_neurons * blueprint.num_neurons + 30, dtype=np.float64)
+    dna = np.zeros(blueprint.dna_length, dtype=np.float64)
 
     # Tier 0 environment
     env_t0 = WormEnvironment(dna, blueprint, curriculum, 500.0, env_bp, curriculum_tier=0)
@@ -90,45 +89,69 @@ def test_worm_environment_tier_phylogenetic_masks():
     # Tier 1 environment
     t0_nodes = curriculum.get_all_unlocked_nodes_up_to(0)
     env_t1 = WormEnvironment(dna, blueprint, curriculum, 500.0, env_bp, curriculum_tier=1)
-    
+
     # All Tier 0 nodes must be marked in phylogenetic_mask for Tier 1
     for node in t0_nodes:
         assert env_t1.phylogenetic_mask[node], f"Tier 0 node {node} missing from Tier 1 phylogenetic_mask!"
 
-    # Locked nodes (nodes not unlocked in tier 1) must have health 0.0
-    locked_nodes = ~env_t1.allowed_node_mask
-    assert np.all(env_t1.neuron_health[locked_nodes] == 0.0), "Locked nodes must have neuron_health == 0.0 on init!"
+    # Tier 2 environment
+    t1_nodes = curriculum.get_all_unlocked_nodes_up_to(1)
+    env_t2 = WormEnvironment(dna, blueprint, curriculum, 500.0, env_bp, curriculum_tier=2)
+    for node in t1_nodes:
+        assert env_t2.phylogenetic_mask[node], f"Tier <=1 node {node} missing from Tier 2 phylogenetic_mask!"
+
+    # Locked nodes (nodes not unlocked in tier 2) must have health 0.0
+    locked_nodes = ~env_t2.allowed_node_mask
+    assert np.all(env_t2.neuron_health[locked_nodes] == 0.0), "Locked nodes must have neuron_health == 0.0 on init!"
 
     # Test reset() re-establishes locked node health at 0.0
-    env_t1.reset()
-    assert np.all(env_t1.neuron_health[locked_nodes] == 0.0), "Locked nodes must have neuron_health == 0.0 after reset()!"
-    print("✅ WormEnvironment phylogenetic_mask and locked node health verified.")
+    env_t2.reset()
+    assert np.all(env_t2.neuron_health[locked_nodes] == 0.0), "Locked nodes must have neuron_health == 0.0 after reset()!"
+    print("✅ WormEnvironment phylogenetic_mask (Tiers 0..2) and locked node health verified.")
 
 def test_champion_tier0_to_tier1_synapse_survival():
-    """Verify that when a Tier 0 champion is evaluated in Tier 1, its ancestral synapses survive PCDH culling."""
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
-    curriculum = Curriculum(blueprint=blueprint)
+    """Verify that Tier 0..2 v10 champions promoted to the next tier retain 100% of ancestral synapses through PCDH culling."""
     env_bp = EnvironmentBlueprint(width=900.0, height=800.0)
+    promotions = (
+        (0, 1, "champions/tier_0_best.npz"),
+        (1, 2, "champions/tier_1_best.npz"),
+        (2, 3, "champions/tier_2_best.npz"),
+    )
 
-    t0_data = np.load("champions/tier_0_best.npz")
-    t0_dna = t0_data['weights']
+    tested = 0
+    for src_tier, dst_tier, ckpt_path in promotions:
+        import os
+        if not os.path.exists(ckpt_path):
+            print(f"  [INFO] {ckpt_path} not present; skipping Tier {src_tier}->{dst_tier} promotion check.")
+            continue
 
-    num_synapses = blueprint.num_neurons * blueprint.num_neurons
-    t0_weights_raw = t0_dna[:num_synapses].copy()
-    initial_nonzero_synapses = np.count_nonzero(t0_weights_raw)
+        with np.load(ckpt_path) as t_data:
+            t_dna = t_data['weights'] if 'weights' in t_data else t_data['dna']
+            ckpt_seed = int(t_data['seed']) if 'seed' in t_data else 42
 
-    env_t1 = WormEnvironment(t0_dna, blueprint, curriculum, 1000.0, env_bp, curriculum_tier=1)
+        blueprint = OrganismBlueprint("species_org_v10.json", seed=ckpt_seed)
+        curriculum = Curriculum(blueprint=blueprint, seed=ckpt_seed)
+        assert len(t_dna) == blueprint.dna_length, f"{ckpt_path} DNA length mismatch: {len(t_dna)} != {blueprint.dna_length}"
 
-    t0_nodes = curriculum.get_all_unlocked_nodes_up_to(0)
-    # Check that every single synapse between Tier 0 nodes in the champion survived PCDH culling
-    for src in t0_nodes:
-        for dst in t0_nodes:
-            orig_w = t0_weights_raw[src * blueprint.num_neurons + dst]
-            if orig_w != 0.0:
-                curr_w = env_t1.weights[src * blueprint.num_neurons + dst]
-                assert curr_w == abs(orig_w), f"Synapse {src} -> {dst} was corrupted or culled! ({abs(orig_w)} vs {curr_w})"
+        t_weights_raw = t_dna[:blueprint.synapse_count].copy()
+        env_next = WormEnvironment(t_dna, blueprint, curriculum, 1000.0, env_bp, curriculum_tier=dst_tier)
 
-    print(f"✅ Champion synapse preservation verified: all ancestral synapses between {len(t0_nodes)} nodes survived 100%.")
+        anc_nodes = curriculum.get_all_unlocked_nodes_up_to(src_tier)
+        preserved = 0
+        for src in anc_nodes:
+            for dst in anc_nodes:
+                orig_w = t_weights_raw[src * blueprint.num_neurons + dst]
+                if orig_w != 0.0:
+                    curr_w = env_next.weights[src * blueprint.num_neurons + dst]
+                    assert curr_w == abs(orig_w), (
+                        f"Tier {src_tier}->{dst_tier} synapse {src}->{dst} was corrupted or culled! ({abs(orig_w)} vs {curr_w})"
+                    )
+                    preserved += 1
+
+        tested += 1
+        print(f"✅ Tier {src_tier}->{dst_tier} (seed={ckpt_seed}) synapse preservation verified: all {preserved} ancestral synapses across {len(anc_nodes)} nodes survived 100%.")
+
+    assert tested > 0, "Expected at least one champion checkpoint in champions/."
 
 if __name__ == "__main__":
     print("=" * 65)

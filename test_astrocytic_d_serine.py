@@ -458,24 +458,37 @@ def test_5_neutral_baseline_glun2a_brake_and_bcm_plasticity():
 
 def test_6_checkpoint_auto_upgrade_and_champion_competency():
     print("\n=================================================================")
-    print("🧪 6. 28-GENE AUTO-UPGRADE & TIER 0 / TIER 1 CHAMPION COMPETENCY")
+    print("🧪 6. 28-GENE AUTO-UPGRADE & TIER 0..2 CHAMPION COMPETENCY")
     print("=================================================================")
-    bp = OrganismBlueprint("species_org_v10.json", seed=645319)
-    cm = Curriculum(blueprint=bp, seed=645319)
     env_bp = EnvironmentBlueprint()
 
-    for tier_id, path in ((0, "champions/tier_0_best.npz"), (1, "champions/tier_1_best.npz")):
+    for tier_id, path in ((0, "champions/tier_0_best.npz"), (1, "champions/tier_1_best.npz"), (2, "champions/tier_2_best.npz")):
         if not os.path.exists(path):
             print(f"  [INFO] {path} not present; skipping live champion trial for Tier {tier_id}.")
             continue
-        raw = np.load(path)
-        dna = raw["weights"] if "weights" in raw else raw["dna"]
+        with np.load(path) as raw:
+            dna = raw["weights"] if "weights" in raw else raw["dna"]
+            ckpt_seed = int(raw["seed"]) if "seed" in raw else 645319
+        bp = OrganismBlueprint("species_org_v10.json", seed=ckpt_seed)
+        cm = Curriculum(blueprint=bp, seed=ckpt_seed)
+
         expected_len = bp.synapse_count + len(bp.physio_start)
+        if len(dna) >= bp.synapse_count + 26:
+            dna_26 = dna[:bp.synapse_count + 26].copy()
+            upgraded_from_26 = _upgrade_physio_tail_if_compatible(dna_26, bp, expected_len)
+            assert len(upgraded_from_26) == expected_len
+            assert np.allclose(upgraded_from_26[bp.synapse_count + 26 : bp.synapse_count + 28], 1.00)
+
         upgraded = _upgrade_physio_tail_if_compatible(dna, bp, expected_len)
         assert len(upgraded) == expected_len, (
             f"Tier {tier_id} DNA must upgrade cleanly to {expected_len}, got {len(upgraded)}"
         )
-        assert np.isclose(upgraded[-2], 1.00) and np.isclose(upgraded[-1], 1.00)
+        if len(dna) <= bp.synapse_count + 26:
+            assert np.isclose(upgraded[-2], 1.00) and np.isclose(upgraded[-1], 1.00)
+        physio_tail = upgraded[bp.synapse_count:]
+        assert np.all((physio_tail >= bp.physio_min) & (physio_tail <= bp.physio_max)), (
+            f"Tier {tier_id} physiological genes out of bounds"
+        )
 
         tier_cfg = cm.get_tier(tier_id)
         worm = WormEnvironment(
@@ -496,7 +509,7 @@ def test_6_checkpoint_auto_upgrade_and_champion_competency():
         score = worm.evaluate_life(max_frames=30)
         assert score is not None
         assert not worm.is_dead, f"Champion {path} died during evaluate_life: {worm.death_reason}"
-        print(f"  [PASS] Tier {tier_id} champion upgraded ({len(dna)} -> {len(upgraded)}) & executed cleanly across live simulation & evaluate_life.")
+        print(f"  [PASS] Tier {tier_id} (seed={ckpt_seed}) champion validated ({len(dna)} -> {len(upgraded)}) & executed cleanly across live simulation & evaluate_life.")
 
 
 if __name__ == "__main__":

@@ -21,15 +21,17 @@ from models.environment import EnvironmentBlueprint
 from core.curriculum import Curriculum
 
 def get_physio_dna(blueprint):
-    if os.path.exists("champions/tier_0_best.npz"):
-        data = np.load("champions/tier_0_best.npz")
-        dna = data['weights'] if 'weights' in data else data['dna']
-        physio = dna[blueprint.synapse_count:].copy()
-        if len(physio) > 19 and physio[18] < 50.0:
-            physio[18] = 150.0
-            physio[19] = 150.0
-        return physio
-    physio = np.full(30, 0.5, dtype=np.float64)
+    for ckpt in ("champions/tier_2_best.npz", "champions/tier_1_best.npz", "champions/tier_0_best.npz"):
+        if os.path.exists(ckpt):
+            with np.load(ckpt) as data:
+                dna = data['weights'] if 'weights' in data else data['dna']
+            if blueprint.synapse_count < len(dna) <= blueprint.synapse_count + 64:
+                physio = dna[blueprint.synapse_count:].copy()
+                if len(physio) > 19 and physio[18] < 50.0:
+                    physio[18] = 150.0
+                    physio[19] = 150.0
+                return physio
+    physio = blueprint.physio_start.copy() if hasattr(blueprint, "physio_start") else np.full(30, 0.5, dtype=np.float64)
     physio[10] = 0.40
     physio[18] = 150.0
     physio[19] = 150.0
@@ -327,13 +329,17 @@ def test_simulator_stage_transition():
     print("🧪 4. SIMULATOR ONTOGENETIC TRANSITION AT FRAME 150")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
-    curriculum = Curriculum(blueprint=blueprint)
     env = EnvironmentBlueprint()
-    if os.path.exists("champions/tier_0_best.npz"):
-        data = np.load("champions/tier_0_best.npz")
-        dna = data['weights'] if 'weights' in data else data['dna']
+    ckpt = next((p for p in ("champions/tier_2_best.npz", "champions/tier_1_best.npz", "champions/tier_0_best.npz") if os.path.exists(p)), None)
+    if ckpt is not None:
+        with np.load(ckpt) as data:
+            dna = data['weights'] if 'weights' in data else data['dna']
+            ckpt_seed = int(data['seed']) if 'seed' in data else 42
+        blueprint = OrganismBlueprint("species_org_v10.json", seed=ckpt_seed)
+        curriculum = Curriculum(blueprint=blueprint, seed=ckpt_seed)
     else:
+        blueprint = OrganismBlueprint("species_org_v10.json")
+        curriculum = Curriculum(blueprint=blueprint)
         physio_dna = get_physio_dna(blueprint)
         weights = np.random.uniform(-0.1, 0.1, blueprint.synapse_count)
         dna = np.concatenate([weights, physio_dna])

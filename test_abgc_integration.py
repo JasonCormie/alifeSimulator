@@ -105,15 +105,17 @@ def make_test_buffers(blueprint):
     }
 
 def get_physio_dna(blueprint):
-    if os.path.exists("champions/tier_0_best.npz"):
-        data = np.load("champions/tier_0_best.npz")
-        dna = data['weights'] if 'weights' in data else data['dna']
-        physio = dna[blueprint.synapse_count:].copy()
-        if len(physio) > 19:
-            physio[18] = 150.0
-            physio[19] = 150.0
-        return physio
-    physio = np.full(30, 0.5, dtype=np.float64)
+    for ckpt in ("champions/tier_2_best.npz", "champions/tier_1_best.npz", "champions/tier_0_best.npz"):
+        if os.path.exists(ckpt):
+            with np.load(ckpt) as data:
+                dna = data['weights'] if 'weights' in data else data['dna']
+            if blueprint.synapse_count < len(dna) <= blueprint.synapse_count + 64:
+                physio = dna[blueprint.synapse_count:].copy()
+                if len(physio) > 19:
+                    physio[18] = 150.0
+                    physio[19] = 150.0
+                return physio
+    physio = blueprint.physio_start.copy() if hasattr(blueprint, "physio_start") else np.full(30, 0.5, dtype=np.float64)
     physio[10] = 0.40
     physio[18] = 150.0
     physio[19] = 150.0
@@ -157,15 +159,17 @@ def test_abgc_hyper_excitability():
     print("🧪 1. IMMATURE abGC HYPER-EXCITABILITY & NOVEL PATTERN ENCODING")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v7_3.json")
+    bp = OrganismBlueprint("species_org_v10.json")
     physio_dna = get_physio_dna(bp)
     p_act_thresh = physio_dna[10]
 
     b = make_test_buffers(bp)
-    
-    # Identify Mature DG cell (Domain 6, CORE1) and Juvenile abGC (Domain 9, CORE2)
-    mature_candidates = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == 6]
-    abgc_candidates = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == 9]
+
+    # Identify Mature DG cell (CORE1, Type 3) and Juvenile abGC (CORE2, Type 3)
+    d_core1 = bp.domain_name_to_idx["CORE1"]
+    d_core2 = bp.domain_name_to_idx["CORE2"]
+    mature_candidates = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core1]
+    abgc_candidates = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core2]
 
     assert len(mature_candidates) > 0, "No mature DG candidates in CORE1"
     assert len(abgc_candidates) > 0, "No abGC candidates in CORE2"
@@ -173,8 +177,8 @@ def test_abgc_hyper_excitability():
     mature_node = mature_candidates[0]
     abgc_node = abgc_candidates[0]
 
-    print(f"  Mature DG Node: {mature_node} (Domain 6: CORE1, Type 3)")
-    print(f"  abGC DG Node  : {abgc_node} (Domain 9: CORE2, Type 3)")
+    print(f"  Mature DG Node: {mature_node} (Domain {d_core1}: CORE1, Type 3)")
+    print(f"  abGC DG Node  : {abgc_node} (Domain {d_core2}: CORE2, Type 3)")
 
     # At Frame 150 (Stage 2 Critical Period start):
     # abGC threshold is 0.85 * p_act_thresh
@@ -209,22 +213,31 @@ def test_plasticity_and_catastrophic_forgetting_protection():
     print("🧪 2. 2.2x ENHANCED PLASTICITY & CATASTROPHIC FORGETTING PROTECTION")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v7_3.json")
+    bp = OrganismBlueprint("species_org_v10.json")
     physio_dna = get_physio_dna(bp)
     physio_dna[0] = 0.05 # Standard Hebbian learning rate to exercise STC plasticity
     num_neurons = bp.num_neurons
 
     b = make_test_buffers(bp)
 
-    mature_candidates = [i for i in range(num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == 6]
-    abgc_candidates = [i for i in range(num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == 9]
+    d_core1 = bp.domain_name_to_idx["CORE1"]
+    d_core2 = bp.domain_name_to_idx["CORE2"]
+    mature_candidates = [i for i in range(num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core1]
+    abgc_candidates = [i for i in range(num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core2]
 
     mature_node = mature_candidates[0]
     abgc_node = abgc_candidates[0]
 
-    # Pick an upstream sensory/cortical source node (e.g. Visual Cortex or Sensory)
-    src_mature = 100 # Visual cortex node
-    src_abgc = 101
+    # Pick upstream BBB-permitted white-matter excitatory afferents into CORE1 and CORE2
+    valid_srcs = [
+        i for i in range(num_neurons)
+        if bp.flat_anatomy_mask[i * num_neurons + mature_node] > 0
+        and bp.flat_anatomy_mask[i * num_neurons + abgc_node] > 0
+        and bp.neuron_type[i] == 1
+        and bp.node_signs[i] > 0
+        and bp.node_biophysics_type[i] == 0
+    ]
+    src_mature, src_abgc = valid_srcs[0], valid_srcs[1]
 
     w_mature_idx = src_mature * num_neurons + mature_node
     w_abgc_idx = src_abgc * num_neurons + abgc_node
@@ -291,12 +304,13 @@ def test_developmental_maturation_trajectory():
     print("🧪 3. DEVELOPMENTAL MATURATION TRAJECTORY (150 -> 300 FRAMES)")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v7_3.json")
+    bp = OrganismBlueprint("species_org_v10.json")
     physio_dna = get_physio_dna(bp)
     p_act_thresh = physio_dna[10]
 
     b = make_test_buffers(bp)
-    abgc_node = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == 9][0]
+    d_core2 = bp.domain_name_to_idx["CORE2"]
+    abgc_node = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core2][0]
 
     test_frames = [150, 187, 225, 262, 300, 350]
     for frame in test_frames:
@@ -331,19 +345,21 @@ def test_dynamic_adult_neurogenesis_resurrection():
     print("🧪 4. DYNAMIC ADULT NEUROGENESIS & DG CELL RESURRECTION")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v7_3.json")
+    bp = OrganismBlueprint("species_org_v10.json")
     physio_dna = get_physio_dna(bp)
     p_act_thresh = physio_dna[10]
 
     # Verify neurogenesis domains configured in blueprint
-    assert bp.neuro_domains_mask[6] == True, "CORE1 must have neurogenesis enabled"
-    assert bp.neuro_domains_mask[9] == True, "CORE2 must have neurogenesis enabled"
-    print(f"  Neurogenesis Enabled Domains: CORE1 (Domain 6) & CORE2 (Domain 9)")
+    d_core1 = bp.domain_name_to_idx["CORE1"]
+    d_core2 = bp.domain_name_to_idx["CORE2"]
+    assert bp.neuro_domains_mask[d_core1] == True, "CORE1 must have neurogenesis enabled"
+    assert bp.neuro_domains_mask[d_core2] == True, "CORE2 must have neurogenesis enabled"
+    print(f"  Neurogenesis Enabled Domains: CORE1 (Domain {d_core1}) & CORE2 (Domain {d_core2})")
 
     b = make_test_buffers(bp)
 
-    # In adult stage (frames >= 300), pick a DG node in Domain 6 and kill it (apoptosis)
-    dg_node = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == 6][0]
+    # In adult stage (frames >= 300), pick a DG node in CORE1 and kill it (apoptosis)
+    dg_node = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core1][0]
     d_dg = b["node_to_domain"][dg_node]
 
     b["neuron_health"][dg_node] = 0.0 # Apoptotic cell
@@ -391,11 +407,39 @@ def test_dynamic_adult_neurogenesis_resurrection():
 
     print("  ✅ Adult neurogenesis dynamically resurrects DG cells as hyper-excitable immature abGCs.")
 
+def test_live_champions_tier0_to_tier2_abgc():
+    print("\n" + "=" * 65)
+    print("🧪 5. LIVE 1088-NEURON CHAMPION CHECKPOINTS (TIER 0 .. TIER 2)")
+    print("=" * 65)
+    from core.curriculum import Curriculum
+    from models.environment import EnvironmentBlueprint
+    from systems.simulator import WormEnvironment
+
+    env_bp = EnvironmentBlueprint()
+    for tier_id, path in ((0, "champions/tier_0_best.npz"), (1, "champions/tier_1_best.npz"), (2, "champions/tier_2_best.npz")):
+        if not os.path.exists(path):
+            print(f"  [INFO] {path} not present; skipping Tier {tier_id} live abGC check.")
+            continue
+        with np.load(path) as data:
+            dna = data['weights'] if 'weights' in data else data['dna']
+            ckpt_seed = int(data['seed']) if 'seed' in data else 42
+        bp = OrganismBlueprint("species_org_v10.json", seed=ckpt_seed)
+        cm = Curriculum(blueprint=bp, seed=ckpt_seed)
+        assert len(dna) == bp.dna_length, f"{path} length mismatch: {len(dna)} != {bp.dna_length}"
+        env = WormEnvironment(dna, bp, cm, 1000.0, env_bp, curriculum_tier=tier_id)
+        d_core1 = bp.domain_name_to_idx["CORE1"]
+        d_core2 = bp.domain_name_to_idx["CORE2"]
+        assert bp.abgc_domains_mask[d_core2] == True
+        assert bp.neuro_domains_mask[d_core1] == True and bp.neuro_domains_mask[d_core2] == True
+        assert len(env.physio_dna) == len(bp.physio_start)
+        print(f"  ✅ Tier {tier_id} (seed={ckpt_seed}, N={bp.num_neurons}, genes={len(env.physio_dna)}) abGC masks & WormEnvironment verified.")
+
 if __name__ == "__main__":
     test_abgc_hyper_excitability()
     test_plasticity_and_catastrophic_forgetting_protection()
     test_developmental_maturation_trajectory()
     test_dynamic_adult_neurogenesis_resurrection()
+    test_live_champions_tier0_to_tier2_abgc()
     print("\n" + "=" * 65)
     print("🎉 ALL ADULT-BORN GRANULE CELL (abGC) INTEGRATION TESTS PASSED 100%!")
     print("=" * 65)

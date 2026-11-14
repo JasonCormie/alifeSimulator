@@ -471,14 +471,27 @@ def test_7_34_gene_bounds_and_checkpoint_upgrade():
     assert len(upgraded_30) == bp.dna_length
     assert np.allclose(upgraded_30[-4:], 1.00)
 
-    for ckpt in ["champions/tier_0_best.npz", "champions/tier_4_best.npz", "champions/tier_5_best.npz"]:
+    for ckpt in [
+        "champions/tier_0_best.npz",
+        "champions/tier_1_best.npz",
+        "champions/tier_2_best.npz",
+        "champions/tier_3_best.npz",
+        "champions/tier_4_best.npz",
+        "champions/tier_5_best.npz",
+    ]:
         if os.path.exists(ckpt):
             with np.load(ckpt, allow_pickle=False) as d:
                 raw_dna = d["weights"] if "weights" in d else d["dna"]
             up = _upgrade_physio_tail_if_compatible(raw_dna, bp, bp.dna_length)
             assert len(up) == bp.dna_length, f"{ckpt} upgrade failed: {len(up)} != {bp.dna_length}"
-            assert np.allclose(up[-4:], 1.00), f"{ckpt} upgraded Genes 30..33 must default to 1.00"
-            print(f"  ✅ {ckpt} ({len(raw_dna)}) cleanly upgraded to 34-gene genome ({len(up)})")
+            if len(raw_dna) < bp.dna_length:
+                assert np.allclose(up[-4:], 1.00), f"{ckpt} upgraded Genes 30..33 must default to 1.00"
+                print(f"  ✅ {ckpt} ({len(raw_dna)}) cleanly upgraded to 34-gene genome ({len(up)})")
+            else:
+                assert np.allclose(up, raw_dna), f"{ckpt} native 34-gene DNA mutated during upgrade check"
+                phys = up[bp.synapse_count:]
+                assert np.all((phys >= bp.physio_min) & (phys <= bp.physio_max)), f"{ckpt} physio genes out of bounds"
+                print(f"  ✅ {ckpt} ({len(raw_dna)}) validated as native 34-gene genome ({len(up)})")
 
 
 if __name__ == "__main__":

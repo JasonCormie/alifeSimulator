@@ -106,15 +106,17 @@ def create_test_buffers(blueprint):
     }
 
 def get_physio_dna(blueprint):
-    if os.path.exists("champions/tier_0_best.npz"):
-        data = np.load("champions/tier_0_best.npz")
-        dna = data['weights'] if 'weights' in data else data['dna']
-        physio = dna[blueprint.synapse_count:].copy()
-        if len(physio) > 19:
-            physio[18] = 150.0
-            physio[19] = 150.0
-        return physio
-    physio = np.full(30, 0.5, dtype=np.float64)
+    for ckpt in ("champions/tier_2_best.npz", "champions/tier_1_best.npz", "champions/tier_0_best.npz"):
+        if os.path.exists(ckpt):
+            with np.load(ckpt) as data:
+                dna = data['weights'] if 'weights' in data else data['dna']
+            if blueprint.synapse_count < len(dna) <= blueprint.synapse_count + 64:
+                physio = dna[blueprint.synapse_count:].copy()
+                if len(physio) > 19:
+                    physio[18] = 150.0
+                    physio[19] = 150.0
+                return physio
+    physio = blueprint.physio_start.copy() if hasattr(blueprint, "physio_start") else np.full(30, 0.5, dtype=np.float64)
     physio[10] = 0.40
     physio[18] = 150.0
     physio[19] = 150.0
