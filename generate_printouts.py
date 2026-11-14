@@ -49,22 +49,27 @@ def generate_printouts(blueprint_path="species_org_v10.json"):
         elif n < 768:
             card = 'CARD_COG_DG'
             if n >= 672:
+                # CORE3 (Hilus, y=-1, z=1..6): middle rows 5..10
                 off = n - 672
-                r = off // 16
+                r = 5 + (off // 16)
                 c = off % 16
             elif n >= 592:
+                # CORE2 (abGC, y=-2, z=1..5): top rows 0..4
                 off = n - 592
-                r = 6 + (off // 16)
+                r = off // 16
                 c = off % 16
             else:
+                # CORE1 (Mature DG, y=0, z=1..5): bottom rows 11..15 adjacent to North bus
                 off = n - 512
                 r = 11 + (off // 16)
                 c = off % 16
-        else:
+        elif n < 1024:
             card = 'MOTHERBOARD'
             off = n - 768
             r = off // 16
             c = off % 16
+        else:
+            continue
         card_grids[card][r, c] = n
 
     cpg_node = spec.get("anatomy", {}).get("interoception", {}).get("CPG_PACEMAKER", 856)
@@ -93,13 +98,13 @@ def generate_printouts(blueprint_path="species_org_v10.json"):
             ]
         },
         "CARD_COG_DG": {
-            "title": "SHEET 3 OF 4: [CARD_COG_DG] HIPPOCAMPAL COGNITIVE CORE",
+            "title": "SHEET 3 OF 4: [CARD_COG_DG] HIPPOCAMPAL COGNITIVE 3D SANDWICH",
             "bus": "NORTH SLOT BUS (16 PINS) — Mates with Motherboard North Edge",
-            "z_range": "Z = 1.0 (DG) to Z = 16.0 (Hilus)",
+            "z_range": "3 Laminar Blades: CORE1 (Y=0, Z=1..5) | CORE3 (Y=-1, Z=1..6) | CORE2 (Y=-2, Z=1..5)",
             "domains": [
-                {"name": "CORE3 (HILUS)", "d_idx": 10, "rows": (0, 5), "cols": (0, 15), "z": "Z=11..16", "nodes": "672 .. 767 (96)", "desc": "Hilar Mossy Interneurons (Recurrent pattern completion & retrieval)", "fill": "#EAEAEA", "hatch": "\\\\"},
-                {"name": "CORE2 (abGC)", "d_idx": 9, "rows": (6, 10), "cols": (0, 15), "z": "Z=6..10", "nodes": "592 .. 671 (80)", "desc": "Adult-Born Granule Cells (Neurogenic plasticity & pattern separation)", "fill": "white", "hatch": "++"},
-                {"name": "CORE1 (DG)", "d_idx": 8, "rows": (11, 15), "cols": (0, 15), "z": "Z=1..5", "nodes": "512 .. 591 (80)", "desc": "Mature Dentate Gyrus Granule Cells (Sparse orthogonal bus interface)", "fill": "#F4F4F4", "hatch": ".."}
+                {"name": "CORE2 (abGC)", "d_idx": 9, "rows": (0, 4), "cols": (0, 15), "z": "Y=-2, Z=1..5", "nodes": "592 .. 671 (80)", "desc": "Adult-Born Granule Cells (Outer blade; neurogenic plasticity & pattern separation)", "fill": "white", "hatch": "++"},
+                {"name": "CORE3 (HILUS)", "d_idx": 10, "rows": (5, 10), "cols": (0, 15), "z": "Y=-1, Z=1..6", "nodes": "672 .. 767 (96)", "desc": "Hilar Mossy Interneurons (Central bridge sandwiched between CORE1 & CORE2)", "fill": "#EAEAEA", "hatch": "\\\\"},
+                {"name": "CORE1 (DG)", "d_idx": 8, "rows": (11, 15), "cols": (0, 15), "z": "Y=0, Z=1..5", "nodes": "512 .. 591 (80)", "desc": "Mature Dentate Gyrus Granule Cells (North-bus interface blade)", "fill": "#F4F4F4", "hatch": ".."}
             ]
         },
         "MOTHERBOARD": {
@@ -234,8 +239,14 @@ def generate_printouts(blueprint_path="species_org_v10.json"):
         ax.set_xticks(range(16))
         ax.set_xticklabels([f"C{c}" for c in range(16)], fontsize=5.5)
         ax.set_yticks(range(16))
-        if card in ('CARD_VIS_L', 'CARD_VIS_R', 'CARD_COG_DG'):
+        if card in ('CARD_VIS_L', 'CARD_VIS_R'):
             row_labels = [f"R{r} (Z={16-r})" for r in range(16)]
+        elif card == 'CARD_COG_DG':
+            row_labels = (
+                [f"R{r} (Y=-2 Z={r+1})" for r in range(5)]
+                + [f"R{r} (Y=-1 Z={r-4})" for r in range(5, 11)]
+                + [f"R{r} (Y=0 Z={r-10})" for r in range(11, 16)]
+            )
         else:
             row_labels = [f"R{r} (Y={r})" for r in range(16)]
         ax.set_yticklabels(row_labels, fontsize=5.5)

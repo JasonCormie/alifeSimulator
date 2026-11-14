@@ -83,15 +83,27 @@ def test_v10_4card_topology_and_slot_buses():
         assert bp.node_coords_3d[n, 1] == c, f"Node {n} 3D Y must be {c}"
         assert bp.node_coords_3d[n, 2] >= 1.0, f"Node {n} 3D Z must be >= 1.0 on vertical card"
 
-    # Verify North 16-Pin Bus on CARD_COG_DG (Nodes 512..767)
-    # Slot coords must be [c, 0.0] where c in [0..15]
+    # Verify North 16-Pin Bus & 3-layer laminar sandwich on CARD_COG_DG (Nodes 512..767)
+    # Slot coords must stay [c, 0.0] where c in [0..15] while blades stack across Y=(0.0, -2.0, -1.0)
+    core1_set = set(bp.named_domains["CORE1"])
+    core2_set = set(bp.named_domains["CORE2"])
+    core3_set = set(bp.named_domains["CORE3"])
     for n in range(512, 768):
         c = float((n - 512) % 16)
         assert bp.node_slot_coords[n, 0] == c, f"Node {n} slot X must be {c}"
         assert bp.node_slot_coords[n, 1] == 0.0, f"Node {n} slot Y must be 0.0 (North Bus)"
         assert bp.node_coords_3d[n, 0] == c, f"Node {n} 3D X must be {c}"
-        assert bp.node_coords_3d[n, 1] == 0.0, f"Node {n} 3D Y must be 0.0 (North Wall)"
-        assert bp.node_coords_3d[n, 2] >= 1.0, f"Node {n} 3D Z must be >= 1.0 on vertical card"
+        if n in core1_set:
+            assert bp.node_coords_3d[n, 1] == 0.0, f"CORE1 node {n} 3D Y must be 0.0"
+            assert 1.0 <= bp.node_coords_3d[n, 2] <= 5.0, f"CORE1 node {n} 3D Z must be in 1..5"
+        elif n in core2_set:
+            assert bp.node_coords_3d[n, 1] == -2.0, f"CORE2 node {n} 3D Y must be -2.0"
+            assert 1.0 <= bp.node_coords_3d[n, 2] <= 5.0, f"CORE2 node {n} 3D Z must be in 1..5"
+        elif n in core3_set:
+            assert bp.node_coords_3d[n, 1] == -1.0, f"CORE3 node {n} 3D Y must be -1.0"
+            assert 1.0 <= bp.node_coords_3d[n, 2] <= 6.0, f"CORE3 node {n} 3D Z must be in 1..6"
+        else:
+            raise AssertionError(f"Unexpected domain for CARD_COG_DG node {n}")
 
     # Verify 16x16 Motherboard Base (Nodes 768..1023)
     # Z must be 0.0, X in [0..15], Y in [0..15]
@@ -137,12 +149,13 @@ def test_v10_distance_buffer_and_motherboard_compaction():
     assert max_mb_dist_sq <= 512.0, f"Motherboard wire length sq exceeds 512.0 limit: {max_mb_dist_sq}"
 
     # Cross-card Anti-tunneling verification
-    # Node on Left Visual (col 0, z=13) to Node on Hippocampus (col 0, z=1)
+    # Node on Left Visual (col 0, z=13) to Node on Hippocampus CORE1 (col 0, y=0, z=1), CORE2 (col 0, y=-2, z=1), CORE3 (col 0, y=-1, z=1)
     # Left slot is [0, 0]. Hippo slot is [0, 0].
-    # Dist should be z1 (13) + d_mb([0,0],[0,0]) (0) + z2 (1) = 14.0
-    d_cross_pin0 = dist_mat[0, 512]
-    expected_cross = bp.node_coords_3d[0, 2] + 0.0 + bp.node_coords_3d[512, 2]
-    assert np.isclose(d_cross_pin0, expected_cross), f"Expected {expected_cross}, got {d_cross_pin0}"
+    # Dist should be z1 (13) + d_mb([0,0],[0,0]) (0) + z2 (1) = 14.0 for all three blades
+    for cog_n in (512, 592, 672):
+        d_cross_pin0 = dist_mat[0, cog_n]
+        expected_cross = bp.node_coords_3d[0, 2] + 0.0 + bp.node_coords_3d[cog_n, 2]
+        assert np.isclose(d_cross_pin0, expected_cross), f"Expected {expected_cross} for node {cog_n}, got {d_cross_pin0}"
 
     print(f"  Slot-routed cross-board distance (Left Vis -> Hippo DG): {d_cross_pin0:.2f}")
     print("  ✅ Anti-tunneling metric strictly slot-routed via motherboard bus.")
@@ -571,6 +584,63 @@ def test_v10_retinotopic_columns_and_sparse_tier_promotion():
     assert wm_density < 0.15, f"Long-range WM density drifted too high ({wm_density:.3f} >= 0.15)!"
     print(f"  ✅ Sparse Tier 2 promotion & mutation Markov equilibrium verified (80-gen neutral WM density = {wm_density*100:.2f}%).")
 
+
+def test_v10_compact_3d_card_cog_dg_connectivity():
+    """Verify CARD_COG_DG compact_3d_layers yields 0 GM dead-ends across Tiers 1..5 at r_max=3.2."""
+    print("\n--- Test 7: CARD_COG_DG Compact 3D Laminar Sandwich Connectivity ---")
+    from core.curriculum import Curriculum
+
+    bp = OrganismBlueprint(V10_PATH)
+    cur = Curriculum(blueprint=bp)
+    N = bp.num_neurons
+    mask = bp.flat_anatomy_mask.reshape((N, N)) > 0.0
+    dist_mat = bp.distance_buffer.reshape((N, N))
+    within_r = dist_mat <= bp.r_max
+
+    c1 = bp.named_domains["CORE1"]
+    c2 = bp.named_domains["CORE2"]
+    c3 = bp.named_domains["CORE3"]
+
+    # 1. Symmetric bipartite DG <-> Hilus wiring and bilateral Motherboard reach
+    c1_c3_edges = int(np.sum(mask[np.ix_(c1, c3)] & within_r[np.ix_(c1, c3)]))
+    c2_c3_edges = int(np.sum(mask[np.ix_(c2, c3)] & within_r[np.ix_(c2, c3)]))
+    assert c1_c3_edges == 1764, f"Expected 1764 CORE1<->CORE3 links, got {c1_c3_edges}"
+    assert c2_c3_edges == 1764, f"Expected 1764 CORE2<->CORE3 links, got {c2_c3_edges}"
+
+    mb_nodes = [n for n, cid in enumerate(bp.node_card_ids) if cid == "MOTHERBOARD"]
+    c1_gm = [n for n in c1 if bp.neuron_type[n] == 0]
+    c2_gm = [n for n in c2 if bp.neuron_type[n] == 0]
+    c1_mb = int(np.sum(mask[np.ix_(c1_gm, mb_nodes)] & within_r[np.ix_(c1_gm, mb_nodes)]))
+    c2_mb = int(np.sum(mask[np.ix_(c2_gm, mb_nodes)] & within_r[np.ix_(c2_gm, mb_nodes)]))
+    assert c1_mb > 100 and c2_mb > 100, f"Expected strong MB reach from both blades, got CORE1={c1_mb}, CORE2={c2_mb}"
+
+    # 2. Zero GM dead-ends in CARD_COG_DG across every cumulative Tier 1..5
+    for tier_idx in range(1, 6):
+        unlocked = np.zeros(N, dtype=bool)
+        unlocked[cur.get_all_unlocked_nodes_up_to(tier_idx)] = True
+        for dom_name, dom_nodes in (("CORE1", c1), ("CORE2", c2), ("CORE3", c3)):
+            gm_active = [n for n in dom_nodes if unlocked[n] and bp.neuron_type[n] == 0]
+            dead = [
+                n for n in gm_active
+                if not np.any(mask[n] & unlocked & within_r[n])
+            ]
+            assert not dead, f"Tier {tier_idx} {dom_name} has {len(dead)} GM dead-end nodes: {dead[:5]}"
+
+    # 3. Zero GM dead-ends across the entire 1088-neuron brain at Tier 5
+    all_gm_dead = [
+        n for n in range(N)
+        if bp.neuron_type[n] == 0 and not np.any(mask[n] & within_r[n])
+    ]
+    assert not all_gm_dead, f"Tier 5 brain has {len(all_gm_dead)} GM dead-end nodes at r_max={bp.r_max}: {all_gm_dead[:8]}"
+
+    # 4. Hippocampal Glia Limitans syncytium continuity through CORE3 bridge
+    d_c1 = bp.domain_name_to_idx["CORE1"]
+    d_c2 = bp.domain_name_to_idx["CORE2"]
+    d_c3 = bp.domain_name_to_idx["CORE3"]
+    assert bp.syncytium_adjacency[d_c1, d_c3] == 1, "CORE1 (y=0) must bridge to CORE3 (y=-1) in syncytium!"
+    assert bp.syncytium_adjacency[d_c2, d_c3] == 1, "CORE2 (y=-2) must bridge to CORE3 (y=-1) in syncytium!"
+    print(f"  ✅ CARD_COG_DG 3D sandwich verified: 0/1088 GM dead-ends across Tiers 1-5, CORE1<->CORE3={c1_c3_edges}, CORE2<->CORE3={c2_c3_edges}, GM->MB=({c1_mb}/{c2_mb}).")
+
     print("\n======================================================================")
     print("🎉 ALL species_org_v10.json VERIFICATION CHECKS PASSED 100%!")
     print("======================================================================")
@@ -584,3 +654,4 @@ if __name__ == "__main__":
     test_v10_end_to_end_simulation()
     test_v10_dynamic_domain_masks_and_no_gaba_leak()
     test_v10_retinotopic_columns_and_sparse_tier_promotion()
+    test_v10_compact_3d_card_cog_dg_connectivity()

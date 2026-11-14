@@ -140,10 +140,10 @@
                 }
             },
             "CARD_COG_DG": {
-                "description": "Cognitive Hippocampal Card (CORE1 DG -> CORE2 abGC -> CORE3 Hilus)",
+                "description": "Cognitive Hippocampal 3D Laminar Sandwich (CORE1 DG y=0 | CORE3 Hilus y=-1 | CORE2 abGC y=-2; z=1..6)",
                 "card_size": [
                     16,
-                    16
+                    6
                 ],
                 "slot_bus": {
                     "edge": "NORTH",
@@ -160,16 +160,19 @@
                 "domains": {
                     "CORE1": {
                         "z_base": 1.0,
+                        "y_offset": 0.0,
                         "rows": 5,
                         "cols": 16
                     },
                     "CORE2": {
-                        "z_base": 6.0,
+                        "z_base": 1.0,
+                        "y_offset": -2.0,
                         "rows": 5,
                         "cols": 16
                     },
                     "CORE3": {
-                        "z_base": 11.0,
+                        "z_base": 1.0,
+                        "y_offset": -1.0,
                         "rows": 6,
                         "cols": 16
                     }

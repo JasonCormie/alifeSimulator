@@ -687,13 +687,13 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             ]
         elif card_edge == "WEST" or card in ("CARD_VIS_L", "VIS_L", "CARD_VISUAL"):
             pts = [
-                (0.0, min_y - pad, min_z - pad),
-                (0.0, max_y + pad, min_z - pad),
-                (0.0, max_y + pad, max_z + pad),
-                (0.0, min_y - pad, max_z + pad)
+                (cx_d, min_y - pad, min_z - pad),
+                (cx_d, max_y + pad, min_z - pad),
+                (cx_d, max_y + pad, max_z + pad),
+                (cx_d, min_y - pad, max_z + pad)
             ]
         elif card_edge == "EAST" or card in ("CARD_VIS_R", "VIS_R"):
-            x_edge = float(mb_w - 1)
+            x_edge = cx_d if abs(max_x - min_x) < 1e-4 else float(mb_w - 1)
             pts = [
                 (x_edge, min_y - pad, min_z - pad),
                 (x_edge, max_y + pad, min_z - pad),
@@ -702,13 +702,13 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             ]
         elif card_edge == "NORTH" or card in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE"):
             pts = [
-                (min_x - pad, 0.0, min_z - pad),
-                (max_x + pad, 0.0, min_z - pad),
-                (max_x + pad, 0.0, max_z + pad),
-                (min_x - pad, 0.0, max_z + pad)
+                (min_x - pad, cy_d, min_z - pad),
+                (max_x + pad, cy_d, min_z - pad),
+                (max_x + pad, cy_d, max_z + pad),
+                (min_x - pad, cy_d, max_z + pad)
             ]
         elif card_edge == "SOUTH":
-            y_edge = float(mb_h - 1)
+            y_edge = cy_d if abs(max_y - min_y) < 1e-4 else float(mb_h - 1)
             pts = [
                 (min_x - pad, y_edge, min_z - pad),
                 (max_x + pad, y_edge, min_z - pad),
@@ -730,7 +730,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             border_w = 1
 
         dom_lbl = dom_names[d_idx] if d_idx < len(dom_names) else f"D{d_idx}"
-        domain_polygons[d_idx] = (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl)
+        iso_depth = project_iso_point(cx_d, cy_d, cz_d)[2]
+        domain_polygons[d_idx] = (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl, card, iso_depth)
 
     # 2. Astrocyte Syncytium Gap Junction Conduits (Rendered BEHIND domain backdrops)
     if hasattr(blueprint, 'syncytium_adjacency'):
@@ -782,16 +783,29 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                             pts_3d = [(x_const, b1["cy"], b1["cz"]), (x_const, b2["cy"], b1["cz"]), (x_const, b2["cy"], b2["cz"])]
 
                     elif card1 in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE") and card1 == card2:
-                        # Routed along cognitive daughterboard X-Z axes
-                        y_const = b1["cy"]
-                        if ov_x_min <= ov_x_max:
-                            shared_x = (ov_x_min + ov_x_max) / 2.0
-                            pts_3d = [(shared_x, y_const, b1["cz"]), (shared_x, y_const, b2["cz"])]
-                        elif ov_z_min <= ov_z_max:
-                            shared_z = (ov_z_min + ov_z_max) / 2.0
-                            pts_3d = [(b1["cx"], y_const, shared_z), (b2["cx"], y_const, shared_z)]
+                        # Routed along cognitive daughterboard X-Z or inter-blade Y axes
+                        if abs(b1["cy"] - b2["cy"]) > 0.05:
+                            shared_x = (ov_x_min + ov_x_max) / 2.0 if ov_x_min <= ov_x_max else (b1["cx"] + b2["cx"]) / 2.0
+                            shared_z = (ov_z_min + ov_z_max) / 2.0 if ov_z_min <= ov_z_max else (b1["cz"] + b2["cz"]) / 2.0
+                            if abs(b1["cx"] - b2["cx"]) <= 0.1 and abs(b1["cz"] - b2["cz"]) <= 0.6:
+                                pts_3d = [(shared_x, b1["cy"], shared_z), (shared_x, b2["cy"], shared_z)]
+                            else:
+                                pts_3d = [
+                                    (b1["cx"], b1["cy"], b1["cz"]),
+                                    (shared_x, b1["cy"], shared_z),
+                                    (shared_x, b2["cy"], shared_z),
+                                    (b2["cx"], b2["cy"], b2["cz"]),
+                                ]
                         else:
-                            pts_3d = [(b1["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b2["cz"])]
+                            y_const = b1["cy"]
+                            if ov_x_min <= ov_x_max:
+                                shared_x = (ov_x_min + ov_x_max) / 2.0
+                                pts_3d = [(shared_x, y_const, b1["cz"]), (shared_x, y_const, b2["cz"])]
+                            elif ov_z_min <= ov_z_max:
+                                shared_z = (ov_z_min + ov_z_max) / 2.0
+                                pts_3d = [(b1["cx"], y_const, shared_z), (b2["cx"], y_const, shared_z)]
+                            else:
+                                pts_3d = [(b1["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b2["cz"])]
 
                     else:
                         # Inter-card or general 3D Manhattan route
@@ -827,9 +841,31 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                         for p in pts_2d:
                             pygame.draw.circle(surface, gj_col, p, cap_r)
 
-    # 3. Astrocyte Domains Backdrops (Rendered over gap junction conduits)
-    for d_idx, (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl) in domain_polygons.items():
-        pygame.draw.polygon(surface, domain_col, poly_2d)
+    def _blit_alpha_poly(target_surf, color_rgba, poly_pts):
+        if len(poly_pts) < 3:
+            return
+        sw, sh = target_surf.get_size()
+        xs = [p[0] for p in poly_pts]
+        ys = [p[1] for p in poly_pts]
+        x0 = max(0, int(min(xs)) - 1)
+        y0 = max(0, int(min(ys)) - 1)
+        x1 = min(sw, int(max(xs)) + 2)
+        y1 = min(sh, int(max(ys)) + 2)
+        w_p, h_p = x1 - x0, y1 - y0
+        if w_p <= 0 or h_p <= 0:
+            return
+        tmp = pygame.Surface((w_p, h_p), pygame.SRCALPHA)
+        shifted = [(px - x0, py - y0) for px, py in poly_pts]
+        pygame.draw.polygon(tmp, color_rgba, shifted)
+        target_surf.blit(tmp, (x0, y0))
+
+    # 3. Astrocyte Domains Backdrops (Rendered back-to-front over gap junction conduits)
+    sorted_domains = sorted(domain_polygons.values(), key=lambda item: item[9])
+    for poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl, dom_card, _iso_depth in sorted_domains:
+        if dom_card in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE"):
+            _blit_alpha_poly(surface, (domain_col[0], domain_col[1], domain_col[2], 150), poly_2d)
+        else:
+            pygame.draw.polygon(surface, domain_col, poly_2d)
         pygame.draw.polygon(surface, border_color, poly_2d, width=border_w)
 
         # Domain name tag badge on domain backdrop (Offset slightly above center)
@@ -864,6 +900,25 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             pygame.draw.rect(surface, pin_col, (pin_pt[0] - 2, pin_pt[1] - 2, 5, 5))
 
         if is_active:
+            if edge == "NORTH":
+                y_offsets = sorted({float(dc.get("y_offset", 0.0)) for dc in card_info.get("domains", {}).values()})
+                if len(y_offsets) > 1:
+                    y_min, y_max = y_offsets[0], y_offsets[-1]
+                    sorted_y = sorted(y_offsets, key=lambda yv: project_iso_point((pins - 1) / 2.0, yv, c_h / 2.0)[2])
+                    for yv in sorted_y:
+                        blade_pts = [(0, yv, 0), (pins - 1, yv, 0), (pins - 1, yv, c_h), (0, yv, c_h)]
+                        blade_poly = [project_iso_point(*pt)[:2] for pt in blade_pts]
+                        _blit_alpha_poly(surface, (25, 45, 65, 45), blade_poly)
+                        pygame.draw.polygon(surface, (65, 175, 215), blade_poly, width=1)
+                    for cx_tie, cz_tie in ((0, 0), (pins - 1, 0), (pins - 1, c_h), (0, c_h)):
+                        p_a = project_iso_point(cx_tie, y_min, cz_tie)[:2]
+                        p_b = project_iso_point(cx_tie, y_max, cz_tie)[:2]
+                        pygame.draw.line(surface, (55, 145, 185), p_a, p_b, 1)
+                    lbl_pos = project_iso_point((pins - 1) / 2.0, (y_min + y_max) / 2.0, c_h + 0.5)[:2]
+                    txt_s = font_mono.render(f"[3] {card_name}", True, (90, 210, 245))
+                    surface.blit(txt_s, (lbl_pos[0] - txt_s.get_width() // 2, lbl_pos[1] - 14))
+                    continue
+
             if edge == "WEST":
                 b_pts = [(0, 0, 0), (0, pins - 1, 0), (0, pins - 1, c_h), (0, 0, c_h)]
                 lbl_pos = project_iso_point(0, (pins - 1) / 2.0, c_h + 0.5)[:2]
@@ -1120,7 +1175,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_VIS_R
         },
         "CARD_COG_DG": {
-            "title": "[3] CARD_COG_DG (16x16) • HIPPOCAMPAL CORE",
+            "title": "[3] CARD_COG_DG (16x6x3) • HIPPOCAMPAL CORE",
             "badge": "NORTH BUS (16-PIN)",
             "rect": pygame.Rect(25, 492, 420, 336),
             "accent": (190, 130, 255),
@@ -1180,11 +1235,11 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             if n >= 672:
                 off = n - 672
                 lc = off % 16
-                lr = off // 16
+                lr = 5 + (off // 16)
             elif n >= 592:
                 off = n - 592
                 lc = off % 16
-                lr = 6 + (off // 16)
+                lr = off // 16
             else:
                 off = n - 512
                 lc = off % 16

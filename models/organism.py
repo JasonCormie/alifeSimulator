@@ -1068,6 +1068,8 @@ class OrganismBlueprint:
                         if dom_name in self.named_domains:
                             nodes = self.named_domains[dom_name]
                             z_base = float(dom_cfg.get("z_base", dom_cfg.get("z", 1.0)))
+                            x_offset = float(dom_cfg.get("x_offset", 0.0))
+                            y_offset = float(dom_cfg.get("y_offset", 0.0))
                             cols = int(dom_cfg.get("cols", pins))
                             for k, n in enumerate(nodes):
                                 if 0 <= n < self.num_neurons:
@@ -1076,19 +1078,19 @@ class OrganismBlueprint:
                                     r = float(k // cols)
                                     z_layer = z_base + r
                                     if edge == "WEST":
-                                        self.node_coords_3d[n] = [0.0, c, z_layer]
+                                        self.node_coords_3d[n] = [0.0 + x_offset, c, z_layer]
                                         self.node_slot_coords[n] = [0.0, c]
                                     elif edge == "EAST":
-                                        self.node_coords_3d[n] = [float(pins - 1), c, z_layer]
+                                        self.node_coords_3d[n] = [float(pins - 1) + x_offset, c, z_layer]
                                         self.node_slot_coords[n] = [float(pins - 1), c]
                                     elif edge == "NORTH":
-                                        self.node_coords_3d[n] = [c, 0.0, z_layer]
+                                        self.node_coords_3d[n] = [c, 0.0 + y_offset, z_layer]
                                         self.node_slot_coords[n] = [c, 0.0]
                                     elif edge == "SOUTH":
-                                        self.node_coords_3d[n] = [c, float(pins - 1), z_layer]
+                                        self.node_coords_3d[n] = [c, float(pins - 1) + y_offset, z_layer]
                                         self.node_slot_coords[n] = [c, float(pins - 1)]
                                     else:
-                                        self.node_coords_3d[n] = [c, r, z_layer]
+                                        self.node_coords_3d[n] = [c + x_offset, r + y_offset, z_layer]
                                         self.node_slot_coords[n] = [c, r]
                 else:
                     # Single slot_pin architecture (v9)
