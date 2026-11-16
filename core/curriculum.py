@@ -264,7 +264,7 @@ class Curriculum:
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=14000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=20000,
             starting_yolk=1000.0
         )
@@ -282,41 +282,55 @@ class Curriculum:
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=18000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=21000,
             starting_yolk=1000.0
         )
     
-        # Tier 2: Spatial Boundaries (Touch + Pain + Sight)
+        # Tier 2: Spatial Boundaries & Cerebellar Forward Model (Touch + Pain + Proprioception)
         self.tiers[2] = CurriculumTier(
             tier_id=2,
             name="PHASE 2: BUMPER CARS",
             score_threshold=1500,
             mutation_multiplier=0.70,
-            spawn_radius=400,
-            unlocked_nodes=self._resolve_nodes(["EYE_L","EYE_R","TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"]) 
-            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.00, 0.40)
+            spawn_radius=350,
+            unlocked_nodes=self._resolve_nodes(["TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"]) 
+            + self._get_hidden_slice(["SOMA1"], 0.00, 0.40)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.40, 0.50)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.30, 0.40)
             # Cerebellar Forward Model (CARD_CB): vestibular/proprioceptive afferents, IO climbing fibres
-            # and the first DCN / UBC / Purkinje cohort come online with wall contact & vision
+            # and the first DCN / UBC / Purkinje cohort come online with wall contact
             + self._resolve_nodes(["VESTIB_PROPRIO_L", "VESTIB_PROPRIO_R", "IO_CLIMBING_L", "IO_CLIMBING_R"])
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.00, 0.40),
-            spawn_predators=True,
-            num_birds=3,
+            spawn_predators=False,
+            num_birds=0,
             stagnation_patience=20000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=22000,
             starting_yolk=1000.0
         )
-        
 
-
-
-        # Tier 3: Metabolic Awareness & Epithalamic Omission RPE (Hunger, Satiety & Lateral Habenula LHbL)
+        # Tier 3: Retinotopic Vision & Avian Predators (Sight + Visual Cortex)
         self.tiers[3] = CurriculumTier(
             tier_id=3,
-            name="PHASE 3: RESOURCE MANAGEMENT",
+            name="PHASE 3: SIGHT & SKY",
+            score_threshold=1750,
+            mutation_multiplier=0.65,
+            spawn_radius=400,
+            unlocked_nodes=self._resolve_nodes(["EYE_L", "EYE_R"])
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R"], 0.00, 0.40),
+            spawn_predators=True,
+            num_birds=3,
+            stagnation_patience=21000,
+            base_patience=1200,
+            hero_threshold=23500,
+            starting_yolk=1000.0
+        )
+
+        # Tier 4: Metabolic Awareness & Epithalamic Omission RPE (Hunger, Satiety & Lateral Habenula LHbL)
+        self.tiers[4] = CurriculumTier(
+            tier_id=4,
+            name="PHASE 4: RESOURCE MANAGEMENT",
             score_threshold=2000,
             mutation_multiplier=0.60,
             spawn_radius=500, 
@@ -329,15 +343,15 @@ class Curriculum:
             spawn_predators=True,
             num_birds=4,
             stagnation_patience=22000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=25000,
             starting_yolk=1000.0
         )
         
-        # Tier 4: Dynamic Threats, Amygdala Fear & Medial Habenular Stress Gating (LHbM -> DRN)
-        self.tiers[4] = CurriculumTier(
-            tier_id=4,
-            name="PHASE 4: THE PREY",
+        # Tier 5: Dynamic Threats, Amygdala Fear & Medial Habenular Stress Gating (LHbM -> DRN)
+        self.tiers[5] = CurriculumTier(
+            tier_id=5,
+            name="PHASE 5: THE PREY",
             score_threshold=3000,
             mutation_multiplier=0.50,
             spawn_radius=600, 
@@ -351,15 +365,15 @@ class Curriculum:
             spawn_predators=True,
             num_birds=10,
             stagnation_patience=24000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=30000,
             starting_yolk=2000.0
         )
 		
-        # Tier 5: Proto-Social Ecosystem
-        self.tiers[5] = CurriculumTier(
-            tier_id=5,
-            name="PHASE 5: FRIENDS",
+        # Tier 6: Proto-Social Ecosystem
+        self.tiers[6] = CurriculumTier(
+            tier_id=6,
+            name="PHASE 6: FRIENDS",
             score_threshold=7000,
             mutation_multiplier=0.325,
             spawn_radius=None, 
@@ -373,7 +387,7 @@ class Curriculum:
             spawn_predators=True,
             num_birds=10,
             stagnation_patience=26000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=40000,
             starting_yolk=2000.0
         )

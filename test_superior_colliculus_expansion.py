@@ -41,7 +41,7 @@ def test_collicular_mediolateral_partition():
     curriculum = Curriculum(blueprint=bp)
     dna = generate_dna(bp, curriculum)
     env_bp = EnvironmentBlueprint()
-    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=3)
+    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=4)
 
     # Pick an active mSC superficial node and an active lSC superficial node
     msc_node = [n for n in bp.msc_nodes if env.allowed_node_mask[n]][0]

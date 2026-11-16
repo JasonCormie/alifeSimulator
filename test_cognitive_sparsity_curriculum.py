@@ -464,7 +464,7 @@ def test_adult_neurogenesis_biophysics_and_sparse_rebuild():
     bp10 = OrganismBlueprint("species_org_v10.json")
     cur10 = Curriculum(blueprint=bp10)
     dna10 = np.concatenate([np.full(bp10.synapse_count, 0.05), bp10.physio_start.copy()])
-    env10 = WormEnvironment(dna10, bp10, cur10, curriculum_tier=5)
+    env10 = WormEnvironment(dna10, bp10, cur10, curriculum_tier=6)
     c1_v10 = int(np.where(bp10.dg_domains_mask)[0][0])
     wm_v10 = [n for n in bp10.astrocyte_domains[c1_v10] if bp10.neuron_type[n] == 1][0]
 

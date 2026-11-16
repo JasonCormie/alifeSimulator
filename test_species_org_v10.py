@@ -563,26 +563,33 @@ def test_v10_retinotopic_columns_and_sparse_tier_promotion():
     )
 
     t2_nodes = sorted(curr.get_all_unlocked_nodes_up_to(2))
-    ret_all = bp.named_domains["RETINA_L"] + bp.named_domains["RETINA_R"]
-    ret_t2_legal = int(np.sum(mask[np.ix_(ret_all, t2_nodes)] > 0.0))
-    ret_active = int(np.sum(t2_mat[ret_all, :] != 0.0))
-    assert 0.35 * ret_t2_legal <= ret_active <= 0.65 * ret_t2_legal, (
-        f"Expected ~50% sparse retinotopic seeding of {ret_t2_legal} Tier-2 links, got {ret_active}"
+    t3_dna = randomize_new_tier_nodes(t2_dna, 3, bp, curr, seed=148050)
+    t3_mat = t3_dna[:N * N].reshape((N, N))
+    assert np.array_equal(t2_mat[np.ix_(t2_nodes, t2_nodes)], t3_mat[np.ix_(t2_nodes, t2_nodes)]), (
+        "Ancestral Tier 2 -> Tier 2 circuit must be preserved bit-for-bit!"
     )
-    assert float(np.max(t2_mat[ret_all, :])) <= 0.1401, "Photoreceptor nascent weights must not dark-saturate SAC/SSC!"
+
+    t3_nodes = sorted(curr.get_all_unlocked_nodes_up_to(3))
+    ret_all = bp.named_domains["RETINA_L"] + bp.named_domains["RETINA_R"]
+    ret_t3_legal = int(np.sum(mask[np.ix_(ret_all, t3_nodes)] > 0.0))
+    ret_active = int(np.sum(t3_mat[ret_all, :] != 0.0))
+    assert 0.35 * ret_t3_legal <= ret_active <= 0.65 * ret_t3_legal, (
+        f"Expected ~50% sparse retinotopic seeding of {ret_t3_legal} Tier-3 links, got {ret_active}"
+    )
+    assert float(np.max(t3_mat[ret_all, :])) <= 0.1401, "Photoreceptor nascent weights must not dark-saturate SAC/SSC!"
 
     # 3. Verify mutate_dna maintains sparse Markov equilibrium on long-range white matter
-    probe_dna = t2_dna.copy()
+    probe_dna = t3_dna.copy()
     probe_dna[:N * N] = 0.0
     for _ in range(80):
-        probe_dna = mutate_dna(probe_dna, bp, curr, target_tier=2)
+        probe_dna = mutate_dna(probe_dna, bp, curr, target_tier=3)
     mut_mat = probe_dna[:N * N].reshape((N, N))
-    wm_non_photo = [n for n in t2_nodes if bp.neuron_type[n] == 1 and bp.node_biophysics_type[n] != 1]
-    legal_wm = float(np.sum(mask[np.ix_(wm_non_photo, t2_nodes)] > 0.0))
-    active_wm = float(np.sum(mut_mat[np.ix_(wm_non_photo, t2_nodes)] != 0.0))
+    wm_non_photo = [n for n in t3_nodes if bp.neuron_type[n] == 1 and bp.node_biophysics_type[n] != 1]
+    legal_wm = float(np.sum(mask[np.ix_(wm_non_photo, t3_nodes)] > 0.0))
+    active_wm = float(np.sum(mut_mat[np.ix_(wm_non_photo, t3_nodes)] != 0.0))
     wm_density = active_wm / max(1.0, legal_wm)
     assert wm_density < 0.15, f"Long-range WM density drifted too high ({wm_density:.3f} >= 0.15)!"
-    print(f"  ✅ Sparse Tier 2 promotion & mutation Markov equilibrium verified (80-gen neutral WM density = {wm_density*100:.2f}%).")
+    print(f"  ✅ Sparse Tier 2/3 promotion & mutation Markov equilibrium verified (80-gen neutral WM density = {wm_density*100:.2f}%).")
 
 
 def test_v10_compact_3d_card_cog_dg_connectivity():
@@ -614,8 +621,8 @@ def test_v10_compact_3d_card_cog_dg_connectivity():
     c2_mb = int(np.sum(mask[np.ix_(c2_gm, mb_nodes)] & within_r[np.ix_(c2_gm, mb_nodes)]))
     assert c1_mb > 100 and c2_mb > 100, f"Expected strong MB reach from both blades, got CORE1={c1_mb}, CORE2={c2_mb}"
 
-    # 2. Zero GM dead-ends in CARD_COG_DG across every cumulative Tier 1..5
-    for tier_idx in range(1, 6):
+    # 2. Zero GM dead-ends in CARD_COG_DG across every cumulative Tier 1..6
+    for tier_idx in range(1, 7):
         unlocked = np.zeros(N, dtype=bool)
         unlocked[cur.get_all_unlocked_nodes_up_to(tier_idx)] = True
         for dom_name, dom_nodes in (("CORE1", c1), ("CORE2", c2), ("CORE3", c3)):

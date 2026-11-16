@@ -35,7 +35,7 @@ def acquire_lock():
         sys.exit(1)
 
 parser = argparse.ArgumentParser(description="Headless Evolutionary Trainer")
-parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to train (0-5).")
+parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to train (0-6).")
 parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON.")
 parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
 parser.add_argument('--screen-seeds', type=int, default=None, help="Audit N random seeds for Tier 0 viability and report leaderboard.")
@@ -82,14 +82,17 @@ def get_thread_worker_env():
     return env
 
 def evaluate_wrapper(dna):
-    """The 3-life triathlon. Pure zero-allocation amortized evaluation loop."""
+    """The 5-life triathlon. Pure zero-allocation amortized evaluation loop."""
     scores = []
     current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
     env = get_thread_worker_env()
+    syn_count = blueprint.synapse_count
     
-    for _ in range(3):
+    for _ in range(5):
         env.reset(dna=dna, starting_yolk=current_starting_yolk, curriculum_tier=TARGET_TIER)
         life_score = env.evaluate_life(diag_logger=diag_logger)
+        if env.frames_lived > int(env.physio_dna[18]):
+            dna[:syn_count] *= (env.weights != 0.0)
         scores.append(life_score)
 
     return int(statistics.median(scores))
@@ -117,7 +120,9 @@ def save_wrapper(state):
         state['ancestry_stack'], state['current_node_id'], state['dot_nodes'],
         state['dot_edges'], state['best_dna'], state['lineage_total'],
         state['lineage_count'], TARGET_TIER,
-        seed=LINEAGE_SEED
+        seed=LINEAGE_SEED,
+        absolute_best_dna=state.get('absolute_best_dna'),
+        absolute_ceiling_score=state.get('absolute_ceiling_score')
     )
     current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
     os.makedirs("history", exist_ok=True)

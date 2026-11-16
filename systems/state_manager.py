@@ -305,7 +305,9 @@ def save_and_log_state(
     lineage_count, 
     tier,
     local_target_score=None,
-    seed=None
+    seed=None,
+    absolute_best_dna=None,
+    absolute_ceiling_score=None
 ):
     """
     Saves the DNA, the visual Graphviz tree, and full session memory atomically.
@@ -350,12 +352,25 @@ def save_and_log_state(
     os.replace(state_tmp_file, tier_state_file)
         
     # 3. Save physical DNA (weights array + champion score)
-    if dna is not None:
+    # Preserve the all-time best champion in .npz so rollbacks / hurdle punctures never overwrite peak DNA
+    champ_dna_to_save = absolute_best_dna if (absolute_best_dna is not None and absolute_ceiling_score is not None and absolute_ceiling_score >= best_score) else dna
+    champ_score_to_save = max(best_score, int(absolute_ceiling_score)) if absolute_ceiling_score is not None else best_score
+    if os.path.exists(tier_save_file):
+        try:
+            with np.load(tier_save_file) as prev_npz:
+                prev_best_time = int(prev_npz['time']) if 'time' in prev_npz else 0
+                if prev_best_time > champ_score_to_save and 'weights' in prev_npz and len(prev_npz['weights']) == len(dna):
+                    champ_score_to_save = prev_best_time
+                    champ_dna_to_save = prev_npz['weights'].copy()
+        except Exception:
+            pass
+
+    if champ_dna_to_save is not None:
         save_tmp_file = f"{tier_save_file}.tmp.npz"
         if seed is not None:
-            np.savez(save_tmp_file, time=best_score, weights=dna, seed=int(seed))
+            np.savez(save_tmp_file, time=champ_score_to_save, weights=champ_dna_to_save, seed=int(seed))
         else:
-            np.savez(save_tmp_file, time=best_score, weights=dna)
+            np.savez(save_tmp_file, time=champ_score_to_save, weights=champ_dna_to_save)
         os.replace(save_tmp_file, tier_save_file)
 
 

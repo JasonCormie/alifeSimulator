@@ -73,7 +73,7 @@ CHEM_MAXES = [5.0, 5.0, 1.0, 1.0]
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
-    parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-5).")
+    parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-6).")
     parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
     parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
     parser.add_argument('--three-panel', action='store_true', help="Start in Three-Panel Anatomical Display mode.")

@@ -6,7 +6,7 @@ from systems.simulator import WormEnvironment
 from core.physiology_engine import brain_step
 
 
-def _make_env(species_file="species_org_v10.json", tier_idx=4):
+def _make_env(species_file="species_org_v10.json", tier_idx=5):
     bp = OrganismBlueprint(species_file)
     cm = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint()
@@ -105,20 +105,20 @@ def test_1_anatomy_bbb_curriculum_and_genes():
     assert "RMTg GABA Brake" in labels[23]
 
     cm = Curriculum(blueprint=bp10)
-    unlocked_t2 = set(cm.get_all_unlocked_nodes_up_to(2))
     unlocked_t3 = set(cm.get_all_unlocked_nodes_up_to(3))
     unlocked_t4 = set(cm.get_all_unlocked_nodes_up_to(4))
-    assert (bp10.idx_lhb_lateral not in unlocked_t2) and (bp10.idx_lhb_medial not in unlocked_t2), "LHb should be locked in Tier 2"
-    assert (bp10.idx_lhb_lateral in unlocked_t3) and (bp10.idx_lhb_medial not in unlocked_t3), "Tier 3 should unlock LHB_LATERAL only"
-    assert (bp10.idx_lhb_lateral in unlocked_t4) and (bp10.idx_lhb_medial in unlocked_t4), "Tier 4 should unlock both LHB_LATERAL and LHB_MEDIAL"
-    print("  [PASS] All species blueprints, BBB Rule 12, Genes 22-23, and Curriculum Tiers 3-4 verified.")
+    unlocked_t5 = set(cm.get_all_unlocked_nodes_up_to(5))
+    assert (bp10.idx_lhb_lateral not in unlocked_t3) and (bp10.idx_lhb_medial not in unlocked_t3), "LHb should be locked in Tier 3"
+    assert (bp10.idx_lhb_lateral in unlocked_t4) and (bp10.idx_lhb_medial not in unlocked_t4), "Tier 4 should unlock LHB_LATERAL only"
+    assert (bp10.idx_lhb_lateral in unlocked_t5) and (bp10.idx_lhb_medial in unlocked_t5), "Tier 5 should unlock both LHB_LATERAL and LHB_MEDIAL"
+    print("  [PASS] All species blueprints, BBB Rule 12, Genes 22-23, and Curriculum Tiers 4-5 verified.")
 
 
 def test_2_tvscc_rebound_bursting_and_kir41_potassium_coupling():
     print("\n=================================================================")
     print("🧪 2. TYPE 9 T-VSCC + NMDAR REBOUND BURSTING & KIR4.1 [K+]o COUPLING")
     print("=================================================================")
-    bp, cm, worm = _make_env("species_org_v10.json", tier_idx=4)
+    bp, cm, worm = _make_env("species_org_v10.json", tier_idx=5)
     lat = bp.idx_lhb_lateral
     d_lat = worm.node_to_domain[lat]
 
@@ -172,7 +172,7 @@ def test_3_omission_learning_rmtg_dopamine_pause_and_ecb_ltd():
     print("\n=================================================================")
     print("🧪 3. ACTIVE OMISSION RPE -> RMTg DOPAMINE PAUSE -> SECTION 4 eCB-LTD")
     print("=================================================================")
-    bp, cm, worm = _make_env("species_org_v10.json", tier_idx=4)
+    bp, cm, worm = _make_env("species_org_v10.json", tier_idx=5)
     lat = bp.idx_lhb_lateral
 
     # Set up a tagged active synapse (i -> j) with elevated 2-AG and high initial dopamine (0.65)
@@ -215,7 +215,7 @@ def test_4_vta_reward_suppression_and_avoidance_relief():
     print("\n=================================================================")
     print("🧪 4. VTA -> LHb REWARD SUPPRESSION & ACTIVE AVOIDANCE RELIEF PULSE")
     print("=================================================================")
-    bp, cm, worm = _make_env("species_org_v10.json", tier_idx=4)
+    bp, cm, worm = _make_env("species_org_v10.json", tier_idx=5)
     lat = bp.idx_lhb_lateral
     med = bp.idx_lhb_medial
 
@@ -254,8 +254,8 @@ def test_5_stressor_controllability_drn_serotonin_and_chronic_clamp():
     print("🧪 5. STRESSOR CONTROLLABILITY (LHbM -> DRN 5-HT) & CHRONIC CLAMP")
     print("=================================================================")
     # Compare Controllable/Escapable Stress (agency = 0.95) vs Inescapable Stress (agency = 0.0)
-    _, _, worm_ctrl = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_inesc = _make_env("species_org_v10.json", tier_idx=4)
+    _, _, worm_ctrl = _make_env("species_org_v10.json", tier_idx=5)
+    _, _, worm_inesc = _make_env("species_org_v10.json", tier_idx=5)
 
     med = worm_ctrl.blueprint.idx_lhb_medial
     d_med = worm_ctrl.node_to_domain[med]
@@ -294,7 +294,7 @@ def test_6_retinohabenular_light_suppression_and_full_simulation():
     print("\n=================================================================")
     print("🧪 6. RETINOHABENULAR PHOTIC RESILIENCE & FULL SIMULATOR INTEGRATION")
     print("=================================================================")
-    bp, cm, worm = _make_env("species_org_v10.json", tier_idx=4)
+    bp, cm, worm = _make_env("species_org_v10.json", tier_idx=5)
     worm.lhb_state[3] = 1.0  # Start with high chronic LHb load
 
     # Bright daylight (circadian_phase = pi/2 -> current_light = 1.0)

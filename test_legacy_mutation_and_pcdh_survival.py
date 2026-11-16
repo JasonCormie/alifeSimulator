@@ -26,7 +26,7 @@ def test_pcdh_tiered_survival_and_no_domain_extinction():
     }
 
     dna = generate_dna(bp, cur, target_tier=0, seed=42)
-    for tier_idx in range(6):
+    for tier_idx in range(7):
         if tier_idx > 0:
             dna = randomize_new_tier_nodes(
                 dna, target_tier=tier_idx, blueprint=bp, curriculum=cur, seed=42 + tier_idx
@@ -43,7 +43,7 @@ def test_pcdh_tiered_survival_and_no_domain_extinction():
             f"(culled {env.embryonic_culled_count}/{len(new_nodes)})"
         )
 
-        if tier_idx == 5:
+        if tier_idx == 6:
             # Verify no newly unlocked domain (including BBB-restricted CORE1/2/3 & CB_PURKINJE_*) goes extinct
             by_dom = {}
             for n in new_nodes:
@@ -53,11 +53,11 @@ def test_pcdh_tiered_survival_and_no_domain_extinction():
                 if env.neuron_health[n] > 0.0:
                     by_dom[dom][0] += 1
             for dom, (alive, total) in by_dom.items():
-                assert alive > 0, f"Domain {dom} suffered 100% PCDH extinction at Tier 5 (0/{total})"
-            # Selective embryonic pruning should still remain active (> 0 culled at Tier 5)
-            assert env.embryonic_culled_count > 0, "Expected non-zero embryonic pruning at Tier 5"
+                assert alive > 0, f"Domain {dom} suffered 100% PCDH extinction at Tier 6 (0/{total})"
+            # Selective embryonic pruning should still remain active (> 0 culled at Tier 6)
+            assert env.embryonic_culled_count > 0, "Expected non-zero embryonic pruning at Tier 6"
 
-    print("✅ PCDH tiered survival and BBB-restricted domain retention verified (Tiers 0-5).")
+    print("✅ PCDH tiered survival and BBB-restricted domain retention verified (Tiers 0-6).")
 
 
 def test_mutate_dna_prior_tier_impact_attenuation():
@@ -67,12 +67,12 @@ def test_mutate_dna_prior_tier_impact_attenuation():
     ns = bp.synapse_count
 
     dna = generate_dna(bp, cur, target_tier=0, seed=7)
-    for t in range(1, 6):
+    for t in range(1, 7):
         dna = randomize_new_tier_nodes(dna, target_tier=t, blueprint=bp, curriculum=cur, seed=7 + t)
-    # Run one sanitization/mutation cycle so baseline conforms strictly to Tier 5 anatomy & Dale signs
-    base_dna = mutate_dna(dna, bp, cur, target_tier=5)
+    # Run one sanitization/mutation cycle so baseline conforms strictly to Tier 6 anatomy & Dale signs
+    base_dna = mutate_dna(dna, bp, cur, target_tier=6)
 
-    tier5_nodes = set(cur.get_tier(5).unlocked_nodes)
+    tier5_nodes = set(cur.get_tier(6).unlocked_nodes)
     is_new_syn = np.zeros(ns, dtype=bool)
     for n in tier5_nodes:
         is_new_syn[n * N : (n + 1) * N] = True
@@ -98,7 +98,7 @@ def test_mutate_dna_prior_tier_impact_attenuation():
 
     trials = 15
     for _ in range(trials):
-        c5 = mutate_dna(base_dna, bp, cur, target_tier=5)
+        c5 = mutate_dna(base_dna, bp, cur, target_tier=6)
         cw = c5[:ns]
         cp = c5[ns:]
         dw_old = np.abs(cw[old_active] - w0[old_active])
@@ -129,7 +129,7 @@ def test_mutate_dna_prior_tier_impact_attenuation():
 
     # Active old changes match the ~0.05 * mutation_rate low-probability gate (~0.005 * active)
     mean_old_rate = np.mean(old_changed_counts) / float(np.sum(old_active))
-    expected_legacy_rate = cur.get_active_mutation_rate(5) * 0.05
+    expected_legacy_rate = cur.get_active_mutation_rate(6) * 0.05
     assert 0.0 < mean_old_rate < expected_legacy_rate * 2.5, (
         f"Unexpected legacy hit rate: {mean_old_rate:.5f} vs expected ~{expected_legacy_rate:.5f}"
     )

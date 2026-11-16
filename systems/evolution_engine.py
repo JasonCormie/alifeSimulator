@@ -483,7 +483,8 @@ class UniversalEvolutionEngine:
                         'generation': generation, 'local_target_score': local_target_score, 
                         'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
                         'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                        'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
+                        'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count,
+                        'absolute_best_dna': absolute_best_dna, 'absolute_ceiling_score': absolute_ceiling_score
                     })
 
                     lineage_total, lineage_count = 0.0, 0
@@ -499,7 +500,7 @@ class UniversalEvolutionEngine:
                 
                     # Catastrophic Failure Strike System (Scaled for Multicore Batches)
                     if local_target_score > 300 and batch_best_score < (local_target_score * 0.25):
-                        strike_mult = max(2.0, current_local_patience / 50.0)
+                        strike_mult = 2.0
                         local_stagnation_counter += batch_size * strike_mult
                     else:
                         local_stagnation_counter += batch_size
@@ -514,7 +515,8 @@ class UniversalEvolutionEngine:
                                 'generation': generation, 'local_target_score': local_target_score, 
                                 'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
                                 'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                                'best_dna': absolute_best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
+                                'best_dna': absolute_best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count,
+                                'absolute_best_dna': absolute_best_dna, 'absolute_ceiling_score': absolute_ceiling_score
                             })
                             pool.shutdown(wait=False, cancel_futures=True)
                             sys.exit(0)
@@ -527,7 +529,7 @@ class UniversalEvolutionEngine:
                             new_hurdle = max(self.fitness_baseline, int(absolute_ceiling_score * 0.8))
                             current_node_id = f"root_puncture_{generation}"
                             dot_nodes.append(f'"{current_node_id}" [label="Hurdle Punctured\\nGen {generation}", fillcolor="orange"];')
-                            absolute_ceiling_score = local_target_score = best_score = new_hurdle
+                            local_target_score = best_score = new_hurdle
                             ancestry_stack.clear()
                             ancestry_stack.append((best_dna.copy(), current_node_id, 0.0, new_hurdle, new_hurdle, 0))
                         else:
@@ -556,7 +558,9 @@ class UniversalEvolutionEngine:
                             'dot_edges': dot_edges, 
                             'best_dna': best_dna, 
                             'lineage_total': lineage_total, 
-                            'lineage_count': lineage_count
+                            'lineage_count': lineage_count,
+                            'absolute_best_dna': absolute_best_dna,
+                            'absolute_ceiling_score': absolute_ceiling_score
                         })
                         lineage_total = lineage_count = lineage_age = 0
 
@@ -609,7 +613,8 @@ class UniversalEvolutionEngine:
                                 'generation': generation, 'local_target_score': local_target_score, 
                                 'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
                                 'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                                'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
+                                'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count,
+                                'absolute_best_dna': absolute_best_dna, 'absolute_ceiling_score': absolute_ceiling_score
                             })
                             lineage_total, lineage_count = 0.0, 0
                             rolled_back = True
@@ -624,7 +629,7 @@ class UniversalEvolutionEngine:
                             current_node_id = f"root_puncture_{generation}"
                             dot_nodes.append(f'"{current_node_id}" [label="Hurdle Punctured\\nGen {generation}", fillcolor="orange"];')
                             
-                            absolute_ceiling_score = local_target_score = best_score = new_hurdle
+                            local_target_score = best_score = new_hurdle
                             local_stagnation_counter = doom_counter = current_rollback_count = 0
                             
                             ancestry_stack.clear()
@@ -634,7 +639,8 @@ class UniversalEvolutionEngine:
                                 'generation': generation, 'local_target_score': local_target_score, 
                                 'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
                                 'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                                'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
+                                'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count,
+                                'absolute_best_dna': absolute_best_dna, 'absolute_ceiling_score': absolute_ceiling_score
                             })
                             lineage_total = lineage_count = lineage_age = 0
 
@@ -647,7 +653,8 @@ class UniversalEvolutionEngine:
                 'generation': generation, 'local_target_score': absolute_ceiling_score, 
                 'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
                 'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                'best_dna': absolute_best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
+                'best_dna': absolute_best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count,
+                'absolute_best_dna': absolute_best_dna, 'absolute_ceiling_score': absolute_ceiling_score
             })
             pool.shutdown(wait=False, cancel_futures=True)
             sys.exit(0)

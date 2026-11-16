@@ -43,7 +43,7 @@ def test_vesicular_zinc_allosteric_brake():
     curriculum = Curriculum(blueprint=bp)
     dna = generate_dna(bp, curriculum)
     env_bp = EnvironmentBlueprint()
-    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=3)
+    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=4)
 
     # Mature DG Granule Cell (Type 3) in CORE1 (domain 8 in v10)
     core1_idx = bp.domain_name_to_idx["CORE1"]
@@ -89,7 +89,7 @@ def test_target_specific_mossy_fiber_plasticity():
     curriculum = Curriculum(blueprint=bp)
     dna = generate_dna(bp, curriculum)
     env_bp = EnvironmentBlueprint()
-    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=3)
+    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=4)
 
     core1_idx = bp.domain_name_to_idx["CORE1"]
     gc_nodes = [n for n in bp.astrocyte_domains[core1_idx] if bp.node_biophysics_type[n] == 3 and bp.neuron_type[n] == 1 and env.allowed_node_mask[n]]
@@ -193,7 +193,7 @@ def test_sparse_detonator_feedforward_disinhibition():
     curriculum = Curriculum(blueprint=bp)
     dna = generate_dna(bp, curriculum)
     env_bp = EnvironmentBlueprint()
-    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=3)
+    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=4)
 
     core1_idx = bp.domain_name_to_idx["CORE1"]
     gc_nodes = [n for n in bp.astrocyte_domains[core1_idx] if bp.node_biophysics_type[n] == 3 and bp.neuron_type[n] == 1 and env.allowed_node_mask[n]]
@@ -292,7 +292,7 @@ def test_pattern_separation_sparsity_under_high_drive():
     curriculum = Curriculum(blueprint=bp)
     dna = generate_dna(bp, curriculum)
     env_bp = EnvironmentBlueprint()
-    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=3)
+    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=4)
 
     core1 = bp.domain_name_to_idx["CORE1"]
     c1_nodes = [n for n in bp.astrocyte_domains[core1] if bp.node_biophysics_type[n] == 3 and env.allowed_node_mask[n]]
@@ -366,7 +366,7 @@ def test_live_simulation_30_frames():
     curriculum = Curriculum(blueprint=bp)
     dna = generate_dna(bp, curriculum)
     env_bp = EnvironmentBlueprint()
-    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=3)
+    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=4)
 
     for frame in range(30):
         is_dead, death_reason, meal_triggered, bird_attacking = env.step(fast_mode=False)

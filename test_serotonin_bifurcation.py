@@ -22,7 +22,7 @@ from core.physiology_engine import brain_step, compile_sparse_matrices_numba
 from systems.simulator import WormEnvironment
 
 
-def _make_env(species_file="species_org_v10.json", tier_idx=4):
+def _make_env(species_file="species_org_v10.json", tier_idx=5):
     bp = OrganismBlueprint(species_file)
     cm = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint()

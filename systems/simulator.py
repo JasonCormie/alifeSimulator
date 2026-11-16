@@ -446,7 +446,7 @@ def fast_physics_step(
             worm_health[0] = min(100.0, worm_health[0] + 0.05)
             stomach[0] = max(0.0, stomach[0] - 0.1)
 
-    is_awake_motor = (vlpo_state[0] == 0)
+    is_awake_motor = (vlpo_state[0] == 0) and (frames_lived >= int(p_embryo))
     total_muscle_exertion = 0.0
     for idx in range(len(motor_nodes)):
         m_node = motor_nodes[idx]
@@ -1043,7 +1043,7 @@ class WormEnvironment:
                 self.foods_y[i] = max(15.0, min(self.env.height - 15.0, self.worm_y[0] + math.sin(angle) * dist))
 
         self.num_bots = 5
-        self.bots_active = np.ones(self.num_bots, dtype=np.bool_)
+        self.bots_active = np.full(self.num_bots, self.curriculum_tier >= 5, dtype=np.bool_)
         self.bots_x = np.random.uniform(50.0, self.env.width - 50.0, self.num_bots).astype(np.float64)
         self.bots_y = np.random.uniform(50.0, self.env.height - 50.0, self.num_bots).astype(np.float64)
         self.bots_vx = np.zeros(self.num_bots, dtype=np.float64)
@@ -1275,7 +1275,7 @@ class WormEnvironment:
             self.birds_active.fill(False)
 
         # Proto-social bots
-        self.bots_active.fill(True)
+        self.bots_active.fill(self.curriculum_tier >= 5)
         self.bots_x[:] = np.random.uniform(50.0, self.env.width - 50.0, self.num_bots)
         self.bots_y[:] = np.random.uniform(50.0, self.env.height - 50.0, self.num_bots)
         self.bots_vx.fill(0.0)

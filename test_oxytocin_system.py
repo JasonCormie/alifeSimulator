@@ -47,9 +47,9 @@ def _build_test_env():
     """Helper to instantiate a standard test environment."""
     bp = OrganismBlueprint(V10_PATH)
     curriculum = Curriculum(blueprint=bp)
-    dna = generate_dna(bp, curriculum, target_tier=5)
+    dna = generate_dna(bp, curriculum, target_tier=6)
     env_bp = EnvironmentBlueprint()
-    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=5)
+    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=6)
     env.allowed_node_mask.fill(True)
     env.neuron_health.fill(1.0)
     return bp, env
