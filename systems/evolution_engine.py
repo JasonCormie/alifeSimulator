@@ -385,14 +385,39 @@ class UniversalEvolutionEngine:
         lineage_total = state['lineage_total']
         lineage_count = state['lineage_count']
 
-        best_score = local_target_score
-        
-        # Initialize Absolute Vault & Doom Trackers
-        absolute_ceiling_score = local_target_score
-        absolute_best_dna = best_dna.copy()
-        doom_counter = 0
-        current_rollback_count = 0
-        lineage_age = 0
+        best_score = state.get('local_best_score', local_target_score)
+
+        # Earned Tier Vault & Doom Trackers (never seeded with unverified prior-tier hurdles)
+        raw_ceiling = state.get('absolute_ceiling_score', None)
+        absolute_ceiling_score = int(raw_ceiling) if raw_ceiling is not None else None
+        raw_abs_dna = state.get('absolute_best_dna', None)
+        absolute_best_dna = raw_abs_dna.copy() if raw_abs_dna is not None else best_dna.copy()
+        doom_counter = int(state.get('doom_counter', 0))
+        current_rollback_count = int(state.get('rollback_count', 0))
+        lineage_age = int(state.get('lineage_age', 0))
+
+        def persist_state(batch_best=None):
+            payload = {
+                'generation': generation,
+                'local_target_score': local_target_score,
+                'local_best_score': best_score,
+                'local_stagnation_counter': local_stagnation_counter,
+                'ancestry_stack': ancestry_stack,
+                'current_node_id': current_node_id,
+                'dot_nodes': dot_nodes,
+                'dot_edges': dot_edges,
+                'best_dna': best_dna,
+                'lineage_total': lineage_total,
+                'lineage_count': lineage_count,
+                'absolute_best_dna': absolute_best_dna,
+                'absolute_ceiling_score': absolute_ceiling_score,
+                'doom_counter': doom_counter,
+                'rollback_count': current_rollback_count,
+                'lineage_age': lineage_age,
+            }
+            if batch_best is not None:
+                payload['batch_best_score'] = batch_best
+            self.save_state_fn(payload)
 
         # Single-threaded JIT compilation warmup & validation
         print("⚙️ Warming up Neural & Physics Engine (Single-Threaded JIT Compilation)...")
@@ -422,6 +447,12 @@ class UniversalEvolutionEngine:
             print("💡 Hint: Check printed array bounds and diagnostic call parameters above.")
             raise e
 
+        if absolute_ceiling_score is None or absolute_ceiling_score <= 0:
+            absolute_ceiling_score = int(warmup_score)
+            absolute_best_dna = best_dna.copy()
+            if absolute_ceiling_score > 0:
+                persist_state(batch_best=warmup_score)
+
         # ThreadPoolExecutor is used because Numba operates with nogil=True.
         # ProcessPoolExecutor causes LLVM fork conflicts and BrokenProcessPool crashes.
         pool = ThreadPoolExecutor(max_workers=self.population_size)
@@ -447,12 +478,14 @@ class UniversalEvolutionEngine:
                 # 4. EVOLUTION LOGIC
                 # =========================================================
 
-                # Track Absolute Ceiling
+                # Track Absolute Ceiling (earned strictly on the active tier)
+                ceiling_broken = False
                 if batch_best_score > absolute_ceiling_score:
                     print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! New Absolute High: {batch_best_score}")
                     absolute_ceiling_score = batch_best_score
                     absolute_best_dna = batch_best_dna.copy()
                     doom_counter = 0
+                    ceiling_broken = True
                 else:
                     doom_counter += batch_size
 
@@ -479,16 +512,13 @@ class UniversalEvolutionEngine:
                     ancestry_stack.append((best_dna.copy(), current_node_id, prev_champ_avg, local_target_score, best_score, 0))
 
                     # Save state BEFORE zeroing the counters so telemetry captures actual averages
-                    self.save_state_fn({
-                        'generation': generation, 'local_target_score': local_target_score, 
-                        'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
-                        'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                        'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count,
-                        'absolute_best_dna': absolute_best_dna, 'absolute_ceiling_score': absolute_ceiling_score
-                    })
+                    persist_state(batch_best=batch_best_score)
 
                     lineage_total, lineage_count = 0.0, 0
                 else:
+                    if ceiling_broken:
+                        persist_state(batch_best=batch_best_score)
+
                     # Dynamically scale patience
                     scaled_local_patience = min(self.max_doom_patience, self.base_patience + (local_target_score // 100))
                     current_local_patience = scaled_local_patience * 2 if local_target_score > self.score_threshold else scaled_local_patience
@@ -511,13 +541,7 @@ class UniversalEvolutionEngine:
                     if doom_counter > self.max_doom_patience:       
                         if self.hero_threshold and absolute_ceiling_score >= self.hero_threshold:
                             print("\n🌟 HERO INSTANTIATED! Saving final state and gracefully powering down cluster...")
-                            self.save_state_fn({
-                                'generation': generation, 'local_target_score': local_target_score, 
-                                'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
-                                'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                                'best_dna': absolute_best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count,
-                                'absolute_best_dna': absolute_best_dna, 'absolute_ceiling_score': absolute_ceiling_score
-                            })
+                            persist_state()
                             pool.shutdown(wait=False, cancel_futures=True)
                             sys.exit(0)
                             
@@ -526,7 +550,7 @@ class UniversalEvolutionEngine:
                         if len(ancestry_stack) < 4:
                             print(f"Gen {generation} | 🛡️ FOUNDATION PROTECTED. Puncturing the baseline hurdle!")
                             best_dna = foundation_dna.copy()
-                            new_hurdle = max(self.fitness_baseline, int(absolute_ceiling_score * 0.8))
+                            new_hurdle = max(self.fitness_baseline, int(local_target_score * 0.8))
                             current_node_id = f"root_puncture_{generation}"
                             dot_nodes.append(f'"{current_node_id}" [label="Hurdle Punctured\\nGen {generation}", fillcolor="orange"];')
                             local_target_score = best_score = new_hurdle
@@ -547,21 +571,7 @@ class UniversalEvolutionEngine:
                             current_node_id = doom_node_id
 
                         local_stagnation_counter = doom_counter = current_rollback_count = 0
-                        
-                        self.save_state_fn({
-                            'generation': generation, 
-                            'local_target_score': local_target_score, 
-                            'local_stagnation_counter': local_stagnation_counter, 
-                            'ancestry_stack': ancestry_stack, 
-                            'current_node_id': current_node_id, 
-                            'dot_nodes': dot_nodes, 
-                            'dot_edges': dot_edges, 
-                            'best_dna': best_dna, 
-                            'lineage_total': lineage_total, 
-                            'lineage_count': lineage_count,
-                            'absolute_best_dna': absolute_best_dna,
-                            'absolute_ceiling_score': absolute_ceiling_score
-                        })
+                        persist_state()
                         lineage_total = lineage_count = lineage_age = 0
 
                     # EVENT B: LOCAL STAGNATION
@@ -609,13 +619,7 @@ class UniversalEvolutionEngine:
                             ancestry_stack.append((best_dna.copy(), current_node_id, popped_data[2], historical_target, historical_best, current_rollback_count))
                             
                             # Save state immediately on rollback
-                            self.save_state_fn({
-                                'generation': generation, 'local_target_score': local_target_score, 
-                                'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
-                                'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                                'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count,
-                                'absolute_best_dna': absolute_best_dna, 'absolute_ceiling_score': absolute_ceiling_score
-                            })
+                            persist_state()
                             lineage_total, lineage_count = 0.0, 0
                             rolled_back = True
                             break
@@ -635,13 +639,7 @@ class UniversalEvolutionEngine:
                             ancestry_stack.clear()
                             ancestry_stack.append((best_dna.copy(), current_node_id, 0.0, new_hurdle, new_hurdle, 0))
                             
-                            self.save_state_fn({
-                                'generation': generation, 'local_target_score': local_target_score, 
-                                'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
-                                'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                                'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count,
-                                'absolute_best_dna': absolute_best_dna, 'absolute_ceiling_score': absolute_ceiling_score
-                            })
+                            persist_state()
                             lineage_total = lineage_count = lineage_age = 0
 
                 generation += batch_size
@@ -649,12 +647,6 @@ class UniversalEvolutionEngine:
 
         except KeyboardInterrupt:
             print(f"\n🛑 SHUTDOWN SIGNAL RECEIVED. Saving peak champion (Score: {absolute_ceiling_score}) and closing workers...")
-            self.save_state_fn({
-                'generation': generation, 'local_target_score': absolute_ceiling_score, 
-                'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
-                'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                'best_dna': absolute_best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count,
-                'absolute_best_dna': absolute_best_dna, 'absolute_ceiling_score': absolute_ceiling_score
-            })
+            persist_state()
             pool.shutdown(wait=False, cancel_futures=True)
             sys.exit(0)

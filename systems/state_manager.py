@@ -1,5 +1,6 @@
 import os
 import pickle
+import re
 import numpy as np
 
 from core.genetics import generate_dna, randomize_new_tier_nodes
@@ -292,34 +293,55 @@ def resolve_lineage_seed(tier, explicit_seed=None, species_path="species_org_v7_
         return seed
 
 
+def _write_champion_npz(tier_save_file, champ_score, champ_dna, seed=None):
+    """Atomically writes the tier's champion weights and earned score to .npz."""
+    if champ_dna is None:
+        return
+    save_tmp_file = f"{tier_save_file}.tmp.npz"
+    if seed is not None:
+        np.savez(save_tmp_file, time=int(champ_score), weights=champ_dna, seed=int(seed))
+    else:
+        np.savez(save_tmp_file, time=int(champ_score), weights=champ_dna)
+    os.replace(save_tmp_file, tier_save_file)
+
+
 def save_and_log_state(
-    generation, 
-    best_score, 
-    stag_counter, 
-    ancestry, 
-    node_id, 
-    nodes, 
-    edges, 
-    dna, 
-    lineage_total, 
-    lineage_count, 
+    generation,
+    best_score,
+    stag_counter,
+    ancestry,
+    node_id,
+    nodes,
+    edges,
+    dna,
+    lineage_total,
+    lineage_count,
     tier,
     local_target_score=None,
     seed=None,
     absolute_best_dna=None,
-    absolute_ceiling_score=None
+    absolute_ceiling_score=None,
+    local_best_score=None,
+    doom_counter=0,
+    rollback_count=0,
+    lineage_age=0,
 ):
     """
     Saves the DNA, the visual Graphviz tree, and full session memory atomically.
     Using temporary files with os.replace ensures interruptions (Ctrl+C) cannot
     leave truncated or unreadable checkpoints on disk.
+
+    `local_target_score` tracks the active branch's selection hurdle (which may
+    start at 75% of the prior tier's champion and step down via root punctures),
+    whereas `tier_{tier}_best.npz` strictly tracks the highest score actually
+    earned by an organism evaluated on `tier`.
     """
     os.makedirs(CHAMPIONS_DIR, exist_ok=True)
-    
+
     tier_dot_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_lineage.dot")
     tier_state_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_state.pkl")
     tier_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_best.npz")
-    
+
     # 1. Update Graphviz visual tree atomically
     dot_tmp_file = f"{tier_dot_file}.tmp"
     with open(dot_tmp_file, "w") as f:
@@ -329,49 +351,59 @@ def save_and_log_state(
         f.write("\n".join(edges) + "\n")
         f.write("}\n")
     os.replace(dot_tmp_file, tier_dot_file)
-        
-    # 2. Serialize evolutionary memory state
-    target_score_to_save = local_target_score if local_target_score is not None else best_score
+
+    # 2. Serialize evolutionary memory state (separating active search from earned vault)
+    target_score_to_save = int(local_target_score if local_target_score is not None else best_score)
+    local_best_to_save = int(local_best_score if local_best_score is not None else best_score)
+    earned_ceiling = int(absolute_ceiling_score) if absolute_ceiling_score is not None else None
     state = {
         'generation': generation,
-        'best_score': best_score,
+        'best_score': local_best_to_save,
         'local_target_score': target_score_to_save,
         'stagnation_counter': stag_counter,
         'ancestry_stack': ancestry,
         'current_node_id': node_id,
         'dot_nodes': nodes,
         'dot_edges': edges,
-        'lineage_total': lineage_total, 
+        'active_dna': dna,
+        'lineage_total': lineage_total,
         'lineage_count': lineage_count,
-        'seed': int(seed) if seed is not None else None
+        'seed': int(seed) if seed is not None else None,
+        'absolute_ceiling_score': earned_ceiling,
+        'doom_counter': int(doom_counter),
+        'rollback_count': int(rollback_count),
+        'lineage_age': int(lineage_age),
     }
-    
+
     state_tmp_file = f"{tier_state_file}.tmp"
     with open(state_tmp_file, "wb") as f:
         pickle.dump(state, f, protocol=pickle.HIGHEST_PROTOCOL)
     os.replace(state_tmp_file, tier_state_file)
-        
-    # 3. Save physical DNA (weights array + champion score)
-    # Preserve the all-time best champion in .npz so rollbacks / hurdle punctures never overwrite peak DNA
-    champ_dna_to_save = absolute_best_dna if (absolute_best_dna is not None and absolute_ceiling_score is not None and absolute_ceiling_score >= best_score) else dna
-    champ_score_to_save = max(best_score, int(absolute_ceiling_score)) if absolute_ceiling_score is not None else best_score
-    if os.path.exists(tier_save_file):
+
+    # 3. Save physical DNA for the highest score genuinely earned on this tier
+    if earned_ceiling is not None:
+        champ_score_to_save = earned_ceiling
+        champ_dna_to_save = absolute_best_dna if absolute_best_dna is not None else dna
+    else:
+        champ_score_to_save = int(best_score)
+        champ_dna_to_save = dna
+
+    if os.path.exists(tier_save_file) and champ_score_to_save > 0:
         try:
             with np.load(tier_save_file) as prev_npz:
                 prev_best_time = int(prev_npz['time']) if 'time' in prev_npz else 0
-                if prev_best_time > champ_score_to_save and 'weights' in prev_npz and len(prev_npz['weights']) == len(dna):
+                if (
+                    prev_best_time > champ_score_to_save
+                    and 'weights' in prev_npz
+                    and champ_dna_to_save is not None
+                    and len(prev_npz['weights']) == len(champ_dna_to_save)
+                ):
                     champ_score_to_save = prev_best_time
                     champ_dna_to_save = prev_npz['weights'].copy()
         except Exception:
             pass
 
-    if champ_dna_to_save is not None:
-        save_tmp_file = f"{tier_save_file}.tmp.npz"
-        if seed is not None:
-            np.savez(save_tmp_file, time=champ_score_to_save, weights=champ_dna_to_save, seed=int(seed))
-        else:
-            np.savez(save_tmp_file, time=champ_score_to_save, weights=champ_dna_to_save)
-        os.replace(save_tmp_file, tier_save_file)
+    _write_champion_npz(tier_save_file, champ_score_to_save, champ_dna_to_save, seed=seed)
 
 
 def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None):
@@ -425,10 +457,46 @@ def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None)
     return dna
 
 
-def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, seed=None):
+def _parse_legacy_dot_scores(dot_nodes):
+    """Extracts the initial tier hurdle and recorded champion scores from Graphviz labels."""
+    start_target = None
+    champ_scores_by_id = {}
+    start_re = re.compile(r'Tier \d+ Start(?:\\n|\n)Target (\d+)')
+    champ_re = re.compile(r'"(champ_[^"]+)"\s*\[label="Gen \d+(?:\\n|\n)Score (\d+)"')
+    for line in dot_nodes:
+        m_start = start_re.search(line)
+        if m_start:
+            start_target = int(m_start.group(1))
+        m_champ = champ_re.search(line)
+        if m_champ:
+            champ_scores_by_id[m_champ.group(1)] = int(m_champ.group(2))
+    return start_target, champ_scores_by_id
+
+
+def _upgrade_stack(ancestry_stack, blueprint, expected_len):
+    """Upgrades compatible ancestor DNA vectors in-place to the active blueprint length."""
+    valid_stack = []
+    for idx in range(len(ancestry_stack)):
+        entry = ancestry_stack[idx]
+        ancestry_stack[idx] = None  # Release reference so GC can reclaim old array immediately
+        anc_dna = _upgrade_physio_tail_if_compatible(entry[0], blueprint, expected_len)
+        if isinstance(anc_dna, np.ndarray) and len(anc_dna) == expected_len:
+            valid_stack.append((anc_dna,) + tuple(entry[1:]))
+    if len(valid_stack) != len(ancestry_stack):
+        print(f"🧹 Purged {len(ancestry_stack) - len(valid_stack)} legacy ancestors with schema mismatches.")
+    return valid_stack
+
+
+def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, seed=None, return_dict=False):
     tier_state_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_state.pkl")
     tier_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_best.npz")
-    best_score = 0
+    local_target_score = 0
+    local_best_score = 0
+    absolute_ceiling_score = 0
+    absolute_best_dna = None
+    doom_counter = 0
+    rollback_count = 0
+    lineage_age = 0
     if seed is None:
         seed = getattr(curriculum, 'seed', getattr(blueprint, 'topology_seed', getattr(blueprint, 'seed', None)))
 
@@ -443,60 +511,116 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
         current_node_id = state['current_node_id']
         dot_nodes = state['dot_nodes']
         dot_edges = state['dot_edges']
-        lineage_total = state.get('lineage_total', 0.0) 
+        lineage_total = state.get('lineage_total', 0.0)
         lineage_count = state.get('lineage_count', 0)
         if isinstance(state, dict) and 'seed' in state and state['seed'] is not None:
             seed = int(state['seed'])
-        
-        # 2. Load Physical DNA
-        data = np.load(tier_save_file)
-        best_dna = data['weights']
-        if 'seed' in data and data['seed'] is not None:
-            seed = int(data['seed'])
-        
-        # --- PHASE 3: LEGACY DNA UPGRADE ---
-        if len(best_dna) == 4099:
-            print(f"⚠️ Legacy DNA detected in Tier {tier}! Upgrading to Phase 3...")
-            best_dna = np.concatenate((best_dna, blueprint.physio_start[3:])) 
 
-        # Ensure champion DNA length matches active species blueprint (auto-upgrading newly added physio genes)
+        # 2. Load Physical Vault DNA (.npz)
+        with np.load(tier_save_file) as data:
+            npz_dna = data['weights'].copy()
+            npz_time = int(data['time']) if 'time' in data else 0
+            if 'seed' in data and data['seed'] is not None:
+                seed = int(data['seed'])
+
+        # --- PHASE 3: LEGACY DNA UPGRADE ---
+        if len(npz_dna) == 4099:
+            print(f"⚠️ Legacy DNA detected in Tier {tier}! Upgrading to Phase 3...")
+            npz_dna = np.concatenate((npz_dna, blueprint.physio_start[3:]))
+
         expected_dna = generate_dna_func()
-        best_dna = _upgrade_physio_tail_if_compatible(
-            best_dna, blueprint, len(expected_dna), label=f"Tier {tier} champion"
+        npz_dna = _upgrade_physio_tail_if_compatible(
+            npz_dna, blueprint, len(expected_dna), label=f"Tier {tier} champion"
         )
-        if len(best_dna) != len(expected_dna):
+        if len(npz_dna) != len(expected_dna):
             print(f"⚠️ Blueprint schema mismatch for Tier {tier}!")
-            print(f"   Loaded Champion DNA: {len(best_dna)} genes | Active Blueprint: {len(expected_dna)} genes")
+            print(f"   Loaded Champion DNA: {len(npz_dna)} genes | Active Blueprint: {len(expected_dna)} genes")
             print(f"🔄 Discarding incompatible champion and regenerating state for '{getattr(blueprint, 'json_path', 'active species')}'...")
             raise KeyError("Species blueprint schema mismatch")
 
-        # Ensure every ancestor on the stack matches current blueprint dimensions (upgrading physio tails if needed)
-        valid_stack = []
-        for idx in range(len(ancestry_stack)):
-            entry = ancestry_stack[idx]
-            ancestry_stack[idx] = None  # Release reference so GC can reclaim old array immediately
-            anc_dna = _upgrade_physio_tail_if_compatible(entry[0], blueprint, len(expected_dna))
-            if isinstance(anc_dna, np.ndarray) and len(anc_dna) == len(expected_dna):
-                valid_stack.append((anc_dna,) + tuple(entry[1:]))
-        if len(valid_stack) != len(ancestry_stack):
-            print(f"🧹 Purged {len(ancestry_stack) - len(valid_stack)} legacy ancestors with schema mismatches.")
-        ancestry_stack = valid_stack
+        ancestry_stack = _upgrade_stack(ancestry_stack, blueprint, len(expected_dna))
 
-        best_score = int(data['time'])
-        print(f"Resuming Tier {tier} Session! Gen {generation} | Node: {current_node_id} | Score: {best_score} | Seed: {seed}")
-        
+        # 3. Restore modern vs. legacy state, guarding against unearned inherited hurdles in .npz
+        has_modern_ceiling = ('absolute_ceiling_score' in state and state['absolute_ceiling_score'] is not None)
+        if has_modern_ceiling:
+            local_target_score = int(state.get('local_target_score', npz_time))
+            local_best_score = int(state.get('best_score', local_target_score))
+            absolute_ceiling_score = int(state['absolute_ceiling_score'])
+            doom_counter = int(state.get('doom_counter', 0))
+            rollback_count = int(state.get('rollback_count', 0))
+            lineage_age = int(state.get('lineage_age', 0))
+
+            active_cand = state.get('active_dna', None)
+            if isinstance(active_cand, np.ndarray):
+                active_cand = _upgrade_physio_tail_if_compatible(active_cand, blueprint, len(expected_dna))
+            if isinstance(active_cand, np.ndarray) and len(active_cand) == len(expected_dna):
+                best_dna = active_cand.copy()
+            elif len(ancestry_stack) > 0:
+                best_dna = ancestry_stack[-1][0].copy()
+            else:
+                best_dna = npz_dna.copy()
+
+            absolute_best_dna = npz_dna.copy() if absolute_ceiling_score > 0 else best_dna.copy()
+        else:
+            start_target, champ_scores_by_id = _parse_legacy_dot_scores(dot_nodes)
+            max_champ_score = max(champ_scores_by_id.values(), default=0)
+            npz_is_unearned_hurdle = (
+                start_target is not None
+                and npz_time == start_target
+                and max_champ_score < start_target
+            )
+
+            # Recover active branch target & DNA from ancestry_stack top when aligned or repairing Ctrl+C clobber
+            top = ancestry_stack[-1] if len(ancestry_stack) > 0 else None
+            if top is not None and (top[1] == current_node_id or npz_is_unearned_hurdle):
+                best_dna = top[0].copy()
+                current_node_id = top[1]
+                local_target_score = int(top[3])
+                local_best_score = int(top[4])
+                rollback_count = int(top[5]) if len(top) > 5 else 0
+            else:
+                local_target_score = int(state.get('local_target_score', npz_time))
+                local_best_score = int(state.get('best_score', local_target_score))
+                best_dna = top[0].copy() if top is not None else npz_dna.copy()
+
+            if npz_is_unearned_hurdle:
+                # Reconstruct the highest genuine Tier-N champion still on ancestry_stack
+                best_champ_dna = None
+                best_champ_score = 0
+                for entry in ancestry_stack:
+                    sc = champ_scores_by_id.get(entry[1], 0)
+                    if sc > best_champ_score:
+                        best_champ_score = sc
+                        best_champ_dna = entry[0].copy()
+                absolute_ceiling_score = best_champ_score
+                absolute_best_dna = best_champ_dna if best_champ_dna is not None else best_dna.copy()
+                _write_champion_npz(tier_save_file, absolute_ceiling_score, absolute_best_dna, seed=seed)
+                print(
+                    f"🔧 Reconciled legacy Tier {tier} .npz: replaced unearned hurdle ({npz_time}) "
+                    f"with earned checkpoint ({absolute_ceiling_score})."
+                )
+            else:
+                absolute_ceiling_score = npz_time
+                absolute_best_dna = npz_dna.copy()
+
+        print(
+            f"Resuming Tier {tier} Session! Gen {generation} | Node: {current_node_id} | "
+            f"Target: {local_target_score} | Earned Peak: {absolute_ceiling_score} | Seed: {seed}"
+        )
+
     except (FileNotFoundError, KeyError):
         print(f"No previous state found for Tier {tier}.")
-        
+
         # --- PHYLOGENETIC INHERITANCE ---
         if tier > 0:
             prev_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier - 1}_best.npz")
             if prev_save_file and os.path.exists(prev_save_file):
                 print(f"🧬 Inheriting foundational DNA from Tier {tier - 1} Champion!")
-                data = np.load(prev_save_file)
-                best_dna = data['weights']
-                if 'seed' in data and data['seed'] is not None:
-                    seed = int(data['seed'])
+                with np.load(prev_save_file) as data:
+                    best_dna = data['weights'].copy()
+                    previous_score = int(data['time']) if 'time' in data else 0
+                    if 'seed' in data and data['seed'] is not None:
+                        seed = int(data['seed'])
                 expected_dna = generate_dna_func()
                 best_dna = _upgrade_physio_tail_if_compatible(
                     best_dna, blueprint, len(expected_dna), label=f"Tier {tier - 1} ancestor"
@@ -504,15 +628,16 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
                 if len(best_dna) != len(expected_dna):
                     print(f"⚠️ Tier {tier - 1} champion connectome mismatch ({len(best_dna)} vs {len(expected_dna)}). Starting fresh with 0 hurdle.")
                     best_dna = expected_dna
-                    best_score = 0
+                    local_target_score = 0
+                    local_best_score = 0
                     current_node_id = f"t{tier}_start_0"
                     ancestry_stack = []
                 else:
                     best_dna = randomize_new_tier_nodes(best_dna, tier, blueprint, curriculum, seed=(seed + tier) if seed is not None else None)
-                    previous_score = int(data['time'])
                     baseline_hurdle = int(previous_score * 0.75)
                     print(f"⚖️ Setting Baseline Competency Hurdle to {baseline_hurdle} (75% of {previous_score})")
-                    best_score = baseline_hurdle
+                    local_target_score = baseline_hurdle
+                    local_best_score = baseline_hurdle
                     current_node_id = f"t{tier}_start_0"
                     ancestry_stack = [(best_dna.copy(), current_node_id, 0.0, baseline_hurdle, baseline_hurdle, 0)]
             else:
@@ -520,20 +645,61 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
         else:
             print(f"Generating fresh DNA for Tier 0 (lineage seed: {seed}).")
             best_dna = generate_dna(blueprint, curriculum, tier, seed=seed)
+            local_target_score = 0
+            local_best_score = 0
             current_node_id = f"t{tier}_start_0"
             ancestry_stack = []
+
+        # No organism has been evaluated on this tier yet; .npz starts at earned score 0.
+        absolute_ceiling_score = 0
+        absolute_best_dna = best_dna.copy()
 
         # Initialize fresh tree for this curriculum stage
         generation = 1
         stagnation_counter = 0
-        if best_score == 0:
+        if local_target_score == 0:
             dot_nodes = [f'"{current_node_id}" [label="Tier {tier} Start", fillcolor="lightblue"];']
         else:
-            dot_nodes = [f'"{current_node_id}" [label="Tier {tier} Start\\nTarget {best_score}", fillcolor="lightblue"];']
+            dot_nodes = [f'"{current_node_id}" [label="Tier {tier} Start\\nTarget {local_target_score}", fillcolor="lightblue"];']
         dot_edges = []
         lineage_total = 0.0
         lineage_count = 0
-        
-        save_and_log_state(generation, best_score, stagnation_counter, ancestry_stack, current_node_id, dot_nodes, dot_edges, best_dna, lineage_total, lineage_count, tier, seed=seed)
-        
-    return generation, best_score, stagnation_counter, ancestry_stack, current_node_id, dot_nodes, dot_edges, best_dna, lineage_total, lineage_count
+
+        save_and_log_state(
+            generation, local_target_score, stagnation_counter, ancestry_stack,
+            current_node_id, dot_nodes, dot_edges, best_dna, lineage_total,
+            lineage_count, tier,
+            local_target_score=local_target_score,
+            seed=seed,
+            absolute_best_dna=absolute_best_dna,
+            absolute_ceiling_score=absolute_ceiling_score,
+            local_best_score=local_best_score,
+            doom_counter=0,
+            rollback_count=0,
+            lineage_age=0,
+        )
+
+    if return_dict:
+        return {
+            'generation': generation,
+            'local_target_score': local_target_score,
+            'local_best_score': local_best_score,
+            'local_stagnation_counter': stagnation_counter,
+            'ancestry_stack': ancestry_stack,
+            'current_node_id': current_node_id,
+            'dot_nodes': dot_nodes,
+            'dot_edges': dot_edges,
+            'best_dna': best_dna,
+            'lineage_total': lineage_total,
+            'lineage_count': lineage_count,
+            'absolute_best_dna': absolute_best_dna,
+            'absolute_ceiling_score': absolute_ceiling_score,
+            'doom_counter': doom_counter,
+            'rollback_count': rollback_count,
+            'lineage_age': lineage_age,
+        }
+
+    return (
+        generation, local_target_score, stagnation_counter, ancestry_stack,
+        current_node_id, dot_nodes, dot_edges, best_dna, lineage_total, lineage_count
+    )

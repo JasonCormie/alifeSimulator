@@ -101,18 +101,14 @@ def mutate_wrapper(dna):
     return mutate_dna(dna, blueprint, curriculum, TARGET_TIER)
 
 def load_wrapper():
-    gen, tar, stag, stack, node, nodes, edges, dna, tot, count = load_or_initialize_state(
-        lambda: generate_dna(blueprint, curriculum, TARGET_TIER, seed=LINEAGE_SEED), 
-        blueprint, 
-        curriculum, 
+    return load_or_initialize_state(
+        lambda: generate_dna(blueprint, curriculum, TARGET_TIER, seed=LINEAGE_SEED),
+        blueprint,
+        curriculum,
         TARGET_TIER,
-        seed=LINEAGE_SEED
+        seed=LINEAGE_SEED,
+        return_dict=True
     )
-    return {
-        'generation': gen, 'local_target_score': tar, 'local_stagnation_counter': stag,
-        'ancestry_stack': stack, 'current_node_id': node, 'dot_nodes': nodes,
-        'dot_edges': edges, 'best_dna': dna, 'lineage_total': tot, 'lineage_count': count
-    }
 
 def save_wrapper(state):
     save_and_log_state(
@@ -122,12 +118,17 @@ def save_wrapper(state):
         state['lineage_count'], TARGET_TIER,
         seed=LINEAGE_SEED,
         absolute_best_dna=state.get('absolute_best_dna'),
-        absolute_ceiling_score=state.get('absolute_ceiling_score')
+        absolute_ceiling_score=state.get('absolute_ceiling_score'),
+        local_best_score=state.get('local_best_score'),
+        doom_counter=state.get('doom_counter', 0),
+        rollback_count=state.get('rollback_count', 0),
+        lineage_age=state.get('lineage_age', 0),
     )
     current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
+    batch_best = state.get('batch_best_score', state['local_target_score'])
     os.makedirs("history", exist_ok=True)
     with open(os.path.join("history", f"history_tier_{TARGET_TIER}.csv"), "a") as f:
-        f.write(f"{state['generation']},{state['local_target_score']},{state['local_target_score']},{current_avg}\n")
+        f.write(f"{state['generation']},{batch_best},{state['local_target_score']},{current_avg}\n")
 
 if __name__ == '__main__':
     mp.freeze_support()
