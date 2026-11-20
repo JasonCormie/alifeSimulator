@@ -432,6 +432,13 @@ class OrganismBlueprint:
         # Cerebellar card cells (UBC/GrC, Purkinje, DCN/VO, IO) are all projection-class neurons
         for i in range(self.legacy_base_neurons, self.num_neurons):
             self.neuron_type[i] = 1
+        # Superficial Superior Colliculus wide-field vertical (SC_WFV_LOOMING) output cells are
+        # long-range tectal projection neurons (tectobulbar/tectopontine tract -> GEN3 & AMYGDALA),
+        # applied post-RNG so legacy topology_rng draws across nodes 0..1023 remain 100% bit-identical.
+        id_sc_wfv_proj = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
+        for i in range(self.num_neurons):
+            if self.node_biophysics_type[i] == id_sc_wfv_proj:
+                self.neuron_type[i] = 1
 
         self.distance_buffer = self._build_distance_buffer(species_data)
 
@@ -732,12 +739,12 @@ class OrganismBlueprint:
         mask = np.ones((self.num_neurons, self.num_neurons), dtype=np.float64)
         mask[np.ix_(self.sensory_and_cpg_nodes, self.motor_nodes)] = 0.0
         mask[np.ix_(self.reflex_sensors, self.motor_nodes)] = 1.0
-        mask[np.ix_(self.motor_nodes, self.sensory_and_cpg_nodes)] = 0.0
         mask[:, self.sensory_and_cpg_nodes] = 0.0
         np.fill_diagonal(mask, 0.0)
 
-        # Motor Actuator Isolation: Final efferent motor nodes cannot form direct recurrent synapses to other motor nodes
-        mask[np.ix_(self.motor_nodes, self.motor_nodes)] = 0.0
+        # Strict Efferent Motor Isolation: Final neuromuscular alpha-motoneurons (OUT_L/R/BITE) are pure output sinks
+        # and cannot form retrograde recurrent synapses back into interneurons, sensors, or other motor nodes.
+        mask[self.motor_nodes, :] = 0.0
 
         id_photo = PROFILE_MAP.get("ANALOG_PHOTORECEPTOR", 1)
         id_sac = PROFILE_MAP.get("SAC_DUAL_TRANSMITTER", 2)
@@ -1078,17 +1085,17 @@ class OrganismBlueprint:
                                     r = float(k // cols)
                                     z_layer = z_base + r
                                     if edge == "WEST":
-                                        self.node_coords_3d[n] = [0.0 + x_offset, c, z_layer]
-                                        self.node_slot_coords[n] = [0.0, c]
+                                        self.node_coords_3d[n] = [0.0 + x_offset, c + y_offset, z_layer]
+                                        self.node_slot_coords[n] = [0.0, c + y_offset]
                                     elif edge == "EAST":
-                                        self.node_coords_3d[n] = [float(pins - 1) + x_offset, c, z_layer]
-                                        self.node_slot_coords[n] = [float(pins - 1), c]
+                                        self.node_coords_3d[n] = [float(pins - 1) + x_offset, c + y_offset, z_layer]
+                                        self.node_slot_coords[n] = [float(pins - 1), c + y_offset]
                                     elif edge == "NORTH":
-                                        self.node_coords_3d[n] = [c, 0.0 + y_offset, z_layer]
-                                        self.node_slot_coords[n] = [c, 0.0]
+                                        self.node_coords_3d[n] = [c + x_offset, 0.0 + y_offset, z_layer]
+                                        self.node_slot_coords[n] = [c + x_offset, 0.0]
                                     elif edge == "SOUTH":
-                                        self.node_coords_3d[n] = [c, float(pins - 1) + y_offset, z_layer]
-                                        self.node_slot_coords[n] = [c, float(pins - 1)]
+                                        self.node_coords_3d[n] = [c + x_offset, float(pins - 1) + y_offset, z_layer]
+                                        self.node_slot_coords[n] = [c + x_offset, float(pins - 1)]
                                     else:
                                         self.node_coords_3d[n] = [c + x_offset, r + y_offset, z_layer]
                                         self.node_slot_coords[n] = [c, r]

@@ -181,7 +181,7 @@ def test_3_subcellular_polarity_and_regional_gradient():
         w.allowed_node_mask[tgt_dg] = True
         bp.flat_anatomy_mask[src * bp.num_neurons + tgt_vis] = 1.0
         w.weights.fill(0.0)
-        w.weights[src * bp.num_neurons + tgt_vis] = 0.48
+        w.weights[src * bp.num_neurons + tgt_vis] = 0.44
         w.compile_sparse_matrices()
         w.activations.fill(0.0)
         w.activations[src] = 1.0

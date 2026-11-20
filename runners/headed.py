@@ -517,7 +517,8 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
         elif hasattr(env.blueprint, 'idx_amygdala_cea') and i == env.blueprint.idx_amygdala_cea and env.activations[env.blueprint.idx_amygdala_cea] > env.physio_dna[10]: 
             base_color = (255, 100, 100) 
         elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
-            h_t_val = float(env.lhb_state[1]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 1 else 0.0
+            h_t_idx = 4 if i == idx_lhb_lat else 5
+            h_t_val = float(env.lhb_state[h_t_idx]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > h_t_idx else 0.0
             if activations[i] > 0.5 or env.inputs[i] > 0.25:
                 base_color = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
             elif env.inputs[i] < -0.1 or h_t_val > 0.45:
@@ -919,6 +920,30 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                     surface.blit(txt_s, (lbl_pos[0] - txt_s.get_width() // 2, lbl_pos[1] - 14))
                     continue
 
+            if edge in ("WEST", "EAST"):
+                dom_cfgs = list(card_info.get("domains", {}).values())
+                x_base = 0.0 if edge == "WEST" else float(mb_w - 1)
+                x_offsets = sorted({x_base + float(dc.get("x_offset", 0.0)) for dc in dom_cfgs})
+                if len(x_offsets) > 1:
+                    y_min = min(float(dc.get("y_offset", 0.0)) for dc in dom_cfgs)
+                    y_max = max(float(dc.get("y_offset", 0.0)) + float(dc.get("cols", pins)) - 1.0 for dc in dom_cfgs)
+                    x_min, x_max = x_offsets[0], x_offsets[-1]
+                    sorted_x = sorted(x_offsets, key=lambda xv: project_iso_point(xv, (y_min + y_max) / 2.0, c_h / 2.0)[2])
+                    for xv in sorted_x:
+                        blade_pts = [(xv, y_min, 0), (xv, y_max, 0), (xv, y_max, c_h), (xv, y_min, c_h)]
+                        blade_poly = [project_iso_point(*pt)[:2] for pt in blade_pts]
+                        _blit_alpha_poly(surface, (25, 45, 65, 45), blade_poly)
+                        pygame.draw.polygon(surface, (65, 175, 215), blade_poly, width=1)
+                    for cy_tie, cz_tie in ((y_min, 0), (y_max, 0), (y_max, c_h), (y_min, c_h)):
+                        p_a = project_iso_point(x_min, cy_tie, cz_tie)[:2]
+                        p_b = project_iso_point(x_max, cy_tie, cz_tie)[:2]
+                        pygame.draw.line(surface, (55, 145, 185), p_a, p_b, 1)
+                    lbl_pos = project_iso_point((x_min + x_max) / 2.0, (y_min + y_max) / 2.0, c_h + 0.5)[:2]
+                    tag_num = "[1]" if edge == "WEST" else "[2]"
+                    txt_s = font_mono.render(f"{tag_num} {card_name}", True, (90, 210, 245))
+                    surface.blit(txt_s, (lbl_pos[0] - txt_s.get_width() // 2, lbl_pos[1] - 14))
+                    continue
+
             if edge == "WEST":
                 b_pts = [(0, 0, 0), (0, pins - 1, 0), (0, pins - 1, c_h), (0, 0, c_h)]
                 lbl_pos = project_iso_point(0, (pins - 1) / 2.0, c_h + 0.5)[:2]
@@ -999,7 +1024,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
             base_color = (255, 100, 100)
         elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
-            h_t_val = float(env.lhb_state[1]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > 1) else 0.0
+            h_t_idx = 4 if i == idx_lhb_lat else 5
+            h_t_val = float(env.lhb_state[h_t_idx]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > h_t_idx) else 0.0
             if activations[i] > 0.5 or env_inputs[i] > 0.25:
                 base_color = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
             elif env_inputs[i] < -0.1 or h_t_val > 0.45:
@@ -1157,7 +1183,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     # Board configurations and bounding boxes (420 x 336 px each, or 850 x 802 px when Motherboard Only Zoomed)
     board_configs = {
         "CARD_VIS_L": {
-            "title": "[1] CARD_VIS_L (16x16) • RETINO-TECTAL",
+            "title": "[1] CARD_VIS_L (8x8x4) • RETINO-TECTAL",
             "badge": "WEST BUS (16-PIN)",
             "rect": pygame.Rect(25, 146, 420, 336),
             "accent": (80, 210, 245),
@@ -1166,7 +1192,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_VIS_L
         },
         "CARD_VIS_R": {
-            "title": "[2] CARD_VIS_R (16x16) • RETINO-TECTAL",
+            "title": "[2] CARD_VIS_R (8x8x4) • RETINO-TECTAL",
             "badge": "EAST BUS (16-PIN)",
             "rect": pygame.Rect(455, 146, 420, 336),
             "accent": (80, 210, 245),
@@ -1225,12 +1251,16 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         by = b_cfg["rect"].y
 
         if card == "CARD_VIS_L":
-            lc = n % 16
-            lr = n // 16
+            layer = n // 64
+            local = n % 64
+            lc = (layer % 2) * 8 + (local % 8)
+            lr = (layer // 2) * 8 + (local // 8)
         elif card == "CARD_VIS_R":
             off = n - 256
-            lc = off % 16
-            lr = off // 16
+            layer = off // 64
+            local = off % 64
+            lc = (layer % 2) * 8 + (local % 8)
+            lr = (layer // 2) * 8 + (local // 8)
         elif card == "CARD_COG_DG":
             if n >= 672:
                 off = n - 672
@@ -1469,7 +1499,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
             base_col = (255, 100, 100)
         elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
-            h_t_val = float(env.lhb_state[1]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > 1) else 0.0
+            h_t_idx = 4 if i == idx_lhb_lat else 5
+            h_t_val = float(env.lhb_state[h_t_idx]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > h_t_idx) else 0.0
             if activations[i] > 0.5 or env_inputs[i] > 0.25:
                 base_col = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
             elif env_inputs[i] < -0.1 or h_t_val > 0.45:
@@ -1829,12 +1860,16 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         sated_val = float(env.inputs[idx_sated]) if idx_sated >= 0 else max(0.0, min(1.0, stomach / max_stomach))
         bla_val = float(env.activations[idx_bla]) if idx_bla >= 0 else 0.0
         cea_val = float(env.activations[idx_cea]) if idx_cea >= 0 else 0.0
-        lhb_lat_val = float(env.activations[idx_lhb_lat]) if idx_lhb_lat >= 0 else 0.0
-        lhb_med_val = float(env.activations[idx_lhb_med]) if idx_lhb_med >= 0 else 0.0
+        lhb_lat_val = min(1.0, max(float(env.calcium[idx_lhb_lat]) / 1.2, max(0.0, float(env.inputs[idx_lhb_lat])))) if (idx_lhb_lat >= 0 and env.allowed_node_mask[idx_lhb_lat]) else 0.0
+        lhb_med_val = min(1.0, max(float(env.calcium[idx_lhb_med]) / 1.2, max(0.0, float(env.inputs[idx_lhb_med])))) if (idx_lhb_med >= 0 and env.allowed_node_mask[idx_lhb_med]) else 0.0
         lhb_expect = float(env.lhb_state[0]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 0 else 0.0
-        lhb_ht = float(env.lhb_state[1]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 1 else 0.0
-        lhb_dom = int(blueprint.neuron_domain_map[idx_lhb_lat]) if (idx_lhb_lat >= 0 and hasattr(blueprint, 'neuron_domain_map')) else (8 if blueprint.num_domains > 8 else 0)
-        lhb_k_mm = float(env.domain_potassium[lhb_dom]) if hasattr(env, 'domain_potassium') and len(env.domain_potassium) > lhb_dom else 3.0
+        if hasattr(env, 'lhb_state') and len(env.lhb_state) >= 6:
+            med_unlocked = (idx_lhb_med >= 0 and env.allowed_node_mask[idx_lhb_med])
+            lhb_ht = float(max(env.lhb_state[4], env.lhb_state[5])) if med_unlocked else float(env.lhb_state[4])
+        else:
+            lhb_ht = 0.0
+        lhb_dom = int(env.node_to_domain[idx_lhb_lat]) if (idx_lhb_lat >= 0 and hasattr(env, 'node_to_domain') and idx_lhb_lat < len(env.node_to_domain)) else (8 if blueprint.num_domains > 8 else 0)
+        lhb_k_mm = float(env.domain_potassium[lhb_dom]) if hasattr(env, 'domain_potassium') and len(env.domain_potassium) > lhb_dom else 4.0
         mean_2ag = float(np.mean(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
         max_2ag = float(np.max(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
         mean_ip3 = float(np.mean(env.domain_ip3)) if hasattr(env, 'domain_ip3') else 0.0

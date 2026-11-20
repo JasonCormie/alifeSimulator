@@ -334,7 +334,6 @@ def fast_physics_step(
                 bird_cue = inputs[b_node]
 
         prev_v_expect = lhb_state[0]
-        bite_effort = bite_power if has_bite_actuator else 0.0
         if meal_triggered:
             # Reward delivery inhibits LHbL & LHbM (VTA -> LHb GABAergic suppression)
             lhb_state[0] = prev_v_expect * 0.25
@@ -343,16 +342,18 @@ def fast_physics_step(
             if idx_lhb_medial >= 0:
                 inputs[idx_lhb_medial] = -0.45
         else:
-            # Active Omission Learning ("Disappointment" Negative RPE):
-            # Unrewarded jaw strike or sudden loss of strong expected food cue excites LHbL
-            is_omission = (prev_v_expect > 0.20 and bite_effort > 0.35) or (prev_v_expect > 0.45 and food_cue < 0.05)
-            if is_omission and spinothalamic_pain == 0.0:
+            # Sudden loss of a strong expected food plume excites LHbL (plume-disappearance omission);
+            # active jaw-bite omission is evaluated canonically once per tick inside brain_step().
+            plume_lost = (prev_v_expect > 0.45 and food_cue < 0.05)
+            if plume_lost and spinothalamic_pain == 0.0:
                 p_omission = physio_dna[22] if len(physio_dna) > 22 else 0.75
                 if idx_lhb_lateral >= 0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
                     inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], min(1.5, p_omission * prev_v_expect * 1.25))
-                lhb_state[0] = (prev_v_expect * 0.65) + (0.08 * food_cue)
+                lhb_state[0] = prev_v_expect * 0.20
             else:
-                lhb_state[0] = min(1.0, (prev_v_expect * 0.96) + (0.08 * food_cue) + (0.05 * bite_effort))
+                # Build reward expectation strictly from salient proximal food cues (never from empty-air jaw chomping)
+                proximal_food = max(0.0, food_cue - 0.30)
+                lhb_state[0] = min(1.0, (prev_v_expect * 0.94) + (0.14 * proximal_food))
 
         threat_drive = max(bird_cue, spinothalamic_pain)
         lhb_state[1] = min(1.0, (lhb_state[1] * 0.96) + (0.15 * threat_drive))

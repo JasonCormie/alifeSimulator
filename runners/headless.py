@@ -82,17 +82,14 @@ def get_thread_worker_env():
     return env
 
 def evaluate_wrapper(dna):
-    """The 5-life triathlon. Pure zero-allocation amortized evaluation loop."""
+    """The 5-life triathlon. Pure zero-allocation amortized evaluation loop (Weismann barrier preserved)."""
     scores = []
     current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
     env = get_thread_worker_env()
-    syn_count = blueprint.synapse_count
     
     for _ in range(5):
         env.reset(dna=dna, starting_yolk=current_starting_yolk, curriculum_tier=TARGET_TIER)
         life_score = env.evaluate_life(diag_logger=diag_logger)
-        if env.frames_lived > int(env.physio_dna[18]):
-            dna[:syn_count] *= (env.weights != 0.0)
         scores.append(life_score)
 
     return int(statistics.median(scores))

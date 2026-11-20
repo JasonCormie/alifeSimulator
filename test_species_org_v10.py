@@ -63,25 +63,41 @@ def test_v10_4card_topology_and_slot_buses():
     assert card_counts["MOTHERBOARD"] == 256, f"Expected 256 nodes on MOTHERBOARD, got {card_counts.get('MOTHERBOARD')}"
     assert card_counts["CARD_CB"] == 64, f"Expected 64 nodes on CARD_CB, got {card_counts.get('CARD_CB')}"
 
-    # Verify West 16-Pin Bus on CARD_VIS_L (Nodes 0..255)
-    # Slot coords must be [0.0, c] where c in [0..15]
-    for n in range(256):
-        c = float(n % 16)
-        assert bp.node_slot_coords[n, 0] == 0.0, f"Node {n} slot X must be 0.0 (West Bus)"
-        assert bp.node_slot_coords[n, 1] == c, f"Node {n} slot Y must be {c}"
-        assert bp.node_coords_3d[n, 0] == 0.0, f"Node {n} 3D X must be 0.0 (West Wall)"
-        assert bp.node_coords_3d[n, 1] == c, f"Node {n} 3D Y must be {c}"
-        assert bp.node_coords_3d[n, 2] >= 1.0, f"Node {n} 3D Z must be >= 1.0 on vertical card"
+    # Verify West Bus & 4-layer 8x8 laminar sandwich on CARD_VIS_L (Nodes 0..255)
+    # Slot coords sit at [0.0, 4..11] while 8x8 blades stack across X=(0.0, -1.0, -2.0, -3.0), Z=(1..8)
+    vis_l_expected_x = {
+        "RETINA_L": -3.0,
+        "SAC_L": -2.0,
+        "VISUAL_CORTEX_L": -1.0,
+        "SSC_L": 0.0,
+    }
+    for dom_name, exp_x in vis_l_expected_x.items():
+        for k, n in enumerate(bp.named_domains[dom_name]):
+            exp_y = 4.0 + float(k % 8)
+            exp_z = 1.0 + float(k // 8)
+            assert bp.node_slot_coords[n, 0] == 0.0, f"Node {n} slot X must be 0.0 (West Bus)"
+            assert bp.node_slot_coords[n, 1] == exp_y, f"Node {n} slot Y must be {exp_y}"
+            assert bp.node_coords_3d[n, 0] == exp_x, f"{dom_name} node {n} 3D X must be {exp_x}"
+            assert bp.node_coords_3d[n, 1] == exp_y, f"{dom_name} node {n} 3D Y must be {exp_y}"
+            assert bp.node_coords_3d[n, 2] == exp_z, f"{dom_name} node {n} 3D Z must be {exp_z}"
 
-    # Verify East 16-Pin Bus on CARD_VIS_R (Nodes 256..511)
-    # Slot coords must be [15.0, c] where c in [0..15]
-    for n in range(256, 512):
-        c = float((n - 256) % 16)
-        assert bp.node_slot_coords[n, 0] == 15.0, f"Node {n} slot X must be 15.0 (East Bus)"
-        assert bp.node_slot_coords[n, 1] == c, f"Node {n} slot Y must be {c}"
-        assert bp.node_coords_3d[n, 0] == 15.0, f"Node {n} 3D X must be 15.0 (East Wall)"
-        assert bp.node_coords_3d[n, 1] == c, f"Node {n} 3D Y must be {c}"
-        assert bp.node_coords_3d[n, 2] >= 1.0, f"Node {n} 3D Z must be >= 1.0 on vertical card"
+    # Verify East Bus & 4-layer 8x8 laminar sandwich on CARD_VIS_R (Nodes 256..511)
+    # Slot coords sit at [15.0, 4..11] while 8x8 blades stack across X=(15.0, 16.0, 17.0, 18.0), Z=(1..8)
+    vis_r_expected_x = {
+        "RETINA_R": 18.0,
+        "SAC_R": 17.0,
+        "VISUAL_CORTEX_R": 16.0,
+        "SSC_R": 15.0,
+    }
+    for dom_name, exp_x in vis_r_expected_x.items():
+        for k, n in enumerate(bp.named_domains[dom_name]):
+            exp_y = 4.0 + float(k % 8)
+            exp_z = 1.0 + float(k // 8)
+            assert bp.node_slot_coords[n, 0] == 15.0, f"Node {n} slot X must be 15.0 (East Bus)"
+            assert bp.node_slot_coords[n, 1] == exp_y, f"Node {n} slot Y must be {exp_y}"
+            assert bp.node_coords_3d[n, 0] == exp_x, f"{dom_name} node {n} 3D X must be {exp_x}"
+            assert bp.node_coords_3d[n, 1] == exp_y, f"{dom_name} node {n} 3D Y must be {exp_y}"
+            assert bp.node_coords_3d[n, 2] == exp_z, f"{dom_name} node {n} 3D Z must be {exp_z}"
 
     # Verify North 16-Pin Bus & 3-layer laminar sandwich on CARD_COG_DG (Nodes 512..767)
     # Slot coords must stay [c, 0.0] where c in [0..15] while blades stack across Y=(0.0, -2.0, -1.0)
@@ -149,12 +165,12 @@ def test_v10_distance_buffer_and_motherboard_compaction():
     assert max_mb_dist_sq <= 512.0, f"Motherboard wire length sq exceeds 512.0 limit: {max_mb_dist_sq}"
 
     # Cross-card Anti-tunneling verification
-    # Node on Left Visual (col 0, z=13) to Node on Hippocampus CORE1 (col 0, y=0, z=1), CORE2 (col 0, y=-2, z=1), CORE3 (col 0, y=-1, z=1)
-    # Left slot is [0, 0]. Hippo slot is [0, 0].
-    # Dist should be z1 (13) + d_mb([0,0],[0,0]) (0) + z2 (1) = 14.0 for all three blades
+    # Node 0 on Left Visual (slot [0, 4], z=1) to Node on Hippocampus CORE1/2/3 (slot [0, 0], z=1)
+    # Dist must strictly follow slot-routed metric: z1 + dist_mb(slot_1, slot_2) + z2 = 1 + 4 + 1 = 6.0
     for cog_n in (512, 592, 672):
         d_cross_pin0 = dist_mat[0, cog_n]
-        expected_cross = bp.node_coords_3d[0, 2] + 0.0 + bp.node_coords_3d[cog_n, 2]
+        d_mb = float(np.linalg.norm(bp.node_slot_coords[0] - bp.node_slot_coords[cog_n]))
+        expected_cross = bp.node_coords_3d[0, 2] + d_mb + bp.node_coords_3d[cog_n, 2]
         assert np.isclose(d_cross_pin0, expected_cross), f"Expected {expected_cross} for node {cog_n}, got {d_cross_pin0}"
 
     print(f"  Slot-routed cross-board distance (Left Vis -> Hippo DG): {d_cross_pin0:.2f}")
@@ -535,20 +551,36 @@ def test_v10_retinotopic_columns_and_sparse_tier_promotion():
     N = bp.num_neurons
     mask = bp.flat_anatomy_mask.reshape((N, N))
 
-    # 1. Verify exact 3x3 retinotopic column mapping on both visual daughtercards (484 per target sheet)
-    for ret_name, sac_name, ssc_name in (("RETINA_L", "SAC_L", "SSC_L"), ("RETINA_R", "SAC_R", "SSC_R")):
+    # 1. Verify exact 3x3 retinotopic column mapping and 3D laminar sandwich alignment on both visual cards
+    dist_mat = bp.distance_buffer.reshape((N, N))
+    for ret_name, sac_name, v1_name, ssc_name, gen3_name in (
+        ("RETINA_L", "SAC_L", "VISUAL_CORTEX_L", "SSC_L", "GEN3_L"),
+        ("RETINA_R", "SAC_R", "VISUAL_CORTEX_R", "SSC_R", "GEN3_R"),
+    ):
         ret = bp.named_domains[ret_name]
         sac = bp.named_domains[sac_name]
+        v1 = bp.named_domains[v1_name]
         ssc = bp.named_domains[ssc_name]
+        gen3 = bp.named_domains[gen3_name]
         assert int(np.sum(mask[np.ix_(ret, sac)] > 0.0)) == 484, f"Expected 484 3x3 columnar links for {ret_name}->{sac_name}"
         assert int(np.sum(mask[np.ix_(ret, ssc)] > 0.0)) == 484, f"Expected 484 3x3 columnar links for {ret_name}->{ssc_name}"
+        # Every single one of the 64 8x8 columns sits directly aligned across all 4 laminar sheets within r_max=3.2
+        for k in range(64):
+            assert np.isclose(dist_mat[ret[k], sac[k]], 1.0), f"Column {k} {ret_name}<->{sac_name} must be 1.0"
+            assert np.isclose(dist_mat[sac[k], v1[k]], 1.0), f"Column {k} {sac_name}<->{v1_name} must be 1.0"
+            assert np.isclose(dist_mat[v1[k], ssc[k]], 1.0), f"Column {k} {v1_name}<->{ssc_name} must be 1.0"
+            assert np.isclose(dist_mat[sac[k], ssc[k]], 2.0), f"Column {k} {sac_name}<->{ssc_name} must be 2.0"
+            assert np.isclose(dist_mat[ret[k], ssc[k]], 3.0) and dist_mat[ret[k], ssc[k]] <= bp.r_max
+        # Option A: All 64 SSC wide-field vertical cells are projection-class and reach GEN3 premotor hub
+        assert all(bp.neuron_type[n] == 1 for n in ssc), f"All {ssc_name} nodes must be projection-class (neuron_type==1)"
+        assert np.all(mask[np.ix_(ssc, gen3)] > 0.0), f"All {ssc_name} nodes must legally project to {gen3_name}"
         # Every single photoreceptor pixel must reach BOTH ON-bipolar (odd) and OFF-bipolar (even) targets
         for pr in ret:
             sac_tgts = [t for t in sac if mask[pr, t] > 0.0]
             assert any(t % 2 == 1 for t in sac_tgts) and any(t % 2 == 0 for t in sac_tgts), (
                 f"Photoreceptor {pr} missing ON or OFF bipolar parity target in {sac_name}"
             )
-    print("  ✅ Topographic 8x8 -> 3x3 retinotopic column mask verified (968 links/eye vs 8,192 all-to-all; 100% ON/OFF parity).")
+    print("  ✅ 8x8x4 3D laminar visual sandwich & Option A SSC tectal projections verified (100% columnar alignment <= r_max=3.2).")
 
     # 2. Verify randomize_new_tier_nodes preserves ancestral circuits bit-for-bit & seeds delta nodes sparsely
     curr = Curriculum(blueprint=bp, seed=148047)

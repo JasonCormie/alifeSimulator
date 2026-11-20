@@ -26,9 +26,8 @@ class EnvironmentBlueprint:
         
 
 
-        # CHANGED: Smell Falloff from 50.0 -> 300.0 so the gradient reaches across the map!
-        #We SHOULD really calculate Smell Falloff based on nostril spacing, reset to 12
-        self.env_params = np.array([12.0,15.0,20.0,100.0, cycle_speed, orbital_radius, base_temp, temp_amplitude], dtype=np.float64)
+        # Smell Falloff = 50.0 px (matches OrganismBlueprint default and maximizes stereo nostril L-R gradient across 30-300 px)
+        self.env_params = np.array([50.0,15.0,20.0,100.0, cycle_speed, orbital_radius, base_temp, temp_amplitude], dtype=np.float64)
 
 
 

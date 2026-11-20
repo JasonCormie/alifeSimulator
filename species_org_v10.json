@@ -58,10 +58,10 @@
         },
         "daughterboards": {
             "CARD_VIS_L": {
-                "description": "Left Retino-Tectal & Visual Card (Retina -> SAC -> V1 -> sSC)",
+                "description": "Left Retino-Tectal 3D Laminar Sandwich (SSC x=0 | V1 x=-1 | SAC x=-2 | Retina x=-3; 8x8 y=4..11, z=1..8)",
                 "card_size": [
-                    16,
-                    16
+                    8,
+                    8
                 ],
                 "slot_bus": {
                     "edge": "WEST",
@@ -78,31 +78,39 @@
                 "domains": {
                     "SSC_L": {
                         "z_base": 1.0,
-                        "rows": 4,
-                        "cols": 16
+                        "x_offset": 0.0,
+                        "y_offset": 4.0,
+                        "rows": 8,
+                        "cols": 8
                     },
                     "VISUAL_CORTEX_L": {
-                        "z_base": 5.0,
-                        "rows": 4,
-                        "cols": 16
+                        "z_base": 1.0,
+                        "x_offset": -1.0,
+                        "y_offset": 4.0,
+                        "rows": 8,
+                        "cols": 8
                     },
                     "SAC_L": {
-                        "z_base": 9.0,
-                        "rows": 4,
-                        "cols": 16
+                        "z_base": 1.0,
+                        "x_offset": -2.0,
+                        "y_offset": 4.0,
+                        "rows": 8,
+                        "cols": 8
                     },
                     "RETINA_L": {
-                        "z_base": 13.0,
-                        "rows": 4,
-                        "cols": 16
+                        "z_base": 1.0,
+                        "x_offset": -3.0,
+                        "y_offset": 4.0,
+                        "rows": 8,
+                        "cols": 8
                     }
                 }
             },
             "CARD_VIS_R": {
-                "description": "Right Retino-Tectal & Visual Card (Retina -> SAC -> V1 -> sSC)",
+                "description": "Right Retino-Tectal 3D Laminar Sandwich (SSC x=15 | V1 x=16 | SAC x=17 | Retina x=18; 8x8 y=4..11, z=1..8)",
                 "card_size": [
-                    16,
-                    16
+                    8,
+                    8
                 ],
                 "slot_bus": {
                     "edge": "EAST",
@@ -119,23 +127,31 @@
                 "domains": {
                     "SSC_R": {
                         "z_base": 1.0,
-                        "rows": 4,
-                        "cols": 16
+                        "x_offset": 0.0,
+                        "y_offset": 4.0,
+                        "rows": 8,
+                        "cols": 8
                     },
                     "VISUAL_CORTEX_R": {
-                        "z_base": 5.0,
-                        "rows": 4,
-                        "cols": 16
+                        "z_base": 1.0,
+                        "x_offset": 1.0,
+                        "y_offset": 4.0,
+                        "rows": 8,
+                        "cols": 8
                     },
                     "SAC_R": {
-                        "z_base": 9.0,
-                        "rows": 4,
-                        "cols": 16
+                        "z_base": 1.0,
+                        "x_offset": 2.0,
+                        "y_offset": 4.0,
+                        "rows": 8,
+                        "cols": 8
                     },
                     "RETINA_R": {
-                        "z_base": 13.0,
-                        "rows": 4,
-                        "cols": 16
+                        "z_base": 1.0,
+                        "x_offset": 3.0,
+                        "y_offset": 4.0,
+                        "rows": 8,
+                        "cols": 8
                     }
                 }
             },
