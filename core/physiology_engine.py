@@ -220,7 +220,10 @@ def syncytium_step(
     domain_calcium=None, p_seiz_thresh=1.5,
     domain_potassium=None, domain_lactate=None, domain_ip3=None,
     domain_d_serine=None,
-    cx43_state=None
+    cx43_state=None,
+    syncytium_weights=None,
+    domain_activity=None,
+    domain_hemisphere=None
 ):
     """
     SECONDARY ROUTER: Handles slow biochemical diffusion across:
@@ -231,6 +234,8 @@ def syncytium_step(
     Decoupled from the high-speed SNN electrical loop to allow asynchronous batch processing.
     """
     has_cx43 = (cx43_state is not None)
+    has_sync_w = (syncytium_weights is not None)
+    in_usws_asym = (len(vlpo_state) >= 5 and vlpo_state[0] == 0 and (vlpo_state[3] != vlpo_state[4]))
     for _ in range(ticks_to_simulate):
         base_P = 0.15 if vlpo_state[0] > 0 else 0.05
         if stomach[0] < (max_stomach_val * 0.1):
@@ -256,9 +261,11 @@ def syncytium_step(
                     norepinephrine[d1] -= diff_ne
                     norepinephrine[d2] += diff_ne
                     
-                    diff_ach = (acetylcholine[d1] - acetylcholine[d2]) * vol_P
-                    acetylcholine[d1] -= diff_ach
-                    acetylcholine[d2] += diff_ach
+                    # Preserve lateralized cortical ACh during Unihemispheric Slow-Wave Sleep (USWS)
+                    if not (in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1)):
+                        diff_ach = (acetylcholine[d1] - acetylcholine[d2]) * vol_P
+                        acetylcholine[d1] -= diff_ach
+                        acetylcholine[d2] += diff_ach
 
         # ====================================================================
         # 2. ASTROCYTE GAP JUNCTION SYNCYTIUM (Connexin 43/30 Channels)
@@ -284,13 +291,18 @@ def syncytium_step(
                             continue
 
                         eff_P = base_P
+                        if has_sync_w:
+                            w_edge = syncytium_weights[d1, d2]
+                            if w_edge <= 0.05:
+                                continue
+                            eff_P *= w_edge
                         if has_cx43 and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 3:
                             g_d1 = max(0.0, min(1.0, cx43_state[d1, 0] * (1.0 - 0.85 * cx43_state[d1, 1]) * (1.0 - 0.85 * cx43_state[d1, 2])))
                             g_d2 = max(0.0, min(1.0, cx43_state[d2, 0] * (1.0 - 0.85 * cx43_state[d2, 1]) * (1.0 - 0.85 * cx43_state[d2, 2])))
                             g_edge = min(g_d1, g_d2)
                             if g_edge <= 0.10:
                                 continue
-                            eff_P = base_P * min(1.25, 0.30 + (0.95 * g_edge))
+                            eff_P = eff_P * min(1.25, 0.30 + (0.95 * g_edge))
 
                         # Authentic Gap Junction Substrates:
                         # A. Kir4.1 Potassium (K+) Spatial Buffering
@@ -311,8 +323,12 @@ def syncytium_step(
                             domain_ip3[d1] -= diff_ip3
                             domain_ip3[d2] += diff_ip3
                         
-                        # D. Adenosine Metabolic Pool (Ambient GABA is strictly confined to local microdomains)
-                        diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * eff_P
+                        # D. Adenosine Metabolic Pool (Ambient GABA is strictly confined to local microdomains;
+                        #    cross-hemispheric adenosine flux is attenuated during asymmetric USWS)
+                        ado_P = eff_P
+                        if in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1):
+                            ado_P *= 0.10
+                        diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * ado_P
                         adenosine_pool[d1] -= diff_ado
                         adenosine_pool[d2] += diff_ado
 
@@ -322,6 +338,27 @@ def syncytium_step(
                             diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (eff_P * 0.60)
                             domain_d_serine[d1] -= diff_dser
                             domain_d_serine[d2] += diff_dser
+
+    # ====================================================================
+    # 3. EXPERIENCE-DEPENDENT ASTROCYTE NETWORK PLASTICITY (Cooper et al., Nature 2026)
+    # Co-active regions strengthen Cx43 syncytial conductance; chronically deprived
+    # sensory pathways retract branches toward a minimal basal floor (0.15).
+    # ====================================================================
+    if has_sync_w and domain_activity is not None:
+        for d1 in range(num_domains):
+            for d2 in range(d1 + 1, num_domains):
+                if syncytium_adjacency[d1, d2] == 1:
+                    a1 = domain_activity[d1]
+                    a2 = domain_activity[d2]
+                    w_cur = syncytium_weights[d1, d2]
+                    if a1 > 0.03 and a2 > 0.03:
+                        w_new = min(1.20, w_cur + 0.004)
+                    elif a1 < 0.005 or a2 < 0.005:
+                        w_new = max(0.15, w_cur - 0.002)
+                    else:
+                        w_new = w_cur
+                    syncytium_weights[d1, d2] = w_new
+                    syncytium_weights[d2, d1] = w_new
 
 @njit(fastmath=True, nogil=True)
 def brain_step(
@@ -408,7 +445,18 @@ def brain_step(
     sun_intensity=-1.0,
     lc_state=None,
     cx43_state=None,
-    dopegal=None
+    dopegal=None,
+    node_hemisphere=None,
+    domain_hemisphere=None,
+    signal_history=None,
+    splenial_seam_mask=None,
+    tau_callosum=0,
+    tau_callosum_fast=0,
+    gaba_b_clamp=None,
+    idx_amygdala_bla_r=-1,
+    idx_amygdala_cea_r=-1,
+    idx_lhb_lateral_r=-1,
+    idx_lhb_medial_r=-1
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -577,6 +625,10 @@ def brain_step(
         is_amygdala_domain[node_to_domain[idx_amygdala_bla]] = True
     if 0 <= idx_amygdala_cea < num_neurons:
         is_amygdala_domain[node_to_domain[idx_amygdala_cea]] = True
+    if 0 <= idx_amygdala_bla_r < num_neurons:
+        is_amygdala_domain[node_to_domain[idx_amygdala_bla_r]] = True
+    if 0 <= idx_amygdala_cea_r < num_neurons:
+        is_amygdala_domain[node_to_domain[idx_amygdala_cea_r]] = True
 
     # ====================================================================
     # BIOPHYSICAL NEUROENDOCRINE TRANSDUCTION (No Raw Stomach Telepathy)
@@ -700,6 +752,8 @@ def brain_step(
     is_asleep = (vlpo_state[0] > 0)
     is_nrem = (vlpo_state[0] == 1)
     is_rem = (vlpo_state[0] == 2)
+    usws_left = (len(vlpo_state) >= 5 and vlpo_state[3] > 0 and not is_asleep)
+    usws_right = (len(vlpo_state) >= 5 and vlpo_state[4] > 0 and not is_asleep)
     
     # ====================================================================
     # ONTOGENETIC LIFE STAGES (0-emb_dur: Embryonic, emb_dur-adult_thresh: Juvenile, adult_thresh+: Adult)
@@ -1336,10 +1390,12 @@ def brain_step(
                 # LHB_ANTIREWARD_BURST: Hyperpolarization-primed T-VSCC + NMDAR rebound burst calcium
                 h_t_val = 0.25
                 if lhb_state is not None and len(lhb_state) >= 6:
-                    if i == idx_lhb_lateral:
+                    if i == idx_lhb_lateral or i == idx_lhb_lateral_r:
                         h_t_val = lhb_state[4]
-                    elif i == idx_lhb_medial:
+                    elif i == idx_lhb_medial or i == idx_lhb_medial_r:
                         h_t_val = lhb_state[5]
+                    else:
+                        h_t_val = 0.5 * (lhb_state[4] + lhb_state[5])
                 if h_t_val > 0.35:
                     calcium[i] += calcium_spike * (0.60 + (0.75 * h_t_val))
                 else:
@@ -1467,12 +1523,22 @@ def brain_step(
             signals[i] = (actual_release / max(1e-5, vesicle_depletion_rate)) * node_signs[i] * fatigue_penalty
             vesicles[i] -= actual_release
 
+    # Record current-frame neurotransmitter release into callosal axonal conduction delay ring buffer (Rule 2)
+    has_callosal_delay = (signal_history is not None and node_hemisphere is not None and (tau_callosum > 0 or tau_callosum_fast > 0))
+    hist_depth = signal_history.shape[0] if signal_history is not None else 1
+    if signal_history is not None:
+        curr_hist_slot = frames_lived % hist_depth
+        for i in range(num_neurons):
+            signal_history[curr_hist_slot, i] = signals[i]
+
     # ====================================================================
     # 2.5 THE AMYGDALA CONFLICT (Norepinephrine vs. Serotonin)
     # ====================================================================
     cea_activity = 0.0
     if idx_amygdala_cea >= 0:
         cea_activity = max(activations[idx_amygdala_cea], inputs[idx_amygdala_cea])
+    if idx_amygdala_cea_r >= 0:
+        cea_activity = max(cea_activity, max(activations[idx_amygdala_cea_r], inputs[idx_amygdala_cea_r]))
         # Clear transient sensory inputs to prevent permanent latching across substeps
         inputs[idx_amygdala_cea] = 0.0
 
@@ -1673,7 +1739,11 @@ def brain_step(
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
         d = node_to_domain[i]
-        is_lhb = (b_type == 9 or i == idx_lhb_lateral or i == idx_lhb_medial)
+        is_lhb = (
+            b_type == 9
+            or i == idx_lhb_lateral or i == idx_lhb_medial
+            or i == idx_lhb_lateral_r or i == idx_lhb_medial_r
+        )
         is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_scn or i == idx_oxytocin_pvn)
         is_sensory = ((protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero) and not is_lhb
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
@@ -1748,6 +1818,10 @@ def brain_step(
 
         msi_vis_exc = 0.0
         msi_nonvis_exc = 0.0
+        transcallosal_ihi = 0.0
+        if gaba_b_clamp is not None:
+            # Slow metabotropic GABA-B / GIRK decay (tau ~ 6 frames ~ 100 ms; Palmer et al. 2012)
+            gaba_b_clamp[i] *= 0.85
 
         # --- CSC SPARSE MATH: Find all incoming signals 'j' targeted at 'i' ---
         start_ptr = csc_indptr[i]
@@ -1760,6 +1834,22 @@ def brain_step(
                 if w != 0.0:  # Tombstone check
                     d_src = node_to_domain[j]
                     b_type_j = node_biophysics_type[j]
+
+                    # Rule 2: Deterministic cross-hemispheric axonal conduction delay (tau_callosum)
+                    # Intrahemispheric and midline-hub synapses deliver in 1 tick; myelinated splenial
+                    # visual seam & premotor IHI use tau_callosum_fast; general L<->R WM uses tau_callosum.
+                    sig_j_raw = signals[j]
+                    if has_callosal_delay and (node_hemisphere[j] * node_hemisphere[i] == -1):
+                        is_fast_comm = (b_type == 7 and b_type_j == 7)
+                        if not is_fast_comm and splenial_seam_mask is not None:
+                            if splenial_seam_mask[i] and splenial_seam_mask[j]:
+                                is_fast_comm = True
+                        eff_tau = tau_callosum_fast if is_fast_comm else tau_callosum
+                        if eff_tau > 0:
+                            if frames_lived >= eff_tau:
+                                sig_j_raw = signal_history[(frames_lived - eff_tau) % hist_depth, j]
+                            else:
+                                sig_j_raw = 0.0
 
                     # RETINAL GABA_C (GABA_rho) NON-DESENSITIZING PRE-SYNAPTIC SHUNT
                     # Expressed on bipolar axon terminals in retina and visual processing domains
@@ -1776,23 +1866,23 @@ def brain_step(
                             # activating mGluR6 and closing TRPM1 cation channels (drive -> 0.0).
                             # Photic stimulation hyperpolarizes photoreceptors (signals[j] -> 0.0),
                             # deactivating mGluR6 and reopening TRPM1 cation channels (drive -> 1.0).
-                            sig_on = 1.0 - max(0.0, min(1.0, signals[j]))
+                            sig_on = 1.0 - max(0.0, min(1.0, sig_j_raw))
                             signal_in += sig_on * w * gaba_c_shunt * retrograde_gain
                         else:
                             # IONOTROPIC AMPA/KAINATE RECEPTORS (OFF-Bipolar Pathway)
                             # Photoreceptor tonic glutamate in darkness directly depolarizes OFF-bipolar cells.
                             # Photic stimulation hyperpolarizes photoreceptors, silencing OFF-bipolar cells.
-                            sig_off = max(0.0, min(1.0, signals[j]))
+                            sig_off = max(0.0, min(1.0, sig_j_raw))
                             signal_in += sig_off * w * gaba_c_shunt * retrograde_gain
                     else:
-                        sig_j = signals[j]
+                        sig_j = sig_j_raw
                         if b_type_j == 3:
                             # Mossy fiber bouton vesicular zinc (Zn2+) non-competitively antagonizes
                             # NMDA postsynaptic excitation sensitive to GluN2A maturation.
                             # Co-released with glutamate during high-frequency bursts rather than at rest.
-                            cleft_zn = abs(signals[j]) * vesicular_zinc[j]
+                            cleft_zn = abs(sig_j_raw) * vesicular_zinc[j]
                             zn_antagonism = 1.0 / (1.0 + (cleft_zn * 1.8 * dom_nr2a[d]))
-                            sig_j = signals[j] * zn_antagonism
+                            sig_j = sig_j_raw * zn_antagonism
 
                         # Apply GABA_C shunting to visual domain interneuron transmission
                         if is_vis_domain[d_src]:
@@ -1809,14 +1899,19 @@ def brain_step(
 
                         if node_signs[j] < 0.0:
                             # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG and 2-AG DSI
-                            signal_in += sig_j * w * (1.0 + (0.8 * thprog_level)) * dsi_mod
+                            inh_post = sig_j * w * (1.0 + (0.8 * thprog_level)) * dsi_mod
+                            signal_in += inh_post
+                            # Rule 5 (CC-Parv Direct Transcallosal Inhibition): cross-midline GABAergic
+                            # axons also recruit slower extrasynaptic GABA-B dendritic suppression
+                            if gaba_b_clamp is not None and node_hemisphere is not None and (node_hemisphere[j] * node_hemisphere[i] == -1):
+                                transcallosal_ihi += abs(inh_post)
                         else:
                             # Subcellular Serotonergic & D-Serine Synaptic Filtering:
                             # - Basolateral Amygdala (BLA): Presynaptic 5-HT1B terminal filter clamps glutamatergic EPSC by up to ~55%
                             # - Cortical / Tectal Apical Dendrites: Postsynaptic 5-HT2A (Gq/PKC suppression of IA/IM) + astrocytic
                             #   D-serine GluN1/GluN2A co-agonism (neutral 1.0x at tonic baseline; inverted-U brake at > 1.25)
                             ser_syn_gain = 1.0
-                            if idx_amygdala_bla >= 0 and i == idx_amygdala_bla:
+                            if (idx_amygdala_bla >= 0 and i == idx_amygdala_bla) or (idx_amygdala_bla_r >= 0 and i == idx_amygdala_bla_r):
                                 ser_syn_gain = max(0.42, 1.0 - (0.55 * o_5ht1a_raw[d])) * dom_nmda_epsc_gain[d]
                                 if oxytocin is not None and oxytocin[d] > 0.05:
                                     # Presynaptic GABA_B receptor activation on cortical inputs blocks Ca2+ channels,
@@ -1828,11 +1923,31 @@ def brain_step(
                             # Excitatory transmission modulated by retrograde Nitric Oxide gas, 2-AG DSE, and 5-HT1B/2A/D-serine gain
                             exc_post = sig_j * w * retrograde_gain * dse_mod * ser_syn_gain
                             signal_in += exc_post
+                            # Rule 5 (Disynaptic Layer-1 Feedforward Premotor IHI): contralateral premotor
+                            # burst recruits Layer-1 GABA-B clamp to suppress mirror-movement thruster conflict
+                            if gaba_b_clamp is not None and node_hemisphere is not None and b_type == 7 and b_type_j == 7:
+                                if (node_hemisphere[j] * node_hemisphere[i] == -1) and exc_post > 0.25:
+                                    transcallosal_ihi += 0.50 * exc_post
                             if b_type == 7:
                                 if is_vis_domain[d_src] or b_type_j == 1 or b_type_j == 2 or b_type_j == 6:
                                     msi_vis_exc += exc_post
                                 else:
                                     msi_nonvis_exc += exc_post
+
+        # Apply Rule 5 Metabotropic Transcallosal GABA-B / GIRK Dendritic Clamp (Palmer et al. 2012)
+        if gaba_b_clamp is not None and not is_sensory and not is_motor and not is_lhb:
+            if transcallosal_ihi > 0.0:
+                gaba_b_clamp[i] = min(1.0, gaba_b_clamp[i] + min(0.70, 0.55 * transcallosal_ihi))
+            if gaba_b_clamp[i] > 0.01:
+                if signal_in > 0.0:
+                    signal_in *= max(0.35, 1.0 - (0.60 * gaba_b_clamp[i]))
+                calcium[i] *= max(0.55, 1.0 - (0.35 * gaba_b_clamp[i]))
+
+        # Rule 6: Unihemispheric Slow-Wave Sleep (USWS) cortical delta gating in sleeping hemisphere only
+        if domain_hemisphere is not None and (usws_left or usws_right):
+            if not is_motor and not is_lhb and b_type != 1 and b_type != 5 and b_type != 8:
+                if (usws_left and domain_hemisphere[d] == -1) or (usws_right and domain_hemisphere[d] == 1):
+                    signal_in -= 0.35
 
         if b_type == 7 and msi_vis_exc > 0.01 and msi_nonvis_exc > 0.01:
             # Multisensory Integration (MSI) via Law of Inverse Effectiveness:
@@ -2133,10 +2248,12 @@ def brain_step(
             # 2. Hyperpolarization-First T-VSCC De-inactivation (h_T)
             h_t = 0.25
             if lhb_state is not None and len(lhb_state) >= 6:
-                if i == idx_lhb_lateral:
+                if i == idx_lhb_lateral or i == idx_lhb_lateral_r:
                     h_t = lhb_state[4]
-                elif i == idx_lhb_medial:
+                elif i == idx_lhb_medial or i == idx_lhb_medial_r:
                     h_t = lhb_state[5]
+                else:
+                    h_t = 0.5 * (lhb_state[4] + lhb_state[5])
 
             if signal_in < 0.0 or kir41_hyperclear > 0.0:
                 h_t = min(1.0, (h_t * 0.92) + 0.20 + (0.65 * min(1.0, max(0.0, -signal_in))) + (0.55 * kir41_hyperclear))
@@ -2145,7 +2262,7 @@ def brain_step(
 
             # 3. Intrinsic HCN Tonic Pacemaker & Retinohabenular (ipRGC / SCN) Photic Resilience Suppression
             photic_drive = max(current_light, scn_signal)
-            photic_inhib = photic_drive * (0.22 if i == idx_lhb_medial else 0.14)
+            photic_inhib = photic_drive * (0.22 if (i == idx_lhb_medial or i == idx_lhb_medial_r) else 0.14)
             tonic_drive = (0.12 - photic_inhib) if not is_asleep else -0.10
 
             # 4. Presynaptic 5-HT1B Resilience Brake vs. Postsynaptic 5-HT2C/TRP Depolarization
@@ -2892,6 +3009,10 @@ def brain_step(
 
     active_domain_ado = 0.0
     active_domains_count = 0
+    ado_left_sum = 0.0
+    ado_left_cnt = 0
+    ado_right_sum = 0.0
+    ado_right_cnt = 0
     for d in range(num_domains):
         start = domain_offsets[d]
         end = domain_offsets[d+1] if d + 1 < len(domain_offsets) else len(flat_domains)
@@ -2903,8 +3024,17 @@ def brain_step(
         if d_active:
             active_domain_ado += adenosine_pool[d]
             active_domains_count += 1
+            if domain_hemisphere is not None:
+                if domain_hemisphere[d] == -1:
+                    ado_left_sum += adenosine_pool[d]
+                    ado_left_cnt += 1
+                elif domain_hemisphere[d] == 1:
+                    ado_right_sum += adenosine_pool[d]
+                    ado_right_cnt += 1
             
     mean_adenosine = active_domain_ado / max(1, active_domains_count)
+    ado_left = (ado_left_sum / ado_left_cnt) if ado_left_cnt > 0 else 0.0
+    ado_right = (ado_right_sum / ado_right_cnt) if ado_right_cnt > 0 else 0.0
 
     # Domain-level A1 receptor tone update
     if a1_receptors is not None:
@@ -2932,7 +3062,9 @@ def brain_step(
 
     if not is_asleep: 
         for d in range(num_domains):
-            adenosine_pool[d] += 0.02
+            in_usws_d = (domain_hemisphere is not None) and ((usws_left and domain_hemisphere[d] == -1) or (usws_right and domain_hemisphere[d] == 1))
+            if not in_usws_d:
+                adenosine_pool[d] += 0.02
             
         circadian_relief = melatonin[0] * 30.0
         hunger_panic = orexin_level * 50.0
@@ -2973,10 +3105,34 @@ def brain_step(
             is_nrem = True
             is_rem = False
             type1_active = True
+            usws_left = False
+            usws_right = False
+        elif domain_hemisphere is not None and len(vlpo_state) >= 5 and ado_left_cnt > 0 and ado_right_cnt > 0:
+            # Rule 6: Local Glial Adenosine Unihemispheric Slow-Wave Sleep (USWS)
+            # Allows one fatigued hemisphere to enter local NREM clearance while the opposite
+            # hemisphere remains awake for predator vigilance / locomotion. REM remains strictly bilateral.
+            usws_enter = 0.85 * dynamic_sleep_thresh
+            usws_contra_cap = 0.75 * dynamic_sleep_thresh
+            if pain_signal > 0.6 or avg_cold > 0.75:
+                usws_left = False
+                usws_right = False
+            else:
+                if usws_left and ado_left <= 10.0:
+                    usws_left = False
+                if usws_right and ado_right <= 10.0:
+                    usws_right = False
+                if not usws_left and not usws_right:
+                    if ado_left > usws_enter and ado_right < usws_contra_cap:
+                        usws_left = True
+                    elif ado_right > usws_enter and ado_left < usws_contra_cap:
+                        usws_right = True
 
         if len(vlpo_state) >= 3:
             vlpo_state[1] = 1 if type2_active else 0
             vlpo_state[2] = 1 if type1_active else 0
+        if len(vlpo_state) >= 5:
+            vlpo_state[3] = 1 if usws_left else 0
+            vlpo_state[4] = 1 if usws_right else 0
 
         if rem_ach is not None:
             rem_ach[0] = max(0.0, rem_ach[0] * 0.95)
@@ -3053,6 +3209,9 @@ def brain_step(
         if len(vlpo_state) >= 3:
             vlpo_state[1] = 1 if type2_active else 0
             vlpo_state[2] = 1 if type1_active else 0
+        if len(vlpo_state) >= 5:
+            vlpo_state[3] = 0
+            vlpo_state[4] = 0
 
     # ====================================================================
     # 8. CONTINUOUS CHEMICAL PHYSICS (Runs EVERY frame)
@@ -3202,10 +3361,16 @@ def brain_step(
         acetylcholine[d] = max(0.0, acetylcholine[d] * 0.96)
         
         if not is_asleep:
-            a1_tone = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
-            ach_pump = 0.05 * (1.0 - a1_tone)
-            stomach[0] = max(0.0, stomach[0] - (ach_pump * 0.02))
-            acetylcholine[d] += ach_pump
+            d_in_usws = (domain_hemisphere is not None) and ((usws_left and domain_hemisphere[d] == -1) or (usws_right and domain_hemisphere[d] == 1))
+            if d_in_usws:
+                # Lateralized cortical ACh suppression during Unihemispheric Slow-Wave Sleep (USWS);
+                # ascending brainstem monoamines (NE, 5-HT) remain bilaterally symmetrical.
+                acetylcholine[d] *= 0.88
+            else:
+                a1_tone = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
+                ach_pump = 0.05 * (1.0 - a1_tone)
+                stomach[0] = max(0.0, stomach[0] - (ach_pump * 0.02))
+                acetylcholine[d] += ach_pump
             
             if motor_domain_mask[d] and ambient_gaba[d] > 0.1:
                 ambient_gaba[d] *= 0.5  
@@ -3239,6 +3404,12 @@ def brain_step(
                 dopegal[d] = 1.4 + ((dopegal[d] - 1.4) * wash_multiplier)
         elif is_rem:
             wash_multiplier = 0.90
+        elif (domain_hemisphere is not None) and ((usws_left and domain_hemisphere[d] == -1) or (usws_right and domain_hemisphere[d] == 1)):
+            # Local unihemispheric slow-wave glymphatic clearance (contralateral hemisphere stays awake)
+            wash_multiplier = 0.94
+            adenosine_pool[d] = max(0.0, adenosine_pool[d] - 0.85)
+            if has_dopegal_b and dopegal[d] > 1.4:
+                dopegal[d] = 1.4 + ((dopegal[d] - 1.4) * wash_multiplier)
             adenosine_pool[d] = max(0.0, adenosine_pool[d] - 0.50)
             if has_dopegal_b and dopegal[d] > 1.4:
                 dopegal[d] = 1.4 + ((dopegal[d] - 1.4) * 0.90)

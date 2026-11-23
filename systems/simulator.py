@@ -140,7 +140,20 @@ def fast_physics_step(
     iprgc_melanopsin=None,
     lc_state=None,
     cx43_state=None,
-    dopegal=None
+    dopegal=None,
+    node_hemisphere=None,
+    domain_hemisphere=None,
+    signal_history=None,
+    splenial_seam_mask=None,
+    tau_callosum=0,
+    tau_callosum_fast=0,
+    gaba_b_clamp=None,
+    syncytium_weights=None,
+    domain_activity=None,
+    idx_amygdala_bla_r=-1,
+    idx_amygdala_cea_r=-1,
+    idx_lhb_lateral_r=-1,
+    idx_lhb_medial_r=-1
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -295,17 +308,28 @@ def fast_physics_step(
         inputs[idx_lhb_lateral] = 0.0
     if idx_lhb_medial >= 0:
         inputs[idx_lhb_medial] = 0.0
+    if idx_lhb_lateral_r >= 0:
+        inputs[idx_lhb_lateral_r] = 0.0
+    if idx_lhb_medial_r >= 0:
+        inputs[idx_lhb_medial_r] = 0.0
 
     if bird_attacking:
         inputs[idx_pain_int] = 1.0
         p_rmtg = physio_dna[23] if len(physio_dna) > 23 else 1.0
-        if idx_lhb_lateral >= 0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
+        lhb_l_on = (idx_lhb_lateral >= 0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0)
+        lhb_r_on = (idx_lhb_lateral_r >= 0 and allowed_node_mask[idx_lhb_lateral_r] and neuron_health[idx_lhb_lateral_r] > 0.0)
+        if lhb_l_on:
             inputs[idx_lhb_lateral] = 1.5
+        if lhb_r_on:
+            inputs[idx_lhb_lateral_r] = 1.5
+        if lhb_l_on or lhb_r_on:
             dopamine[:] = np.maximum(0.0, dopamine - (1.2 * p_rmtg))
         else:
             dopamine[:] = np.maximum(0.0, dopamine - (2.0 * p_rmtg))
         if idx_lhb_medial >= 0 and allowed_node_mask[idx_lhb_medial] and neuron_health[idx_lhb_medial] > 0.0:
             inputs[idx_lhb_medial] = 1.5
+        if idx_lhb_medial_r >= 0 and allowed_node_mask[idx_lhb_medial_r] and neuron_health[idx_lhb_medial_r] > 0.0:
+            inputs[idx_lhb_medial_r] = 1.5
         for h in range(num_neurons):
             if neuron_health[h] > 0.0:
                 neuron_health[h] = max(0.0, neuron_health[h] - 0.30)
@@ -313,11 +337,28 @@ def fast_physics_step(
         inputs[idx_pain_int] = 0.0
 
     # Ascending Spinothalamic Tract (Bifurcated Nociceptive Routing Branch 2: Amygdala & Epithalamic LHb)
-    spinothalamic_pain = max(inputs[idx_pain_int], inputs[idx_pain_l], inputs[idx_pain_r])
-    if idx_amygdala_cea >= 0:
-        inputs[idx_amygdala_cea] = spinothalamic_pain
-    if idx_amygdala_bla >= 0:
-        inputs[idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
+    # On bilateral v11 blueprints, somatic pain routes ipsilaterally (PAIN_L -> AMY_L, PAIN_R -> AMY_R),
+    # while visceral/predation trauma (PAIN_INT) recruits both amygdalae symmetrically.
+    pain_int_val = inputs[idx_pain_int] if idx_pain_int >= 0 else 0.0
+    pain_l_val = inputs[idx_pain_l] if idx_pain_l >= 0 else 0.0
+    pain_r_val = inputs[idx_pain_r] if idx_pain_r >= 0 else 0.0
+    spinothalamic_pain = max(pain_int_val, pain_l_val, pain_r_val)
+    if idx_amygdala_cea_r >= 0 or idx_amygdala_bla_r >= 0:
+        pain_left_hem = max(pain_int_val, pain_l_val)
+        pain_right_hem = max(pain_int_val, pain_r_val)
+        if idx_amygdala_cea >= 0:
+            inputs[idx_amygdala_cea] = pain_left_hem
+        if idx_amygdala_bla >= 0:
+            inputs[idx_amygdala_bla] = min(1.0, 0.5 * pain_left_hem)
+        if idx_amygdala_cea_r >= 0:
+            inputs[idx_amygdala_cea_r] = pain_right_hem
+        if idx_amygdala_bla_r >= 0:
+            inputs[idx_amygdala_bla_r] = min(1.0, 0.5 * pain_right_hem)
+    else:
+        if idx_amygdala_cea >= 0:
+            inputs[idx_amygdala_cea] = spinothalamic_pain
+        if idx_amygdala_bla >= 0:
+            inputs[idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
 
     # Epithalamic Lateral Habenula (LHbL / LHbM) Expectation & Agency State Update
     if lhb_state is not None and len(lhb_state) >= 6:
@@ -341,14 +382,21 @@ def fast_physics_step(
                 inputs[idx_lhb_lateral] = -0.60
             if idx_lhb_medial >= 0:
                 inputs[idx_lhb_medial] = -0.45
+            if idx_lhb_lateral_r >= 0:
+                inputs[idx_lhb_lateral_r] = -0.60
+            if idx_lhb_medial_r >= 0:
+                inputs[idx_lhb_medial_r] = -0.45
         else:
             # Sudden loss of a strong expected food plume excites LHbL (plume-disappearance omission);
             # active jaw-bite omission is evaluated canonically once per tick inside brain_step().
             plume_lost = (prev_v_expect > 0.45 and food_cue < 0.05)
             if plume_lost and spinothalamic_pain == 0.0:
                 p_omission = physio_dna[22] if len(physio_dna) > 22 else 0.75
+                om_drive = min(1.5, p_omission * prev_v_expect * 1.25)
                 if idx_lhb_lateral >= 0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
-                    inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], min(1.5, p_omission * prev_v_expect * 1.25))
+                    inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], om_drive)
+                if idx_lhb_lateral_r >= 0 and allowed_node_mask[idx_lhb_lateral_r] and neuron_health[idx_lhb_lateral_r] > 0.0:
+                    inputs[idx_lhb_lateral_r] = max(inputs[idx_lhb_lateral_r], om_drive)
                 lhb_state[0] = prev_v_expect * 0.20
             else:
                 # Build reward expectation strictly from salient proximal food cues (never from empty-air jaw chomping)
@@ -439,7 +487,18 @@ def fast_physics_step(
         sun_intensity,
         lc_state,
         cx43_state,
-        dopegal
+        dopegal,
+        node_hemisphere,
+        domain_hemisphere,
+        signal_history,
+        splenial_seam_mask,
+        tau_callosum,
+        tau_callosum_fast,
+        gaba_b_clamp,
+        idx_amygdala_bla_r,
+        idx_amygdala_cea_r,
+        idx_lhb_lateral_r,
+        idx_lhb_medial_r
     )
 
     if vlpo_state[0] == 1:
@@ -656,7 +715,20 @@ def run_amortized_headless_kernel(
     iprgc_melanopsin=None,
     lc_state=None,
     cx43_state=None,
-    dopegal=None
+    dopegal=None,
+    node_hemisphere=None,
+    domain_hemisphere=None,
+    signal_history=None,
+    splenial_seam_mask=None,
+    tau_callosum=0,
+    tau_callosum_fast=0,
+    gaba_b_clamp=None,
+    syncytium_weights=None,
+    domain_activity=None,
+    idx_amygdala_bla_r=-1,
+    idx_amygdala_cea_r=-1,
+    idx_lhb_lateral_r=-1,
+    idx_lhb_medial_r=-1
 ):
     steps_executed = 0
     is_dead = False
@@ -750,7 +822,20 @@ def run_amortized_headless_kernel(
             iprgc_melanopsin,
             lc_state,
             cx43_state,
-            dopegal
+            dopegal,
+            node_hemisphere,
+            domain_hemisphere,
+            signal_history,
+            splenial_seam_mask,
+            tau_callosum,
+            tau_callosum_fast,
+            gaba_b_clamp,
+            None,
+            None,
+            idx_amygdala_bla_r,
+            idx_amygdala_cea_r,
+            idx_lhb_lateral_r,
+            idx_lhb_medial_r
         )
 
         if meal_triggered:
@@ -758,15 +843,21 @@ def run_amortized_headless_kernel(
         if bird_attacking:
             bird_attack_count += 1
 
-        # Domain-level intracellular calcium reduction
+        # Domain-level intracellular calcium & activity reduction
         for d in range(num_domains):
             d_start = domain_offsets[d]
             d_end = domain_offsets[d + 1]
             if d_end > d_start:
                 c_sum = 0.0
+                a_sum = 0.0
                 for node_idx in range(d_start, d_end):
-                    c_sum += calcium[flat_domains[node_idx]]
-                domain_calcium[d] = c_sum / float(d_end - d_start)
+                    n_i = flat_domains[node_idx]
+                    c_sum += calcium[n_i]
+                    a_sum += node_traces[n_i]
+                inv_d = 1.0 / float(d_end - d_start)
+                domain_calcium[d] = c_sum * inv_d
+                if domain_activity is not None:
+                    domain_activity[d] = a_sum * inv_d
 
         # Syncytium gap-junction step every 6 frames
         if current_frame % 6 == 0:
@@ -779,7 +870,10 @@ def run_amortized_headless_kernel(
                 domain_calcium, p_seiz_thresh,
                 domain_potassium, domain_lactate, domain_ip3,
                 domain_d_serine,
-                cx43_state
+                cx43_state,
+                syncytium_weights,
+                domain_activity,
+                domain_hemisphere
             )
 
         # Stage 1 Culmination: The Harrowing
@@ -928,7 +1022,7 @@ class WormEnvironment:
         # Endocrine and Somatic State
         self.stomach = np.array([self.starting_yolk], dtype=np.float64)
         self.melatonin = np.zeros(1, dtype=np.float64)
-        self.vlpo_state = np.zeros(3, dtype=np.int32)
+        self.vlpo_state = np.zeros(5, dtype=np.int32)
         self.iprgc_melanopsin = np.zeros(1, dtype=np.float64)
         self.coma_counter = np.zeros(2, dtype=np.int64)
         self.worm_health = np.array([100.0], dtype=np.float32)
@@ -943,6 +1037,14 @@ class WormEnvironment:
         self.cx43_state = np.zeros((nd, 4), dtype=np.float64)
         self.cx43_state[:, 0] = 0.75
         self.dopegal = np.full(nd, 1.4, dtype=np.float64)
+        self.signal_history = np.zeros((4, self.blueprint.num_neurons), dtype=np.float64)
+        self.gaba_b_clamp = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
+        self.syncytium_weights = (
+            self.blueprint.syncytium_init_weights.copy()
+            if hasattr(self.blueprint, "syncytium_init_weights")
+            else self.blueprint.syncytium_adjacency.astype(np.float64).copy()
+        )
+        self.domain_activity = np.zeros(nd, dtype=np.float64)
 
         anatomy = blueprint.raw_json.get("anatomy", {}).get("sensory", {})
         self.idx_eye_l = anatomy.get("EYE_L", 0)
@@ -1173,6 +1275,13 @@ class WormEnvironment:
         self.activations.fill(0.0)
         self.inputs.fill(0.0)
         self.signals.fill(0.0)
+        self.signal_history.fill(0.0)
+        self.gaba_b_clamp.fill(0.0)
+        if hasattr(self.blueprint, "syncytium_init_weights"):
+            np.copyto(self.syncytium_weights, self.blueprint.syncytium_init_weights)
+        else:
+            np.copyto(self.syncytium_weights, self.blueprint.syncytium_adjacency.astype(np.float64))
+        self.domain_activity.fill(0.0)
         self.raw_activation.fill(0.0)
         self.calcium.fill(0.0)
         self.node_traces.fill(0.0)
@@ -1405,7 +1514,20 @@ class WormEnvironment:
                 self.iprgc_melanopsin,
                 self.lc_state,
                 self.cx43_state,
-                self.dopegal
+                self.dopegal,
+                getattr(self.blueprint, 'node_hemisphere', None),
+                getattr(self.blueprint, 'domain_hemisphere', None),
+                self.signal_history,
+                getattr(self.blueprint, 'splenial_seam_mask', None),
+                getattr(self.blueprint, 'tau_callosum', 0),
+                getattr(self.blueprint, 'tau_callosum_fast', 0),
+                self.gaba_b_clamp,
+                self.syncytium_weights,
+                self.domain_activity,
+                getattr(self.blueprint, 'idx_amygdala_bla_r', -1),
+                getattr(self.blueprint, 'idx_amygdala_cea_r', -1),
+                getattr(self.blueprint, 'idx_lhb_lateral_r', -1),
+                getattr(self.blueprint, 'idx_lhb_medial_r', -1)
             )
 
             self.frames_lived += steps_done
@@ -1584,14 +1706,28 @@ class WormEnvironment:
             self.iprgc_melanopsin,
             self.lc_state,
             self.cx43_state,
-            self.dopegal
+            self.dopegal,
+            getattr(self.blueprint, 'node_hemisphere', None),
+            getattr(self.blueprint, 'domain_hemisphere', None),
+            self.signal_history,
+            getattr(self.blueprint, 'splenial_seam_mask', None),
+            getattr(self.blueprint, 'tau_callosum', 0),
+            getattr(self.blueprint, 'tau_callosum_fast', 0),
+            self.gaba_b_clamp,
+            None,
+            None,
+            getattr(self.blueprint, 'idx_amygdala_bla_r', -1),
+            getattr(self.blueprint, 'idx_amygdala_cea_r', -1),
+            getattr(self.blueprint, 'idx_lhb_lateral_r', -1),
+            getattr(self.blueprint, 'idx_lhb_medial_r', -1)
         )
         
-        # Update domain-level intracellular calcium for the Biophysical Fire Door
+        # Update domain-level intracellular calcium & activity for the Biophysical Fire Door & Glial Plasticity
         for d in range(self.num_domains):
             d_nodes = self.blueprint.astrocyte_domains[d] if d < len(self.blueprint.astrocyte_domains) else []
             if len(d_nodes) > 0:
                 self.domain_calcium[d] = float(np.mean(self.calcium[d_nodes]))
+                self.domain_activity[d] = float(np.mean(self.node_traces[d_nodes]))
 
         if self.frames_lived % 6 == 0:
             syncytium_step(
@@ -1603,7 +1739,10 @@ class WormEnvironment:
                 self.domain_calcium, self.blueprint.seizure_threshold,
                 self.domain_potassium, self.domain_lactate, self.domain_ip3,
                 self.domain_d_serine,
-                self.cx43_state
+                self.cx43_state,
+                self.syncytium_weights,
+                self.domain_activity,
+                getattr(self.blueprint, 'domain_hemisphere', None)
             )
 
         # ====================================================================

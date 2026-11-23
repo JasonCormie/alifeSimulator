@@ -109,7 +109,7 @@ class OrganismBlueprint:
         self.sensory_and_cpg_nodes = [
             self.resolve_node_id(v) for k, v in intero.items()
             if self.resolve_node_id(v) >= 0
-            and not str(k).upper().startswith(("LHB_", "IO_CLIMBING_", "VESTIB_PROPRIO_"))
+            and not str(k).upper().startswith(("LHB_", "IPN_", "IO_CLIMBING_", "VESTIB_PROPRIO_"))
         ]
         for name, idx_val in sensory.items():
             idx = self.resolve_node_id(idx_val)
@@ -174,17 +174,26 @@ class OrganismBlueprint:
         self.tactile_sensor_angles = np.array(tactile_angles if tactile_angles else [0.0], dtype=np.float64)
         self.tactile_sensor_radii = np.array(tactile_radii if tactile_radii else [1.0], dtype=np.float64)
 
-        # Strict Specific Organ Indices
+        # Strict Specific Organ Indices (supports both unpaired v10 and paired bilateral v11 hubs)
         self.idx_hunger_hypothalamus = self.resolve_node_id(intero.get("HUNGER_HYPOTHALAMUS", 2))
         self.idx_sated = self.resolve_node_id(intero.get("SATED", 10))
         self.idx_pain_int = self.resolve_node_id(intero.get("PAIN_INT", 14))
         self.idx_stomach_cramp = self.resolve_node_id(intero.get("STOMACH_CRAMP", 18))
-        self.idx_amygdala_bla = self.resolve_node_id(intero.get("AMYGDALA_BLA", 4))
-        self.idx_amygdala_cea = self.resolve_node_id(intero.get("AMYGDALA_CEA", 5))
+        self.idx_amygdala_bla_l = self.resolve_node_id(intero.get("AMYGDALA_BLA_L", -1))
+        self.idx_amygdala_bla_r = self.resolve_node_id(intero.get("AMYGDALA_BLA_R", -1))
+        self.idx_amygdala_cea_l = self.resolve_node_id(intero.get("AMYGDALA_CEA_L", -1))
+        self.idx_amygdala_cea_r = self.resolve_node_id(intero.get("AMYGDALA_CEA_R", -1))
+        self.idx_amygdala_bla = self.idx_amygdala_bla_l if self.idx_amygdala_bla_l >= 0 else self.resolve_node_id(intero.get("AMYGDALA_BLA", 4))
+        self.idx_amygdala_cea = self.idx_amygdala_cea_l if self.idx_amygdala_cea_l >= 0 else self.resolve_node_id(intero.get("AMYGDALA_CEA", 5))
         self.idx_cpg_pacemaker = self.resolve_node_id(intero.get("CPG_PACEMAKER", 42))
         self.idx_scn = self.resolve_node_id(intero.get("SCN_CLOCK", 43))
-        self.idx_lhb_lateral = self.resolve_node_id(intero.get("LHB_LATERAL", -1))
-        self.idx_lhb_medial = self.resolve_node_id(intero.get("LHB_MEDIAL", -1))
+        self.idx_lhb_lateral_l = self.resolve_node_id(intero.get("LHB_LATERAL_L", -1))
+        self.idx_lhb_lateral_r = self.resolve_node_id(intero.get("LHB_LATERAL_R", -1))
+        self.idx_lhb_medial_l = self.resolve_node_id(intero.get("LHB_MEDIAL_L", -1))
+        self.idx_lhb_medial_r = self.resolve_node_id(intero.get("LHB_MEDIAL_R", -1))
+        self.idx_lhb_lateral = self.idx_lhb_lateral_l if self.idx_lhb_lateral_l >= 0 else self.resolve_node_id(intero.get("LHB_LATERAL", -1))
+        self.idx_lhb_medial = self.idx_lhb_medial_l if self.idx_lhb_medial_l >= 0 else self.resolve_node_id(intero.get("LHB_MEDIAL", -1))
+        self.idx_ipn_midline = self.resolve_node_id(intero.get("IPN_MIDLINE", -1))
         # Cerebellar forward-model hubs (CARD_CB); -1 on blueprints without a cerebellum
         self.idx_io_climbing_l = self.resolve_node_id(intero.get("IO_CLIMBING_L", -1))
         self.idx_io_climbing_r = self.resolve_node_id(intero.get("IO_CLIMBING_R", -1))
@@ -352,7 +361,11 @@ class OrganismBlueprint:
 
         # Assign Lateral Habenula epithalamic burst profile (Type 9: LHB_ANTIREWARD_BURST)
         id_lhb = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
-        for n_lhb in (self.idx_lhb_lateral, self.idx_lhb_medial):
+        for n_lhb in (
+            self.idx_lhb_lateral, self.idx_lhb_medial,
+            self.idx_lhb_lateral_l, self.idx_lhb_lateral_r,
+            self.idx_lhb_medial_l, self.idx_lhb_medial_r,
+        ):
             if 0 <= n_lhb < self.num_neurons:
                 self.node_biophysics_type[n_lhb] = id_lhb
 
@@ -409,6 +422,11 @@ class OrganismBlueprint:
                     break
 
         # 4. Wiring Economy & Distance Buffer (Slot-Routed 2.5D Topology)
+        self.bilateral_mirror = bool(species_data.get("bilateral_mirror", False))
+        self.hemispheric_split_rules = bool(species_data.get("hemispheric_split_rules", False))
+        self.tau_callosum = int(species_data.get("tau_callosum", 2 if self.hemispheric_split_rules else 0))
+        self.tau_callosum_fast = int(species_data.get("tau_callosum_fast", 1 if self.hemispheric_split_rules else 0))
+
         self.neuron_type = np.zeros(self.num_neurons, dtype=np.int32)
         topo_2_5d = species_data.get("topology_2_5d", {})
         self.r_max = float(species_data.get("r_max", topo_2_5d.get("motherboard", {}).get("r_max", 3.2)))
@@ -421,17 +439,28 @@ class OrganismBlueprint:
         topology_rng = np.random.RandomState(self.topology_seed)
 
         special_nodes = set(self.sensory_and_cpg_nodes + self.motor_nodes)
-        # Legacy block (0..1023) draws first; nodes above it (daughtercard extensions) are assigned
-        # deterministically after the Dale's-sign draws so existing lineages stay bit-identical.
+        # Cerebellar card nodes (CARD_CB: UBC/GrC, Purkinje, DCN/VO, IO) are all projection-class neurons.
+        # Non-cerebellar daughtercard extensions above 1024 (e.g., ventral CARD_MIDLINE 1088..1167) draw
+        # standard 15% White Matter / 85% Grey Matter from topology_rng after legacy_base_neurons.
+        cb_card_cfg = topo_2_5d.get("daughterboards", {}).get("CARD_CB", {})
+        cb_node_set = set()
+        for d_cb in cb_card_cfg.get("domains", {}).keys():
+            cb_node_set.update(self.named_domains.get(d_cb, []))
+        self._cb_node_set = cb_node_set
+
         self.legacy_base_neurons = min(self.num_neurons, LEGACY_BASE_NEURONS)
         for i in range(self.legacy_base_neurons):
             if i in special_nodes or topology_rng.rand() < 0.15:
                 self.neuron_type[i] = 1
             else:
                 self.neuron_type[i] = 0
-        # Cerebellar card cells (UBC/GrC, Purkinje, DCN/VO, IO) are all projection-class neurons
         for i in range(self.legacy_base_neurons, self.num_neurons):
-            self.neuron_type[i] = 1
+            if i in cb_node_set:
+                self.neuron_type[i] = 1
+            elif i in special_nodes or topology_rng.rand() < 0.15:
+                self.neuron_type[i] = 1
+            else:
+                self.neuron_type[i] = 0
         # Superficial Superior Colliculus wide-field vertical (SC_WFV_LOOMING) output cells are
         # long-range tectal projection neurons (tectobulbar/tectopontine tract -> GEN3 & AMYGDALA),
         # applied post-RNG so legacy topology_rng draws across nodes 0..1023 remain 100% bit-identical.
@@ -439,6 +468,16 @@ class OrganismBlueprint:
         for i in range(self.num_neurons):
             if self.node_biophysics_type[i] == id_sc_wfv_proj:
                 self.neuron_type[i] = 1
+        # Splenial Vertical-Meridian Callosal Fibers (Rule 3): When hemispheric_split_rules is enabled,
+        # ensure every elevation row (py=0..7) on the innermost binocular meridian column (px=7 L / px=0 R)
+        # of VISUAL_CORTEX has a myelinated splenial callosal projection neuron (applied post-RNG).
+        if self.hemispheric_split_rules:
+            for dom_name, col_idx in (("VISUAL_CORTEX_L", 7), ("VISUAL_CORTEX_R", 0)):
+                v_nodes = self.named_domains.get(dom_name, [])
+                if len(v_nodes) == 64:
+                    for k, n in enumerate(v_nodes):
+                        if (k % 8) == col_idx:
+                            self.neuron_type[n] = 1
 
         self.distance_buffer = self._build_distance_buffer(species_data)
 
@@ -543,11 +582,12 @@ class OrganismBlueprint:
             # Exclude pure peripheral sensory receptor domains
             if any(n in sensory_set for n in d_nodes):
                 continue
-            # Exclude dedicated Amygdala domain from fear GABA autoinhibition
+            # Exclude dedicated Amygdala, Habenula, Visual Cortex, and Cerebellar domains from fear GABA autoinhibition
             d_label = self.domain_labels[d] if d < len(self.domain_labels) else ""
-            if "AMYGDALA" in d_label.upper():
+            d_up = d_label.upper()
+            if any(tag in d_up for tag in ("AMYGDALA", "HABENULA", "VISUAL", "CB_")):
                 continue
-            # If microservice partitions exist, must belong to cognitive core
+            # If microservice partitions exist, must belong to cognitive core (when defined)
             if cog_bounds is not None:
                 if not any(cog_bounds[0] <= n <= cog_bounds[1] for n in d_nodes):
                     continue
@@ -573,9 +613,10 @@ class OrganismBlueprint:
                 d_idx = self.resolve_domain_idx(d_item)
                 if 0 <= d_idx < len(self.abgc_domains_mask):
                     self.abgc_domains_mask[d_idx] = True
-        elif "CORE2" in self.domain_name_to_idx:
-            core2_idx = self.domain_name_to_idx["CORE2"]
-            self.abgc_domains_mask[core2_idx] = True
+        elif any(k.startswith("CORE2") for k in self.domain_name_to_idx):
+            for k_c2, idx_c2 in self.domain_name_to_idx.items():
+                if k_c2 == "CORE2" or k_c2.startswith("CORE2_"):
+                    self.abgc_domains_mask[idx_c2] = True
         elif len(dg_domain_indices) >= 2:
             # First DG domain is mature cohort (CORE1); subsequent DG domains are juvenile abGC cohorts (CORE2+)
             for d_idx in dg_domain_indices[1:]:
@@ -637,19 +678,44 @@ class OrganismBlueprint:
                 self.node_signs[i] = -1.0
         # Cerebellar cellular identity: Purkinje cells are obligatorily GABAergic (-1);
         # UBC/GrC, DCN/VO, IO and vestibular afferents are glutamatergic (+1).
+        # Non-cerebellar extensions above 1024 (e.g. ventral CARD_MIDLINE) draw standard 30% GABAergic GM.
         id_purkinje = PROFILE_MAP.get("PURKINJE_DUAL_SPIKE", 11)
+        id_lhb_prof = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
         for i in range(self.legacy_base_neurons, self.num_neurons):
-            self.node_signs[i] = -1.0 if self.node_biophysics_type[i] == id_purkinje else 1.0
+            if i in self._cb_node_set:
+                self.node_signs[i] = -1.0 if self.node_biophysics_type[i] == id_purkinje else 1.0
+            elif self.neuron_type[i] == 0 and topology_rng.rand() < 0.30:
+                self.node_signs[i] = -1.0
+            else:
+                self.node_signs[i] = 1.0
 
-        # Epithalamic Lateral Habenula hubs (LHB_LATERAL, LHB_MEDIAL) are long-range VGLUT2+
+        # Lateral Habenula lacks local GABAergic interneurons: all LHB_ANTIREWARD_BURST cells are VGLUT2+ (+1.0)
+        for i in range(self.num_neurons):
+            if self.node_biophysics_type[i] == id_lhb_prof:
+                self.node_signs[i] = 1.0
+
+        # Epithalamic Lateral Habenula hubs (unpaired v10 or paired bilateral v11) & IPN are long-range VGLUT2+
         # glutamatergic projection neurons (fasciculus retroflexus / stria medullaris)
-        for n_lhb in (self.idx_lhb_lateral, self.idx_lhb_medial):
+        for n_lhb in (
+            self.idx_lhb_lateral, self.idx_lhb_medial,
+            self.idx_lhb_lateral_l, self.idx_lhb_lateral_r,
+            self.idx_lhb_medial_l, self.idx_lhb_medial_r,
+            self.idx_ipn_midline,
+        ):
             if 0 <= n_lhb < self.num_neurons:
                 self.neuron_type[n_lhb] = 1
                 self.node_signs[n_lhb] = 1.0
 
+        # Bilateral Genetic Mirroring (Rule 3): When enabled on hemispheric blueprints (v11+),
+        # mirror neuron_type and Dale's polarity across exact L <-> R homologous node pairs so
+        # organisms are born ambidextrous with zero "White Matter Deserts".
+        self.mirror_partner = self._build_bilateral_mirror_map()
+        if self.bilateral_mirror:
+            self._apply_bilateral_mirroring(special_nodes)
+
         self.flat_anatomy_mask = self._generate_blood_brain_barrier()
         self.syncytium_adjacency = self._build_syncytium_matrix()
+        self.syncytium_init_weights = self._build_syncytium_init_weights()
 
         # Morphology Geometry Parsing for Sensors
         self.head_radius = morphology.get("head_radius", 12.0)
@@ -901,10 +967,14 @@ class OrganismBlueprint:
         # Motherboard slots (WEST, EAST, NORTH). No mid-air cables or traces exist between daughtercards.
         # All inter-card communication must route through the Motherboard chassis.
         if hasattr(self, 'node_card_ids') and len(self.node_card_ids) == self.num_neurons:
-            # v10+ PCI daughtercards (CARD_*) are air-gapped from each other; legacy v8/v9 boards
-            # (HIPPOCAMPUS / OPTIC_TECTUM) retain their original unconstrained wiring.
+            # v10+ edge-mounted PCI daughtercards (WEST/EAST/NORTH/SOUTH) are air-gapped from each other;
+            # Ventral sub-chassis cards (edge == "VENTRAL", e.g. CARD_MIDLINE) sit flush beneath the
+            # Motherboard via vertical through-board vias and route naturally through the central chassis.
             daughtercards = ["CARD_VIS_L", "CARD_VIS_R", "CARD_COG_DG", "CARD_CB"]
-            for c_name in getattr(self, 'daughterboards', {}).keys():
+            for c_name, c_info in getattr(self, 'daughterboards', {}).items():
+                edge_str = str(c_info.get("slot_bus", {}).get("edge", "")).upper()
+                if edge_str == "VENTRAL":
+                    continue
                 if str(c_name).startswith("CARD_") and c_name not in daughtercards:
                     daughtercards.append(c_name)
             for i, c1 in enumerate(daughtercards):
@@ -1017,6 +1087,146 @@ class OrganismBlueprint:
                 mask[np.ix_(dcn_nodes, self.motor_nodes)] = 0.0
             np.fill_diagonal(mask, 0.0)
 
+        # 14. Hemispheric Split Bottleneck Rules (Rules 3 & 4 — Enforced on hemispheric_split_rules blueprints)
+        if self.hemispheric_split_rules:
+            # 14a. Rule 4: Superior Colliculus Ecological Crossing Rule (verified against rotation = (motor_l - motor_r) * 0.1):
+            #   - mSC (upper visual field predator looming): strictly UNCROSSED ipsilateral defense ->
+            #     mSC_L -> mSC_pm_L -> motor_l (turns right, AWAY from left threat; NEVER triggers OUT_BITE).
+            #   - lSC (lower visual field prey capture): strictly CROSSED predorsal bundle ->
+            #     lSC_L -> lSC_pm_R -> motor_r + OUT_BITE (turns left, TOWARD left food & strikes).
+            ssc_l = self.named_domains.get("SSC_L", [])
+            ssc_r = self.named_domains.get("SSC_R", [])
+            gen3_l = self.named_domains.get("GEN3_L", [])
+            gen3_r = self.named_domains.get("GEN3_R", [])
+            if len(ssc_l) >= 64 and len(ssc_r) >= 64 and len(gen3_l) >= 2 and len(gen3_r) >= 2:
+                msc_l, lsc_l = ssc_l[:32], ssc_l[32:]
+                msc_r, lsc_r = ssc_r[:32], ssc_r[32:]
+                hl, hr = len(gen3_l) // 2, len(gen3_r) // 2
+                msc_pm_l, lsc_pm_l = gen3_l[:hl], gen3_l[hl:]
+                msc_pm_r, lsc_pm_r = gen3_r[:hr], gen3_r[hr:]
+
+                # Uncrossed mSC defense: block contralateral GEN3 and ipsilateral prey premotor
+                mask[np.ix_(msc_l, gen3_r + lsc_pm_l)] = 0.0
+                mask[np.ix_(msc_r, gen3_l + lsc_pm_r)] = 0.0
+                # If bilateral amygdalae exist, keep mSC looming threat ipsilateral
+                amy_l = self.named_domains.get("AMYGDALA_L", [])
+                amy_r = self.named_domains.get("AMYGDALA_R", [])
+                if amy_l and amy_r:
+                    mask[np.ix_(msc_l, amy_r)] = 0.0
+                    mask[np.ix_(msc_r, amy_l)] = 0.0
+
+                # Crossed lSC predorsal prey capture: block ipsilateral GEN3 and contralateral escape premotor
+                mask[np.ix_(lsc_l, gen3_l + msc_pm_r)] = 0.0
+                mask[np.ix_(lsc_r, gen3_r + msc_pm_l)] = 0.0
+
+                # Premotor descending motor segregation:
+                # mSC_pm drives ipsilateral escape thruster ONLY (never contralateral thruster, never OUT_BITE)
+                if len(self.motor_l) > 0 and len(self.motor_r) > 0:
+                    mask[np.ix_(msc_pm_l, self.motor_r)] = 0.0
+                    mask[np.ix_(msc_pm_r, self.motor_l)] = 0.0
+                    # lSC_pm (already reached via crossed predorsal bundle) drives its own ipsilateral thruster + OUT_BITE
+                    mask[np.ix_(lsc_pm_l, self.motor_r)] = 0.0
+                    mask[np.ix_(lsc_pm_r, self.motor_l)] = 0.0
+                if self.idx_bite >= 0:
+                    mask[msc_pm_l, self.idx_bite] = 0.0
+                    mask[msc_pm_r, self.idx_bite] = 0.0
+
+            # 14b. Rule 3: Splenial Visual Vertical-Meridian Binocular Seam
+            # Re-open a narrow homologous corridor ONLY across the medial binocular edge
+            # (px in {6,7} on L <-> px in {0,1} on R, elevation |py_l - py_r| <= 1) on V1 & SSC.
+            for dom_l_name, dom_r_name in (("VISUAL_CORTEX_L", "VISUAL_CORTEX_R"), ("SSC_L", "SSC_R")):
+                dl_nodes = self.named_domains.get(dom_l_name, [])
+                dr_nodes = self.named_domains.get(dom_r_name, [])
+                if len(dl_nodes) == 64 and len(dr_nodes) == 64:
+                    for kl, nl in enumerate(dl_nodes):
+                        px_l, py_l = kl % 8, kl // 8
+                        if px_l not in (6, 7):
+                            continue
+                        for kr, nr in enumerate(dr_nodes):
+                            px_r, py_r = kr % 8, kr // 8
+                            if px_r not in (0, 1):
+                                continue
+                            if abs(py_l - py_r) <= 1:
+                                mask[nl, nr] = 1.0
+                                mask[nr, nl] = 1.0
+
+            # 14c. Rule 4: Robo3.2 "Cross Once and Never Recross" Ratchet
+            # 1) Primary olfactory receptors stay strictly ipsilateral; excitatory-to-excitatory
+            #    OLFACTORY_L <-> OLFACTORY_R ping-pong loops are blocked (stereo comparison uses
+            #    inhibitory anterior-commissure opponent neurons or downstream GEN3/AMYGDALA).
+            olf_l = self.named_domains.get("OLFACTORY_L", [])
+            olf_r = self.named_domains.get("OLFACTORY_R", [])
+            if olf_l and olf_r:
+                olf_l_sens = [n for n in olf_l if self.protected_nodes_mask[n]]
+                olf_r_sens = [n for n in olf_r if self.protected_nodes_mask[n]]
+                if olf_l_sens:
+                    mask[np.ix_(olf_l_sens, olf_r)] = 0.0
+                if olf_r_sens:
+                    mask[np.ix_(olf_r_sens, olf_l)] = 0.0
+                olf_l_exc = [n for n in olf_l if self.node_signs[n] > 0]
+                olf_r_exc = [n for n in olf_r if self.node_signs[n] > 0]
+                if olf_l_exc and olf_r_exc:
+                    mask[np.ix_(olf_l_exc, olf_r_exc)] = 0.0
+                    mask[np.ix_(olf_r_exc, olf_l_exc)] = 0.0
+
+            # 2) Hippocampal Commissure (DHC/VHC): when CORE1/2/3 are split into L/R,
+            #    DG blades (CORE1_L/R, CORE2_L/R) stay insulated; ONLY CORE3_L <-> CORE3_R
+            #    hilar projection cells cross the hippocampal midline.
+            for dg_l_name, dg_r_name in (("CORE1_L", "CORE1_R"), ("CORE2_L", "CORE2_R")):
+                dgl = self.named_domains.get(dg_l_name, [])
+                dgr = self.named_domains.get(dg_r_name, [])
+                if dgl and dgr:
+                    mask[np.ix_(dgl, dgr)] = 0.0
+                    mask[np.ix_(dgr, dgl)] = 0.0
+            c3l = self.named_domains.get("CORE3_L", [])
+            c3r = self.named_domains.get("CORE3_R", [])
+            if c3l and c3r:
+                c12_l = self.named_domains.get("CORE1_L", []) + self.named_domains.get("CORE2_L", [])
+                c12_r = self.named_domains.get("CORE1_R", []) + self.named_domains.get("CORE2_R", [])
+                # Keep CORE1/2_L from crossing directly into CORE3_R (and vice versa)
+                if c12_l:
+                    mask[np.ix_(c12_l, c3r)] = 0.0
+                    mask[np.ix_(c3r, c12_l)] = 0.0
+                if c12_r:
+                    mask[np.ix_(c12_r, c3l)] = 0.0
+                    mask[np.ix_(c3l, c12_r)] = 0.0
+                # Ventral/Dorsal Hippocampal Commissure (VHC/DHC): myelinated hilar mossy projection cells
+                # in CORE3 bridge Left <-> Right hippocampi across the fissure (re-opened past Rule 1)
+                c3l_wm = [n for n in c3l if self.neuron_type[n] == 1]
+                c3r_wm = [n for n in c3r if self.neuron_type[n] == 1]
+                if c3l_wm:
+                    mask[np.ix_(c3l_wm, c3r)] = 1.0
+                if c3r_wm:
+                    mask[np.ix_(c3r_wm, c3l)] = 1.0
+                c3l_gm = [n for n in c3l if self.neuron_type[n] == 0]
+                c3r_gm = [n for n in c3r if self.neuron_type[n] == 0]
+                if c3l_gm:
+                    mask[np.ix_(c3l_gm, c3r)] = 0.0
+                if c3r_gm:
+                    mask[np.ix_(c3r_gm, c3l)] = 0.0
+
+            # 3) Paired Epithalamic Habenula -> Unpaired Midline IPN Ratchet & Motor Isolation
+            id_lhb_bbb = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
+            all_lhb_nodes = np.where(self.node_biophysics_type == id_lhb_bbb)[0]
+            if len(all_lhb_nodes) > 0 and len(self.motor_nodes) > 0:
+                mask[np.ix_(all_lhb_nodes, self.motor_nodes)] = 0.0
+            lhb_lat_l = self.resolve_node_id(self.raw_json.get("anatomy", {}).get("interoception", {}).get("LHB_LATERAL_L", -1))
+            lhb_med_l = self.resolve_node_id(self.raw_json.get("anatomy", {}).get("interoception", {}).get("LHB_MEDIAL_L", -1))
+            lhb_lat_r = self.resolve_node_id(self.raw_json.get("anatomy", {}).get("interoception", {}).get("LHB_LATERAL_R", -1))
+            lhb_med_r = self.resolve_node_id(self.raw_json.get("anatomy", {}).get("interoception", {}).get("LHB_MEDIAL_R", -1))
+            ipn_mid = self.resolve_node_id(self.raw_json.get("anatomy", {}).get("interoception", {}).get("IPN_MIDLINE", -1))
+            for med_n, lat_n in ((lhb_med_l, lhb_lat_l), (lhb_med_r, lhb_lat_r)):
+                if 0 <= med_n < self.num_neurons and 0 <= lat_n < self.num_neurons:
+                    mask[med_n, lat_n] = 1.0
+                    mask[lat_n, med_n] = 0.0
+            if 0 <= ipn_mid < self.num_neurons:
+                for med_n in (lhb_med_l, lhb_med_r):
+                    if 0 <= med_n < self.num_neurons:
+                        mask[med_n, ipn_mid] = 1.0
+                        mask[ipn_mid, med_n] = 0.0
+
+            np.fill_diagonal(mask, 0.0)
+
         return mask.flatten()
 
     def _build_distance_buffer(self, species_data):
@@ -1096,6 +1306,13 @@ class OrganismBlueprint:
                                     elif edge == "SOUTH":
                                         self.node_coords_3d[n] = [c + x_offset, float(pins - 1) + y_offset, z_layer]
                                         self.node_slot_coords[n] = [c + x_offset, float(pins - 1)]
+                                    elif edge == "VENTRAL":
+                                        # Horizontal sub-motherboard plate (e.g. CARD_MIDLINE at Z = -1.0)
+                                        # with direct vertical through-board vias at (x, y)
+                                        vx = c + x_offset
+                                        vy = r + y_offset
+                                        self.node_coords_3d[n] = [vx, vy, z_base]
+                                        self.node_slot_coords[n] = [vx, vy]
                                     else:
                                         self.node_coords_3d[n] = [c + x_offset, r + y_offset, z_layer]
                                         self.node_slot_coords[n] = [c, r]
@@ -1124,6 +1341,9 @@ class OrganismBlueprint:
                                     self.node_coords_3d[n] = [local_x, local_y, z_layer]
                                     self.node_slot_coords[n] = [slot_x, slot_y]
 
+        # 2b. Assign Hemispheric Partition IDs (-1=Left, 0=Midline, +1=Right) & Splenial Visual Seam Mask
+        self._build_hemispheric_masks(species_data)
+
         # 3. Vectorized pairwise slot-routed distance calculation
         dist_matrix = np.zeros((self.num_neurons, self.num_neurons), dtype=np.float32)
         coords = self.node_coords_3d
@@ -1149,17 +1369,154 @@ class OrganismBlueprint:
                 dist_matrix[i, same_j] = d_same
                 dist_matrix[same_j, i] = d_same
 
-            # Cross card: Slot-routed metric (zi + dist_mb(slot_i, slot_j) + zj)
+            # Cross card: Slot-routed metric (|zi| + dist_mb(slot_i, slot_j) + |zj|)
+            # Using abs(z) ensures ventral sub-motherboard cards (z < 0) incur true positive vertical travel.
             if np.any(diff_card):
                 diff_j = j_indices[diff_card]
                 ds_x = si_x - slots[diff_j, 0]
                 ds_y = si_y - slots[diff_j, 1]
                 d_mb = np.sqrt(ds_x*ds_x + ds_y*ds_y)
-                d_cross = zi + d_mb + coords[diff_j, 2]
+                d_cross = abs(zi) + d_mb + np.abs(coords[diff_j, 2])
                 dist_matrix[i, diff_j] = d_cross
                 dist_matrix[diff_j, i] = d_cross
 
+        # Rule 1 (Cajal's Allometric Compression): Virtual commissural fissure detour for
+        # cross-hemispheric white matter (+4.0 general callosum, +1.0 fast splenial visual seam).
+        if self.hemispheric_split_rules:
+            hemi = self.node_hemisphere
+            cross_hemi = (hemi[:, None] * hemi[None, :]) == -1
+            if np.any(cross_hemi):
+                seam = self.splenial_seam_mask
+                fast_seam = cross_hemi & (seam[:, None] & seam[None, :])
+                general_cross = cross_hemi & (~fast_seam)
+                dist_matrix[general_cross] += 4.0
+                dist_matrix[fast_seam] += 1.0
+
         return dist_matrix.flatten()
+
+    def _build_hemispheric_masks(self, species_data):
+        """Builds node_hemisphere (-1=L, 0=Midline, +1=R), domain_hemisphere, and splenial_seam_mask."""
+        self.node_hemisphere = np.zeros(self.num_neurons, dtype=np.int8)
+        self.domain_hemisphere = np.zeros(self.num_domains, dtype=np.int8)
+        self.splenial_seam_mask = np.zeros(self.num_neurons, dtype=np.bool_)
+
+        partitions = species_data.get("microservice_partitions", {})
+        dom_to_hemi = {}
+        for p_name, p_info in partitions.items():
+            p_up = str(p_name).upper()
+            h_val = None
+            if p_up in ("HEMISPHERE_L", "LEFT_HEMISPHERE"):
+                h_val = -1
+            elif p_up in ("HEMISPHERE_R", "RIGHT_HEMISPHERE"):
+                h_val = 1
+            elif p_up in ("MIDLINE_HUB", "MIDLINE"):
+                h_val = 0
+            if h_val is not None:
+                for d_name in p_info.get("domains", []):
+                    dom_to_hemi[d_name] = h_val
+
+        for d_idx, d_name in enumerate(self.domain_labels):
+            d_nodes = self.astrocyte_domains[d_idx]
+            if d_name in dom_to_hemi:
+                h_d = dom_to_hemi[d_name]
+            else:
+                du = d_name.upper()
+                if du.endswith("_L") or du.startswith("CARD_VIS_L"):
+                    h_d = -1
+                elif du.endswith("_R") or du.startswith("CARD_VIS_R"):
+                    h_d = 1
+                elif any(tag in du for tag in ("INTERO", "HYPOTHALAMUS", "NEUROENDOCRINE", "IPN_HUB", "SOMA1", "PULSE", "VERMIS", "_M", "AMYGDALA", "CORE1", "CORE2", "CORE3")):
+                    h_d = 0
+                elif len(d_nodes) > 0:
+                    mean_x = float(np.mean(self.node_coords_3d[d_nodes, 0]))
+                    h_d = -1 if mean_x < 6.0 else (1 if mean_x > 9.0 else 0)
+                else:
+                    h_d = 0
+            self.domain_hemisphere[d_idx] = h_d
+            for n in d_nodes:
+                if 0 <= n < self.num_neurons:
+                    self.node_hemisphere[n] = h_d
+
+        # Splenial Visual Vertical-Meridian Seam (Rule 3):
+        # Medial columns facing straight ahead: px in {6, 7} on Left eye, px in {0, 1} on Right eye
+        for dom_name, seam_cols in (
+            ("VISUAL_CORTEX_L", (6, 7)),
+            ("SSC_L", (6, 7)),
+            ("VISUAL_CORTEX_R", (0, 1)),
+            ("SSC_R", (0, 1)),
+        ):
+            nodes = self.named_domains.get(dom_name, [])
+            if len(nodes) == 64:
+                for k, n in enumerate(nodes):
+                    if (k % 8) in seam_cols:
+                        self.splenial_seam_mask[n] = True
+
+    def _build_bilateral_mirror_map(self):
+        """Maps every bilateral L/R neuron to its exact contralateral mirror partner (-1 if midline)."""
+        mirror = np.full(self.num_neurons, -1, dtype=np.int32)
+        vis_pair_prefixes = ("RETINA", "SAC", "VISUAL_CORTEX", "SSC")
+
+        # 1. Visual 8x8 cards: horizontal eye-mirroring (px, py) <-> (7 - px, py)
+        for prefix in vis_pair_prefixes:
+            nl = self.named_domains.get(f"{prefix}_L", [])
+            nr = self.named_domains.get(f"{prefix}_R", [])
+            if len(nl) == 64 and len(nr) == 64:
+                for k in range(64):
+                    px, py = k % 8, k // 8
+                    k_mir = py * 8 + (7 - px)
+                    mirror[nl[k]] = nr[k_mir]
+                    mirror[nr[k_mir]] = nl[k]
+
+        # 2. All other 3D coordinates mirrored across x = 7.5: (x, y, z) <-> (15.0 - x, y, z)
+        coord_lookup = {}
+        for n in range(self.num_neurons):
+            if mirror[n] != -1:
+                continue
+            key = (
+                self.node_card_ids[n],
+                round(float(self.node_coords_3d[n, 0]), 2),
+                round(float(self.node_coords_3d[n, 1]), 2),
+                round(float(self.node_coords_3d[n, 2]), 2),
+            )
+            coord_lookup[key] = n
+
+        for n in range(self.num_neurons):
+            if mirror[n] != -1 or self.node_hemisphere[n] != -1:
+                continue
+            x, y, z = self.node_coords_3d[n]
+            mir_key = (
+                self.node_card_ids[n],
+                round(float(15.0 - x), 2),
+                round(float(y), 2),
+                round(float(z), 2),
+            )
+            partner = coord_lookup.get(mir_key, -1)
+            if partner >= 0 and partner != n and self.node_hemisphere[partner] == 1:
+                mirror[n] = partner
+                mirror[partner] = n
+
+        return mirror
+
+    def _apply_bilateral_mirroring(self, special_nodes):
+        """Copies neuron_type and node_signs from Left hemisphere onto Right mirror partners."""
+        id_purkinje = PROFILE_MAP.get("PURKINJE_DUAL_SPIKE", 11)
+        id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
+        id_lhb = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
+        for n in range(self.num_neurons):
+            if self.node_hemisphere[n] != -1:
+                continue
+            p = int(self.mirror_partner[n])
+            if p < 0 or p == n:
+                continue
+            if n in special_nodes or p in special_nodes:
+                continue
+            if self.node_biophysics_type[n] in (id_purkinje, id_sc_wfv):
+                continue
+            if self.node_biophysics_type[p] in (id_purkinje, id_sc_wfv):
+                continue
+            self.neuron_type[p] = self.neuron_type[n]
+            if self.node_biophysics_type[n] != id_lhb and self.node_biophysics_type[p] != id_lhb:
+                self.node_signs[p] = self.node_signs[n]
 
     def get_node_coords_3d(self, node_idx):
         """Returns (x, y, z) 3D coordinate for a given neuron node index."""
@@ -1227,6 +1584,15 @@ class OrganismBlueprint:
                 if is_cb1 != is_cb2:
                     continue
 
+                # 2c. Hemispheric Hippocampal Fissure (Rule 6): when DG is split into CORE1/2_L/R,
+                # prevent direct DG-to-DG Manhattan fusion across x=7.5 (bridge via CORE3 commissure only)
+                if self.hemispheric_split_rules and is_hippo1 and is_hippo2:
+                    l1 = self.domain_labels[d1].upper() if d1 < len(self.domain_labels) else ""
+                    l2 = self.domain_labels[d2].upper() if d2 < len(self.domain_labels) else ""
+                    if (l1.startswith(("CORE1_", "CORE2_")) or l2.startswith(("CORE1_", "CORE2_"))):
+                        if self.domain_hemisphere[d1] * self.domain_hemisphere[d2] == -1:
+                            continue
+
                 # 3. Locomotor Glial Barrier: CPG oscillator insulated from non-motor domains
                 if is_cpg1 and not is_cpg2 and not is_motor(d2, nodes2):
                     continue
@@ -1246,6 +1612,14 @@ class OrganismBlueprint:
                                 if (dx + dy + dz) <= 1.05:
                                     connected = True
                                     break
+                            elif (card1 == "MOTHERBOARD" and card2 == "CARD_MIDLINE") or (card2 == "MOTHERBOARD" and card1 == "CARD_MIDLINE"):
+                                # Vertical through-board glial coupling across Z=0 <-> Z=-1 central vias
+                                dx = abs(self.node_coords_3d[n1, 0] - self.node_coords_3d[n2, 0])
+                                dy = abs(self.node_coords_3d[n1, 1] - self.node_coords_3d[n2, 1])
+                                dz = abs(self.node_coords_3d[n1, 2] - self.node_coords_3d[n2, 2])
+                                if dx <= 0.55 and dy <= 0.05 and dz <= 1.05:
+                                    connected = True
+                                    break
                         else:
                             c1, r1 = n1 // grid_size, n1 % grid_size
                             c2, r2 = n2 // grid_size, n2 % grid_size
@@ -1257,7 +1631,52 @@ class OrganismBlueprint:
                 if connected:
                     matrix[d1, d2] = 1
                     matrix[d2, d1] = 1
+
+        # Rule 6 (Parallel Astrocytic Syncytium & Transcallosal Fibrous Astrocyte Chains — Cooper et al. 2026):
+        # On hemispheric_split_rules blueprints:
+        # 1) Connect ipsilateral V1 <-> SSC <-> GEN3 and V1 <-> OLF so visual cortex is never [ISOLATED] from K+/lactate buffering.
+        # 2) Add discrete long-range transcallosal fibrous astrocyte bridges bypassing intervening tissue.
+        self.syncytium_fibrous_mask = np.zeros((self.num_domains, self.num_domains), dtype=np.bool_)
+        if self.hemispheric_split_rules:
+            ipsi_vis_bridges = (
+                ("VISUAL_CORTEX_L", "SSC_L"),
+                ("SSC_L", "GEN3_L"),
+                ("VISUAL_CORTEX_L", "OLFACTORY_L"),
+                ("VISUAL_CORTEX_R", "SSC_R"),
+                ("SSC_R", "GEN3_R"),
+                ("VISUAL_CORTEX_R", "OLFACTORY_R"),
+                ("PULSE", "OUT_M"),
+            )
+            for name_a, name_b in ipsi_vis_bridges:
+                da = self.domain_name_to_idx.get(name_a, -1)
+                db = self.domain_name_to_idx.get(name_b, -1)
+                if da >= 0 and db >= 0:
+                    matrix[da, db] = 1
+                    matrix[db, da] = 1
+
+            fibrous_bridges = (
+                ("VISUAL_CORTEX_L", "VISUAL_CORTEX_R"),
+                ("OLFACTORY_L", "OLFACTORY_R"),
+                ("CORE3_L", "CORE3_R"),
+                ("AMYGDALA_L", "AMYGDALA_R"),
+            )
+            for name_a, name_b in fibrous_bridges:
+                da = self.domain_name_to_idx.get(name_a, -1)
+                db = self.domain_name_to_idx.get(name_b, -1)
+                if da >= 0 and db >= 0:
+                    matrix[da, db] = 1
+                    matrix[db, da] = 1
+                    self.syncytium_fibrous_mask[da, db] = True
+                    self.syncytium_fibrous_mask[db, da] = True
+
         return matrix
+
+    def _build_syncytium_init_weights(self):
+        """Constructs initial continuous Cx43 syncytial conductance matrix (1.0 local, 0.60 fibrous bridges)."""
+        weights = self.syncytium_adjacency.astype(np.float64).copy()
+        if hasattr(self, "syncytium_fibrous_mask") and np.any(self.syncytium_fibrous_mask):
+            weights[self.syncytium_fibrous_mask] = 0.60
+        return weights
 
     def get_node_labels(self):
         """Dynamically reverse-maps JSON anatomy for the UI and Graphviz."""

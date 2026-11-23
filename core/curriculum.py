@@ -49,10 +49,16 @@ class Curriculum:
         self._sanitize_nodes()
 
     def _resolve_nodes(self, node_names):
-        """Converts string names into actual JSON node indices."""
+        """Converts string names into actual JSON node indices (supports unpaired v10 & paired bilateral v11 hubs)."""
         resolved = []
         labels = self.blueprint.get_node_labels()
         name_to_id = {v: k for k, v in labels.items()}
+        bilateral_expansions = {
+            "AMYGDALA_BLA": ("AMYGDALA_BLA_L", "AMYGDALA_BLA_R"),
+            "AMYGDALA_CEA": ("AMYGDALA_CEA_L", "AMYGDALA_CEA_R"),
+            "LHB_LATERAL": ("LHB_LATERAL_L", "LHB_LATERAL_R"),
+            "LHB_MEDIAL": ("LHB_MEDIAL_L", "LHB_MEDIAL_R", "IPN_MIDLINE"),
+        }
         for name in node_names:
             if name in name_to_id:
                 idx = name_to_id[name]
@@ -60,6 +66,10 @@ class Curriculum:
                     resolved.extend(range(idx, idx + 64))
                 else:
                     resolved.append(idx)
+            elif name in bilateral_expansions and any(sub in name_to_id for sub in bilateral_expansions[name]):
+                for sub in bilateral_expansions[name]:
+                    if sub in name_to_id:
+                        resolved.append(name_to_id[sub])
             elif not (str(name).startswith("LHB_") and getattr(self.blueprint, "num_neurons", 1024) < 512) \
                     and not (str(name).startswith(("IO_CLIMBING_", "VESTIB_PROPRIO_")) and getattr(self.blueprint, "num_neurons", 1024) <= 1024):
                 print(f"⚠️ Warning: Node '{name}' not found in blueprint.")
@@ -71,13 +81,18 @@ class Curriculum:
         for every named astrocyte domain independently.
         """
         all_special = set(self.blueprint.sensory_and_cpg_nodes + self.blueprint.motor_nodes)
-        for n_lhb in (getattr(self.blueprint, "idx_lhb_lateral", -1), getattr(self.blueprint, "idx_lhb_medial", -1)):
-            if n_lhb >= 0:
-                all_special.add(n_lhb)
-        # Cerebellar named hubs (IO climbing-fibre comparators) are unlocked by name, not by hidden slice
-        for n_io in (getattr(self.blueprint, "idx_io_climbing_l", -1), getattr(self.blueprint, "idx_io_climbing_r", -1)):
-            if n_io >= 0:
-                all_special.add(n_io)
+        for attr in (
+            "idx_lhb_lateral", "idx_lhb_medial",
+            "idx_lhb_lateral_l", "idx_lhb_lateral_r",
+            "idx_lhb_medial_l", "idx_lhb_medial_r",
+            "idx_ipn_midline",
+            "idx_amygdala_bla_l", "idx_amygdala_bla_r",
+            "idx_amygdala_cea_l", "idx_amygdala_cea_r",
+            "idx_io_climbing_l", "idx_io_climbing_r",
+        ):
+            n_sp = getattr(self.blueprint, attr, -1)
+            if n_sp >= 0:
+                all_special.add(n_sp)
         
         for name, nodes in self.blueprint.named_domains.items():
             # Filter out sensory and motor endpoints located within this domain
@@ -124,8 +139,16 @@ class Curriculum:
             "SPINAL_REFLEX_M": ["SPINAL_REFLEX"],
             "SPINAL_REFLEX_R": ["SPINAL_REFLEX"],
             "PULSE": ["CORE4"],
-            "AMYGDALA": ["SOMATOSENSORY", "SOMA2"],
-            "INTERO": ["SOMATOSENSORY", "SOMA2"],
+            "AMYGDALA": ["AMYGDALA_L", "AMYGDALA_R", "SOMATOSENSORY", "SOMA2"],
+            "HABENULA": ["HABENULA_L", "HABENULA_R"],
+            "INTERO": ["HYPOTHALAMUS", "NEUROENDOCRINE", "IPN_HUB", "SOMATOSENSORY", "SOMA2"],
+            "CORE1": ["CORE1_L", "CORE1_R"],
+            "CORE2": ["CORE2_L", "CORE2_R"],
+            "CORE3": ["CORE3_L", "CORE3_R"],
+            "CB_NUCLEI_IO": ["CB_NUCLEI_L", "CB_VERMIS_NUCLEI", "CB_NUCLEI_R"],
+            "CB_GRANULAR_UBC": ["CB_GRANULAR_L", "CB_VERMIS_GRANULAR", "CB_GRANULAR_R"],
+            "CB_PURKINJE_PLCB4": ["CB_PURKINJE_PLCB4_L", "CB_VERMIS_PLCB4", "CB_PURKINJE_PLCB4_R"],
+            "CB_PURKINJE_ALDOC": ["CB_PURKINJE_ALDOC_L", "CB_VERMIS_ALDOC", "CB_PURKINJE_ALDOC_R"],
             "SAC_L": ["VISUAL_CORTEX_L"],
             "SSC_L": ["VISUAL_CORTEX_L"],
             "SAC_R": ["VISUAL_CORTEX_R"],
@@ -199,7 +222,7 @@ class Curriculum:
             if domain_dupes:
                 issues.append(f"Astrocyte domain node overlap detected across {len(domain_dupes)} nodes: {sorted(list(domain_dupes))[:10]}")
 
-        # 2. Microservice partition boundary checks
+        # 2. Microservice partition boundary checks (supports contiguous 'nodes' or domain-based 'domains' partitions)
         partitions = raw.get("microservice_partitions", {})
         if partitions and hasattr(self.blueprint, "named_domains"):
             for d_name, d_nodes in self.blueprint.named_domains.items():
@@ -208,10 +231,15 @@ class Curriculum:
                 min_n, max_n = min(d_nodes), max(d_nodes)
                 matched = False
                 for p_name, p_info in partitions.items():
-                    p_min, p_max = p_info["nodes"]
-                    if p_min <= min_n and max_n <= p_max:
-                        matched = True
-                        break
+                    if "domains" in p_info:
+                        if d_name in p_info["domains"]:
+                            matched = True
+                            break
+                    elif "nodes" in p_info:
+                        p_min, p_max = p_info["nodes"]
+                        if p_min <= min_n and max_n <= p_max:
+                            matched = True
+                            break
                 if not matched:
                     issues.append(f"Domain '{d_name}' nodes [{min_n}..{max_n}] span across microservice partition bounds")
 
@@ -335,7 +363,7 @@ class Curriculum:
             mutation_multiplier=0.60,
             spawn_radius=500, 
             unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT", "LHB_LATERAL" ]) 
-            + self._get_hidden_slice(["INTERO"], 0.00, 0.50)
+            + self._get_hidden_slice(["INTERO", "HABENULA"], 0.00, 0.50)
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.40, 0.50)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.50, 0.60)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.40, 0.50)
@@ -357,7 +385,7 @@ class Curriculum:
             spawn_radius=600, 
             unlocked_nodes=self._resolve_nodes(["AMYGDALA_BLA", "AMYGDALA_CEA", "LHB_MEDIAL", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"]) 
             + self._get_hidden_slice(["AMYGDALA"], 0.0, 0.50)
-            + self._get_hidden_slice(["INTERO"], 0.50, 0.70)
+            + self._get_hidden_slice(["INTERO", "HABENULA"], 0.50, 0.70)
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.50, 0.70)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.60, 0.70)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.50, 0.70)
@@ -379,7 +407,7 @@ class Curriculum:
             spawn_radius=None, 
             unlocked_nodes=self._resolve_nodes(["SMELL_BOTS_L", "SMELL_BOTS_R", "OXYTOCIN_PVN"]) 
             + self._get_hidden_slice(["AMYGDALA"], 0.50, 1.00)
-            + self._get_hidden_slice(["INTERO"], 0.70, 1.00)
+            + self._get_hidden_slice(["INTERO", "HABENULA"], 0.70, 1.00)
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.70,1.00)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.70, 1.00)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.70, 1.00)

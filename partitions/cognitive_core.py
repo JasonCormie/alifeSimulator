@@ -264,9 +264,6 @@ def run_cognitive_core():
                         ambient_temp, inputs,
                         blueprint.hot_sensor_indices, blueprint.cold_sensor_indices
                     )
-                    # Inject 64-channel retinotopic stream from Visual Partition
-                    for v_i in range(min(MAX_AXON_VIS, num_neurons)):
-                        inputs[v_i] += axon_vis_delayed[v_i]
                     
                     # Photoreceptor Vector
                     dx = sun_x - w_x

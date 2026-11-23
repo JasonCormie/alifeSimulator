@@ -3,13 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Astrocyte Domain Maps - species_org_v10 (Printable)</title>
+    <title>Astrocyte Domain Maps - species_org_v11 Option A (Printable)</title>
     <style>
         @page {
             size: letter portrait;
             margin: 0.25in;
         }
-
         body {
             margin: 0;
             padding: 0;
@@ -17,7 +16,6 @@
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
             color: #000;
         }
-
         .no-print-bar {
             background-color: #1a1a1a;
             color: #fff;
@@ -30,14 +28,12 @@
             top: 0;
             z-index: 1000;
         }
-
         .no-print-bar h1 {
             margin: 0;
             font-size: 16px;
             font-weight: 600;
             letter-spacing: 0.5px;
         }
-
         .print-btn {
             background-color: #0066cc;
             color: white;
@@ -50,11 +46,7 @@
             box-shadow: 0 2px 4px rgba(0,0,0,0.2);
             transition: background-color 0.15s ease;
         }
-
-        .print-btn:hover {
-            background-color: #0052a3;
-        }
-
+        .print-btn:hover { background-color: #0052a3; }
         .pages-container {
             display: flex;
             flex-direction: column;
@@ -62,7 +54,6 @@
             gap: 20px;
             padding: 20px 0;
         }
-
         .page {
             background: #ffffff;
             box-shadow: 0 4px 14px rgba(0,0,0,0.4);
@@ -76,33 +67,20 @@
             break-after: page;
             overflow: hidden;
         }
-
         .page:last-child {
             page-break-after: avoid;
             break-after: avoid;
         }
-
         .page img {
             width: 100%;
             height: 100%;
             object-fit: contain;
             display: block;
         }
-
         @media print {
-            body {
-                background-color: #ffffff;
-            }
-
-            .no-print-bar {
-                display: none !important;
-            }
-
-            .pages-container {
-                gap: 0;
-                padding: 0;
-            }
-
+            body { background-color: #ffffff; }
+            .no-print-bar { display: none !important; }
+            .pages-container { gap: 0; padding: 0; }
             .page {
                 box-shadow: none;
                 width: 100vw;
@@ -112,45 +90,26 @@
                 page-break-after: always;
                 break-after: page;
             }
-
-            .page:last-child {
-                page-break-after: avoid;
-                break-after: avoid;
-            }
+            .page:last-child { page-break-after: avoid; break-after: avoid; }
         }
     </style>
 </head>
 <body>
-
     <div class="no-print-bar">
         <div>
-            <h1>species_org_v10.json &bull; Astrocyte Domain Maps (4 Cards)</h1>
-            <span style="font-size: 12px; color: #aaa;">High-contrast 300 DPI Black &amp; White Printable Sheets</span>
+            <h1>species_org_v11.json (Option A) &bull; Astrocyte Domain Maps (6 Cards, 47 Domains, 1,168 Neurons)</h1>
+            <span style="font-size: 12px; color: #aaa;">High-contrast 300 DPI Black &amp; White Printable Sheets &mdash; 536 HEMISPHERE_L / 536 HEMISPHERE_R / 96 MIDLINE_HUB (Ventral CARD_MIDLINE Z=-1)</span>
         </div>
-        <button class="print-btn" onclick="window.print()">&#128438; Print All Sheets (Ctrl+P)</button>
+        <button class="print-btn" onclick="window.print()">&#128438; Print All 6 Sheets (Ctrl+P)</button>
     </div>
 
     <div class="pages-container">
-        <!-- SHEET 1 -->
-        <div class="page">
-            <img src="card_vis_l_domain_map.png" alt="Sheet 1: CARD_VIS_L Astrocyte Domain Map">
-        </div>
-
-        <!-- SHEET 2 -->
-        <div class="page">
-            <img src="card_vis_r_domain_map.png" alt="Sheet 2: CARD_VIS_R Astrocyte Domain Map">
-        </div>
-
-        <!-- SHEET 3 -->
-        <div class="page">
-            <img src="card_cog_dg_domain_map.png" alt="Sheet 3: CARD_COG_DG Astrocyte Domain Map">
-        </div>
-
-        <!-- SHEET 4 -->
-        <div class="page">
-            <img src="motherboard_domain_map.png" alt="Sheet 4: MOTHERBOARD Astrocyte Domain Map">
-        </div>
+        <div class="page"><img src="card_vis_l_domain_map.png" alt="Sheet 1: CARD_VIS_L 8x8x4 Laminar Sandwich"></div>
+        <div class="page"><img src="card_vis_r_domain_map.png" alt="Sheet 2: CARD_VIS_R 8x8x4 Laminar Sandwich"></div>
+        <div class="page"><img src="card_cog_dg_domain_map.png" alt="Sheet 3: CARD_COG_DG Bilateral Hippocampal Sandwich"></div>
+        <div class="page"><img src="motherboard_domain_map.png" alt="Sheet 4: MOTHERBOARD Pure Bilateral 8L/8R Chassis"></div>
+        <div class="page"><img src="card_midline_domain_map.png" alt="Sheet 5: CARD_MIDLINE Ventral Sub-Motherboard Midline Hub (Z=-1)"></div>
+        <div class="page"><img src="card_cb_domain_map.png" alt="Sheet 6: CARD_CB Bilateral Cerebellum & v11 Option A Summary"></div>
     </div>
-
 </body>
 </html>

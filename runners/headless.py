@@ -36,7 +36,7 @@ def acquire_lock():
 
 parser = argparse.ArgumentParser(description="Headless Evolutionary Trainer")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to train (0-6).")
-parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON.")
+parser.add_argument('--species', type=str, default="species_org_v11.json", help="Path to species JSON.")
 parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
 parser.add_argument('--screen-seeds', type=int, default=None, help="Audit N random seeds for Tier 0 viability and report leaderboard.")
 parser.add_argument('--telemetry', action="store_true", help="Enable diagnostic telemetry logging.")

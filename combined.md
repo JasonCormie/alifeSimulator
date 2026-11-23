@@ -2322,7 +2322,7 @@ class Curriculum:
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=14000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=20000,
             starting_yolk=1000.0
         )
@@ -2340,41 +2340,55 @@ class Curriculum:
             spawn_predators=False,
             num_birds=0,
             stagnation_patience=18000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=21000,
             starting_yolk=1000.0
         )
     
-        # Tier 2: Spatial Boundaries (Touch + Pain + Sight)
+        # Tier 2: Spatial Boundaries & Cerebellar Forward Model (Touch + Pain + Proprioception)
         self.tiers[2] = CurriculumTier(
             tier_id=2,
             name="PHASE 2: BUMPER CARS",
             score_threshold=1500,
             mutation_multiplier=0.70,
-            spawn_radius=400,
-            unlocked_nodes=self._resolve_nodes(["EYE_L","EYE_R","TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"]) 
-            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.00, 0.40)
+            spawn_radius=350,
+            unlocked_nodes=self._resolve_nodes(["TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"]) 
+            + self._get_hidden_slice(["SOMA1"], 0.00, 0.40)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.40, 0.50)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.30, 0.40)
             # Cerebellar Forward Model (CARD_CB): vestibular/proprioceptive afferents, IO climbing fibres
-            # and the first DCN / UBC / Purkinje cohort come online with wall contact & vision
+            # and the first DCN / UBC / Purkinje cohort come online with wall contact
             + self._resolve_nodes(["VESTIB_PROPRIO_L", "VESTIB_PROPRIO_R", "IO_CLIMBING_L", "IO_CLIMBING_R"])
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.00, 0.40),
-            spawn_predators=True,
-            num_birds=3,
+            spawn_predators=False,
+            num_birds=0,
             stagnation_patience=20000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=22000,
             starting_yolk=1000.0
         )
-        
 
-
-
-        # Tier 3: Metabolic Awareness & Epithalamic Omission RPE (Hunger, Satiety & Lateral Habenula LHbL)
+        # Tier 3: Retinotopic Vision & Avian Predators (Sight + Visual Cortex)
         self.tiers[3] = CurriculumTier(
             tier_id=3,
-            name="PHASE 3: RESOURCE MANAGEMENT",
+            name="PHASE 3: SIGHT & SKY",
+            score_threshold=1750,
+            mutation_multiplier=0.65,
+            spawn_radius=400,
+            unlocked_nodes=self._resolve_nodes(["EYE_L", "EYE_R"])
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R"], 0.00, 0.40),
+            spawn_predators=True,
+            num_birds=3,
+            stagnation_patience=21000,
+            base_patience=1200,
+            hero_threshold=23500,
+            starting_yolk=1000.0
+        )
+
+        # Tier 4: Metabolic Awareness & Epithalamic Omission RPE (Hunger, Satiety & Lateral Habenula LHbL)
+        self.tiers[4] = CurriculumTier(
+            tier_id=4,
+            name="PHASE 4: RESOURCE MANAGEMENT",
             score_threshold=2000,
             mutation_multiplier=0.60,
             spawn_radius=500, 
@@ -2387,15 +2401,15 @@ class Curriculum:
             spawn_predators=True,
             num_birds=4,
             stagnation_patience=22000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=25000,
             starting_yolk=1000.0
         )
         
-        # Tier 4: Dynamic Threats, Amygdala Fear & Medial Habenular Stress Gating (LHbM -> DRN)
-        self.tiers[4] = CurriculumTier(
-            tier_id=4,
-            name="PHASE 4: THE PREY",
+        # Tier 5: Dynamic Threats, Amygdala Fear & Medial Habenular Stress Gating (LHbM -> DRN)
+        self.tiers[5] = CurriculumTier(
+            tier_id=5,
+            name="PHASE 5: THE PREY",
             score_threshold=3000,
             mutation_multiplier=0.50,
             spawn_radius=600, 
@@ -2409,15 +2423,15 @@ class Curriculum:
             spawn_predators=True,
             num_birds=10,
             stagnation_patience=24000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=30000,
             starting_yolk=2000.0
         )
 		
-        # Tier 5: Proto-Social Ecosystem
-        self.tiers[5] = CurriculumTier(
-            tier_id=5,
-            name="PHASE 5: FRIENDS",
+        # Tier 6: Proto-Social Ecosystem
+        self.tiers[6] = CurriculumTier(
+            tier_id=6,
+            name="PHASE 6: FRIENDS",
             score_threshold=7000,
             mutation_multiplier=0.325,
             spawn_radius=None, 
@@ -2431,7 +2445,7 @@ class Curriculum:
             spawn_predators=True,
             num_birds=10,
             stagnation_patience=26000,
-            base_patience=400,
+            base_patience=1200,
             hero_threshold=40000,
             starting_yolk=2000.0
         )
@@ -3695,12 +3709,15 @@ def apply_the_harrowing(
 
             if has_activity:
                 # Dynamic Astrocyte Eligibility Audit:
-                # Synapses survive if protected, possessing sufficient astrocyte eligibility tags OR
-                # demonstrated synchronous pre-post co-activation above coordination threshold.
+                # Synapses survive if protected (ancestral or sensory/motor endpoint), possessing sufficient
+                # astrocyte eligibility tags OR demonstrated synchronous pre-post co-activation above coordination threshold.
+                is_endpoint_protected = is_protected or (
+                    phylogenetic_mask is not None and (protected_nodes_mask[i] or protected_nodes_mask[j])
+                )
                 is_coordinated = (synaptic_tags[w_idx] >= eligibility_threshold) or \
                                  (node_traces[i] >= min_coordination and node_traces[j] >= min_coordination)
 
-                if not is_protected and not is_coordinated:
+                if not is_endpoint_protected and not is_coordinated:
                     weights[w_idx] = 0.0
                     pruned_count += 1
                 else:
@@ -3724,15 +3741,18 @@ def syncytium_step(
     ticks_to_simulate,
     domain_calcium=None, p_seiz_thresh=1.5,
     domain_potassium=None, domain_lactate=None, domain_ip3=None,
-    domain_d_serine=None
+    domain_d_serine=None,
+    cx43_state=None
 ):
     """
     SECONDARY ROUTER: Handles slow biochemical diffusion across:
     1. Extracellular Volume Transmission (diffuse monoamines: DA, 5-HT, NE, ACh).
     2. Astrocyte Gap Junction Connexin 43/30 Syncytium (K+ spatial buffering via Kir4.1, 
-       lactate shuttling via ANLS, IP3 second messengers, and adenosine).
+       lactate shuttling via ANLS, IP3 second messengers, adenosine, and D-serine),
+       modulated by biphasic PKA Ser365 opening vs PKC/C-Src Ser368/Tyr247 firedoor closure.
     Decoupled from the high-speed SNN electrical loop to allow asynchronous batch processing.
     """
+    has_cx43 = (cx43_state is not None)
     for _ in range(ticks_to_simulate):
         base_P = 0.15 if vlpo_state[0] > 0 else 0.05
         if stomach[0] < (max_stomach_val * 0.1):
@@ -3768,52 +3788,60 @@ def syncytium_step(
         # - Kir4.1 Potassium (K+) spatial buffering
         # - Astrocyte-Neuron Lactate Shuttle (ANLS) energy distribution
         # - Intracellular IP3 second messengers
-        # - Ambient GABA & Adenosine metabolic pools
-        # Gated by the Biophysical Fire Door (severed upon seizure-level calcium or high NE).
+        # - Adenosine & D-serine metabolic pools
+        # Gated by Biophysical Fire Doors:
+        #   a) Immediate excitotoxic calcium seizure cutoff (domain_calcium > p_seiz_thresh)
+        #   b) Biphasic Cx43 phospho-switch (Ser365 PKA open/shielded vs Ser368/Tyr247 closed)
         # ====================================================================
         if base_P > 0.0:
             for d1 in range(num_domains):
                 for d2 in range(d1 + 1, num_domains):
                     if syncytium_adjacency[d1, d2] == 1:
-                        # Biophysical Fire Door Protocol:
-                        # Decouple gap junctions if either domain has seizure-level intracellular calcium
-                        # or high Norepinephrine (> 0.5), quarantining local excitotoxicity.
                         is_calcium_toxic = False
                         if domain_calcium is not None:
                             if domain_calcium[d1] > p_seiz_thresh or domain_calcium[d2] > p_seiz_thresh:
                                 is_calcium_toxic = True
-                        
-                        if is_calcium_toxic or norepinephrine[d1] > 0.5 or norepinephrine[d2] > 0.5:
-                            continue 
-                        
+
+                        if is_calcium_toxic:
+                            continue
+
+                        eff_P = base_P
+                        if has_cx43 and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 3:
+                            g_d1 = max(0.0, min(1.0, cx43_state[d1, 0] * (1.0 - 0.85 * cx43_state[d1, 1]) * (1.0 - 0.85 * cx43_state[d1, 2])))
+                            g_d2 = max(0.0, min(1.0, cx43_state[d2, 0] * (1.0 - 0.85 * cx43_state[d2, 1]) * (1.0 - 0.85 * cx43_state[d2, 2])))
+                            g_edge = min(g_d1, g_d2)
+                            if g_edge <= 0.10:
+                                continue
+                            eff_P = base_P * min(1.25, 0.30 + (0.95 * g_edge))
+
                         # Authentic Gap Junction Substrates:
                         # A. Kir4.1 Potassium (K+) Spatial Buffering
                         if domain_potassium is not None:
-                            diff_k = (domain_potassium[d1] - domain_potassium[d2]) * base_P
+                            diff_k = (domain_potassium[d1] - domain_potassium[d2]) * eff_P
                             domain_potassium[d1] -= diff_k
                             domain_potassium[d2] += diff_k
                         
                         # B. Astrocyte-Neuron Lactate Shuttle (ANLS)
                         if domain_lactate is not None:
-                            diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * base_P
+                            diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * eff_P
                             domain_lactate[d1] -= diff_lac
                             domain_lactate[d2] += diff_lac
                         
                         # C. Intracellular IP3 Second Messengers
                         if domain_ip3 is not None:
-                            diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * base_P
+                            diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * eff_P
                             domain_ip3[d1] -= diff_ip3
                             domain_ip3[d2] += diff_ip3
                         
                         # D. Adenosine Metabolic Pool (Ambient GABA is strictly confined to local microdomains)
-                        diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * base_P
+                        diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * eff_P
                         adenosine_pool[d1] -= diff_ado
                         adenosine_pool[d2] += diff_ado
 
                         # E. Astrocytic L-Serine / D-Serine Syncytial Equilibration (Cx43 Gap Junctions)
                         # Glycine remains locally confined by perisynaptic GlyT1 sinks.
                         if domain_d_serine is not None:
-                            diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (base_P * 0.60)
+                            diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (eff_P * 0.60)
                             domain_d_serine[d1] -= diff_dser
                             domain_d_serine[d2] += diff_dser
 
@@ -3899,7 +3927,10 @@ def brain_step(
     idx_touch_l=-1,
     idx_touch_r=-1,
     iprgc_melanopsin=None,
-    sun_intensity=-1.0
+    sun_intensity=-1.0,
+    lc_state=None,
+    cx43_state=None,
+    dopegal=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -3930,6 +3961,10 @@ def brain_step(
     p_daao_clear         = physio_dna[27] if (len(physio_dna) > 27 and physio_dna[27] > 0.0) else 1.00 # Gene 27: DAAO / GlyT1 Gate
     p_cb_forward_gain    = physio_dna[28] if (len(physio_dna) > 28 and physio_dna[28] > 0.0) else 1.00 # Gene 28: Cerebellar Forward Gain
     p_cb_ltd_gate        = physio_dna[29] if (len(physio_dna) > 29 and physio_dna[29] > 0.0) else 1.00 # Gene 29: Climbing Fiber LTD / EAAT4 Gate
+    p_lc_phasic_gain     = physio_dna[30] if (len(physio_dna) > 30 and physio_dna[30] > 0.0) else 1.00 # Gene 30: LC Phasic Utility Gain
+    p_alpha2_brake       = physio_dna[31] if (len(physio_dna) > 31 and physio_dna[31] > 0.0) else 1.00 # Gene 31: Alpha2A-GIRK Brake
+    p_oct3_cort_sens     = physio_dna[32] if (len(physio_dna) > 32 and physio_dna[32] > 0.0) else 1.00 # Gene 32: OCT3 CORT Sensitivity
+    p_cx43_shield        = physio_dna[33] if (len(physio_dna) > 33 and physio_dna[33] > 0.0) else 1.00 # Gene 33: Cx43 Ser365 Shield
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -3947,7 +3982,7 @@ def brain_step(
     # (idx_pain_l/r/int) by (1.0 + 1.5 * predatory_bite_drive).
     # This prevents minor abrasions from aborting an active feeding strike mid-bite.
     predatory_bite_drive = 0.0
-    if 0 <= idx_bite < num_neurons:
+    if vlpo_state[0] <= 0 and 0 <= idx_bite < num_neurons:
         predatory_bite_drive = max(activations[idx_bite], max(0.0, inputs[idx_bite]))
 
     if predatory_bite_drive > 0.05:
@@ -4230,20 +4265,30 @@ def brain_step(
         if refractory_timers[i] > 0:
             refractory_timers[i] -= 1
             
-    # Lateral feedback inhibition is generated by central interneurons/cortex,
-    # NOT by peripheral sensory transducers (photoreceptors, olfactory/touch sensors)
-    central_act = 0.0
+    # Domain-local lateral feedback inhibition is generated by central interneurons/cortex
+    # within each astrocytic microcircuit (NOT peripheral sensory transducers or across
+    # unrelated daughtercards). Local firing fraction scales feedback gain cleanly so
+    # active ancestral olfactory/motor domains regulate themselves without silencing
+    # newly unlocked silent cortical cards (CARD_VIS, CORE1/2/3, CARD_CB).
+    dom_central_act = np.zeros(num_domains, dtype=np.float64)
+    dom_central_count = np.zeros(num_domains, dtype=np.int32)
     for i in range(num_neurons):
-        if allowed_node_mask[i] and not protected_nodes_mask[i] and node_biophysics_type[i] != 1:
-            central_act += activations[i]
+        if allowed_node_mask[i] and neuron_health[i] > 0.0 and not protected_nodes_mask[i] and node_biophysics_type[i] != 1:
+            d_i = node_to_domain[i]
+            dom_central_act[d_i] += activations[i]
+            dom_central_count[d_i] += 1
 
-    inhibition = central_act * p_global_inhib
     if is_embryonic:
-        # Immature interneurons possess immature KCC2 expression; global inhibition scales with development
-        inhibition *= (frames_lived / emb_dur)
+        # Immature interneurons possess immature KCC2 expression; local inhibition scales with development
+        inhib_dev_scale = frames_lived / emb_dur
     else:
         # Allosteric neurosteroid modulation amplifies early juvenile tonic inhibition
-        inhibition *= (1.0 + (0.5 * thprog_level))
+        inhib_dev_scale = 1.0 + (0.5 * thprog_level)
+
+    dom_inhib = np.zeros(num_domains, dtype=np.float64)
+    for d in range(num_domains):
+        if dom_central_count[d] > 0:
+            dom_inhib[d] = (dom_central_act[d] / float(dom_central_count[d])) * 4.0 * p_global_inhib * inhib_dev_scale
 
     # ====================================================================
     # 1. ASTROCYTE METABOLISM & RECYCLING (DOMAIN-LEVEL)
@@ -4294,14 +4339,14 @@ def brain_step(
             lhb_state[0] *= 0.35
 
     # 2. Active Omission Learning ("Disappointment" Negative RPE, Tac1+ LHbL burst):
-    # When expected reward (v_expect > 0.20) coupled with active jaw strike (idx_bite)
-    # fails to yield a meal, LHbL fires a phasic negative-RPE burst
+    # When strong expected reward (v_expect > 0.30) coupled with active jaw strike (idx_bite)
+    # fails to yield a meal, LHbL fires a single phasic negative-RPE burst and extinguishes v_expect
     elif lhb_state is not None and len(lhb_state) >= 6 and 0 <= idx_lhb_lateral < num_neurons:
         bite_attempt = (0 <= idx_bite < num_neurons) and (activations[idx_bite] > 0.0 or inputs[idx_bite] > 0.35)
-        if bite_attempt and v_expect > 0.20 and pain_signal == 0.0:
+        if bite_attempt and v_expect > 0.30 and pain_signal == 0.0:
             omission_drive = min(1.5, p_lhb_omission_gain * v_expect * 1.25)
             inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], omission_drive)
-            lhb_state[0] *= 0.65
+            lhb_state[0] *= 0.20
 
     # 3. Active Avoidance Relief Signal (Suppression of LHbL -> VTA Safety Dopamine Pulse):
     # When predicted threat (t_expect > 0.30) is actively evaded without nociceptive impact,
@@ -4332,11 +4377,11 @@ def brain_step(
                 inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], 0.35 * med_signal)
 
     # 5. Disynaptic LHbL -> RMTg -> VTA Dopamine Shutdown (Gene 23: p_rmtg_brake):
-    # Phasic LHbL bursts excite GABAergic RMTg neurons to pause VTA dopamine (< 0.20),
-    # directly unlocking Section 4 eCB-LTD to prune unrewarded active synapses
+    # Phasic LHbL bursts (not calm ~10 Hz tonic pacemaking) excite GABAergic RMTg neurons
+    # to pause VTA dopamine (< 0.20), directly unlocking Section 4 eCB-LTD
     if 0 <= idx_lhb_lateral < num_neurons and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
         lat_act = max(activations[idx_lhb_lateral], max(0.0, inputs[idx_lhb_lateral]))
-        is_lat_bursting = (inputs[idx_lhb_lateral] > 0.20) or (activations[idx_lhb_lateral] > 0.0 and (calcium[idx_lhb_lateral] > 0.35 or h_t_lat > 0.45))
+        is_lat_bursting = (inputs[idx_lhb_lateral] > 0.25) or (activations[idx_lhb_lateral] > 0.0 and (calcium[idx_lhb_lateral] > 0.65 or h_t_lat > 0.45))
         if is_lat_bursting and lat_act > 0.0:
             burst_mult = 1.0 + (0.85 * h_t_lat) + (0.60 * calcium[idx_lhb_lateral])
             da_pause = p_rmtg_brake * 0.55 * lat_act * burst_mult
@@ -4433,6 +4478,94 @@ def brain_step(
             ambient_gaba[d] = 0.0
         if idx_amygdala_cea >= 0:
             activations[idx_amygdala_cea] = 1.0
+
+    # ====================================================================
+    # 1.97 LOCUS COERULEUS (LC-NE) UTILITY ARBITER (OFC/ACC) & CORT/Cx43 STATE
+    # ====================================================================
+    mean_da_lc = 0.0
+    forebrain_cnt_lc = 0
+    for d in range(num_domains):
+        if not motor_domain_mask[d]:
+            mean_da_lc += dopamine[d]
+            forebrain_cnt_lc += 1
+    if forebrain_cnt_lc > 0:
+        mean_da_lc /= float(forebrain_cnt_lc)
+    else:
+        for d in range(num_domains):
+            mean_da_lc += dopamine[d]
+        mean_da_lc /= float(max(1, num_domains))
+
+    lhb_omission_lc = 0.0
+    if 0 <= idx_lhb_lateral < num_neurons:
+        lhb_omission_lc = max(activations[idx_lhb_lateral], max(0.0, inputs[idx_lhb_lateral]))
+    lhb_dep_lc = lhb_state[3] if (lhb_state is not None and len(lhb_state) >= 6) else 0.0
+    cck_lc = satiety_cck[0] if satiety_cck is not None else 0.0
+
+    # Hunger safeguard: active reward/food proximity offsets hunger cost so foraging
+    # toward visible food remains in focused phasic exploitation rather than random drift.
+    eff_reward_lc = min(1.0, max(mean_da_lc * 0.85, sated_drive, cck_lc * 0.80))
+    unrewarded_hunger_lc = max(0.0, hunger_drive - eff_reward_lc)
+
+    ofc_util = max(0.0, min(1.0, (0.45 * min(1.0, mean_da_lc)) + (0.25 * min(1.0, v_expect)) + (0.20 * agency_level) + (0.10 * sated_drive)))
+    acc_util = max(0.0, min(1.0, (0.35 * pain_signal) + (0.25 * min(1.0, lhb_omission_lc)) + (0.25 * min(1.0, lhb_dep_lc * 0.60)) + (0.15 * unrewarded_hunger_lc) + (0.10 * min(1.0, t_expect))))
+    utility_u = max(-8.0, min(8.0, (3.20 * p_lc_phasic_gain * ofc_util) - (3.60 * acc_util) + 0.25))
+    target_p_phasic = 1.0 / (1.0 + math.exp(-utility_u))
+
+    has_lc_state = (lc_state is not None and len(lc_state) >= 10)
+    if has_lc_state:
+        lc_p_phasic = lc_state[4] + 0.25 * (target_p_phasic - lc_state[4])
+        lc_state[4] = lc_p_phasic
+        target_gain_g = 0.35 + (2.85 * lc_p_phasic)
+        lc_gain_g = lc_state[8] + 0.25 * (target_gain_g - lc_state[8])
+        lc_state[8] = lc_gain_g
+        lc_r_prev = max(0.0, lc_state[0])
+        lc_ca_soma = max(0.0, lc_state[1])
+        lc_girk_x = max(0.0, lc_state[2])
+        lc_girk_g = max(0.0, lc_state[3])
+        lc_u_stf = max(0.15, min(1.0, lc_state[5]))
+        lc_tect_int = max(0.0, lc_state[6])
+        lc_th_store = max(0.05, min(2.0, lc_state[7]))
+        lc_rem_off_recov = max(0.0, min(1.0, lc_state[9]))
+    else:
+        lc_p_phasic = target_p_phasic
+        lc_gain_g = 1.0
+        lc_r_prev = 0.88
+        lc_ca_soma = 0.15
+        lc_girk_x = 0.0
+        lc_girk_g = 0.0
+        lc_u_stf = 0.15
+        lc_tect_int = 0.0
+        lc_th_store = 1.0
+        lc_rem_off_recov = 0.0
+
+    base_cort_lc = max(0.0, min(1.0, (0.45 * pain_signal) + (0.45 * min(1.0, lhb_dep_lc * 0.65)) + (0.30 * cramp_drive)))
+    dom_i_cort = np.zeros(num_domains, dtype=np.float64)
+    for d in range(num_domains):
+        cort_mult_d = 1.25 if (is_amygdala_domain[d] or is_vis_domain[d]) else 0.65
+        dom_i_cort[d] = max(0.0, min(0.96, base_cort_lc * cort_mult_d * p_oct3_cort_sens))
+
+    tectal_pgi_drive = 0.0
+    tectal_urgent_dom = np.zeros(num_domains, dtype=np.int32)
+
+    stomach_ratio_lc = max(0.0, min(1.0, stomach[0] / max(1.0, max_stomach_val)))
+    glc_avail_lc = stomach_ratio_lc / (stomach_ratio_lc + 0.12)
+    dom_mean_ca = np.zeros(num_domains, dtype=np.float64)
+    dom_mean_waste = np.zeros(num_domains, dtype=np.float64)
+    for d in range(num_domains):
+        d_start_m = domain_offsets[d]
+        d_end_m = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
+        cnt_m = 0
+        ca_m = 0.0
+        w_m = 0.0
+        for k_m2 in range(d_start_m, d_end_m):
+            n_m2 = flat_domains[k_m2]
+            if 0 <= n_m2 < num_neurons and allowed_node_mask[n_m2] and neuron_health[n_m2] > 0.0:
+                cnt_m += 1
+                ca_m += calcium[n_m2]
+                w_m += metabolic_waste[n_m2]
+        if cnt_m > 0:
+            dom_mean_ca[d] = ca_m / float(cnt_m)
+            dom_mean_waste[d] = w_m / float(cnt_m)
 
     # ====================================================================
     # 1.98 TRIPARTITE ASTROCYTIC D-SERINE SHUTTLE, GLYT1 SINK & REGIONAL DAAO
@@ -4598,7 +4731,71 @@ def brain_step(
             dom_dser_syn_occ[d] = o_syn_d
             dom_bcm_theta[d] = max(0.06, min(0.42, 0.14 + (0.24 * (0.50 - o_syn_d)) + (0.12 * mean_y2_d)))
 
-# ====================================================================
+    # ====================================================================
+    # 1.99 NORADRENERGIC BETA2-AR GLYCOGENOLYSIS & BIPHASIC CX43 PHOSPHO-SWITCH
+    # ====================================================================
+    # - Acute phasic NE -> astrocytic beta2-AR -> cAMP/PKA -> glycogenolysis (L-lactate)
+    #   and PKA/Ezrin phosphorylation of Cx43 Ser365 (opens gap junctions & sterically shields Ser368).
+    # - Sustained alpha1-AR (Gq/PKC) + CORT/hypoxia/ROS dephosphorylates Ser365 (~180 frames),
+    #   unmasking PKC Ser368 and C-Src Tyr247 to close G_Cx43 and open leaky unopposed hemichannels.
+    has_cx43_b = (cx43_state is not None and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 4)
+    has_dopegal_b = (dopegal is not None and len(dopegal) >= num_domains)
+    for d in range(num_domains):
+        ne_d_pos = max(0.0, norepinephrine[d])
+        beta2_occ = (ne_d_pos * ne_d_pos) / ((ne_d_pos * ne_d_pos) + 0.20)
+        if domain_lactate is not None and beta2_occ > 0.08 and stomach[0] > 0.0:
+            lac_glyco = 0.018 * beta2_occ * glc_avail_lc * (0.45 + 0.55 * lc_p_phasic)
+            domain_lactate[d] = min(5.0, domain_lactate[d] + lac_glyco)
+            stomach[0] = max(0.0, stomach[0] - (0.04 * lac_glyco))
+
+        if has_cx43_b:
+            ser365 = cx43_state[d, 0]
+            ser368 = cx43_state[d, 1]
+            tyr247 = cx43_state[d, 2]
+            hemi_leak = cx43_state[d, 3]
+
+            alpha1_drive = (ne_d_pos * ne_d_pos) / ((ne_d_pos * ne_d_pos) + 0.72)
+            lac_d_cx = domain_lactate[d] if domain_lactate is not None else 1.5
+            hypo_stress = 1.0 if (stomach_ratio_lc < 0.15 or lac_d_cx < 0.40) else 0.0
+            dopegal_d = dopegal[d] if has_dopegal_b else 1.4
+            ros_stress = max(0.0, min(1.0, (max(0.0, dopegal_d - 4.0) / 4.0) + (0.50 * max(0.0, dom_mean_waste[d] - (0.50 * p_toxic_thresh)))))
+            ca_seiz_push = 0.35 if dom_mean_ca[d] > 1.25 else 0.0
+            overload_d = min(1.5, (alpha1_drive * (0.45 + 0.65 * dom_i_cort[d])) + (0.40 * hypo_stress) + (0.50 * ros_stress) + ca_seiz_push)
+
+            if overload_d < 0.55 and glc_avail_lc > 0.25:
+                ser365_target = min(1.0, 0.75 + (0.25 * beta2_occ) + (0.10 if is_nrem else 0.0))
+                ser365_rate = 0.030 * p_cx43_shield
+                ser365 = max(0.0, min(1.0, ser365 + (ser365_rate * (ser365_target - ser365))))
+            else:
+                dephos_rate = (0.0056 * overload_d) / max(0.35, p_cx43_shield)
+                ser365 = max(0.0, ser365 - dephos_rate)
+
+            shield_365 = max(0.0, min(1.0, (ser365 - 0.15) / 0.25))
+            if shield_365 < 1.0 and overload_d > 0.35:
+                pkc_push = (1.0 - shield_365) * min(1.0, alpha1_drive + (0.40 * dom_i_cort[d]) + (0.35 * hypo_stress))
+                csrc_push = (1.0 - shield_365) * min(1.0, ros_stress + (0.40 * dom_i_cort[d]) + (0.50 if dom_mean_ca[d] > 1.25 else 0.0))
+                ser368 = min(1.0, ser368 + (0.06 * pkc_push))
+                tyr247 = min(1.0, tyr247 + (0.05 * csrc_push))
+            else:
+                ser368 = max(0.0, ser368 * (0.88 if is_nrem else 0.94))
+                tyr247 = max(0.0, tyr247 * (0.90 if is_nrem else 0.95))
+
+            if ser365 < 0.35 and (ser368 > 0.30 or tyr247 > 0.30):
+                target_leak = min(1.0, (1.0 - shield_365) * max(ser368, tyr247))
+                hemi_leak = min(1.0, hemi_leak + (0.08 * max(0.0, target_leak - hemi_leak)))
+                if hemi_leak > 0.10:
+                    adenosine_pool[d] += 0.08 * hemi_leak
+                    if domain_lactate is not None:
+                        domain_lactate[d] = max(0.0, domain_lactate[d] - (0.008 * hemi_leak))
+            else:
+                hemi_leak = max(0.0, hemi_leak * 0.92)
+
+            cx43_state[d, 0] = ser365
+            cx43_state[d, 1] = ser368
+            cx43_state[d, 2] = tyr247
+            cx43_state[d, 3] = hemi_leak
+
+    # ====================================================================
     # 2. SHORT-TERM PLASTICITY & POTENTIATION (STP/STD)
     # ====================================================================
     signals.fill(0.0) 
@@ -4779,7 +4976,15 @@ def brain_step(
                 release_attempt *= shunt_eaat5
 
             actual_release = min(vesicles[i], release_attempt)
-            
+
+            # Presynaptic alpha2A-AR Gi/o heteroreceptor braking (inhibits CaV2 Prel under NE surge)
+            if not protected_nodes_mask[i] and b_type != 1 and b_type != 6 and b_type != 7 and b_type != 9:
+                ne_pre_ex = max(0.0, norepinephrine[d] - 0.25)
+                if ne_pre_ex > 0.0:
+                    a2_pre_occ = (ne_pre_ex * ne_pre_ex) / ((ne_pre_ex * ne_pre_ex) + 0.64)
+                    a2_pre_rel = max(0.55, 1.0 - (0.30 * p_alpha2_brake * a2_pre_occ))
+                    actual_release *= a2_pre_rel
+
             fatigue_penalty = max(0.2, 1.0 - (metabolic_waste[i] / p_toxic_thresh))
             signals[i] = (actual_release / max(1e-5, vesicle_depletion_rate)) * node_signs[i] * fatigue_penalty
             vesicles[i] -= actual_release
@@ -4905,7 +5110,13 @@ def brain_step(
                 valid_eyes += 1
 
     raw_retinal_light = (sum_light / valid_eyes) if valid_eyes > 0 else 0.0
-    ambient_irradiance = sun_intensity if sun_intensity >= 0.0 else raw_retinal_light
+    if sun_intensity >= 0.0:
+        if valid_eyes > 0 and raw_retinal_light > 0.0:
+            ambient_irradiance = min(1.0, raw_retinal_light * 1.6) if sun_intensity > 0.0 else 0.0
+        else:
+            ambient_irradiance = sun_intensity
+    else:
+        ambient_irradiance = raw_retinal_light
 
     # ipRGC Melanopsin Photic Integration (Slow time-constant filtering of shadow flickers):
     if iprgc_melanopsin is not None:
@@ -4914,12 +5125,21 @@ def brain_step(
     else:
         current_light = ambient_irradiance
 
-    tonic_serotonin = current_light * 0.30
     if current_light > 0.40:
-        target_phase = math.pi / 2.0
-        phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
-        circadian_phase[0] += phase_error * 0.01
+        # Photic entrainment during subjective night / twilight without pinning afternoon phase backward
+        if math.sin(circadian_phase[0]) < 0.35:
+            target_phase = math.pi / 2.0
+            phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
+            circadian_phase[0] = (circadian_phase[0] + phase_error * 0.01) % (2.0 * math.pi)
+    elif iprgc_melanopsin is not None and sun_intensity == 0.0 and current_light < 0.15:
+        # Sustained darkness after melanopsin decay entrains subjective day toward nocturnal phase
+        if math.sin(circadian_phase[0]) > 0.0:
+            target_phase = 1.5 * math.pi
+            phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
+            circadian_phase[0] = (circadian_phase[0] + phase_error * 0.02) % (2.0 * math.pi)
+
     scn_signal = max(0.0, math.sin(circadian_phase[0]))
+    tonic_serotonin = max(current_light, scn_signal) * 0.30
     if 0 <= idx_scn < num_neurons:
         inputs[idx_scn] = scn_signal
 
@@ -5007,8 +5227,10 @@ def brain_step(
         oxt_sahp_mod = (0.45 * oxytocin[d]) if (oxytocin is not None and (is_dg_domain[d] or b_type == 3 or b_type == 4)) else 0.0
         sahp_mod = max(0.25, 1.0 - (0.40 * eff_2a) - oxt_sahp_mod)
 
-        # AIS 5-HT1A Gi/o -> GIRK conductance suppresses spontaneous thermal/synaptic noise
-        noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier * max(0.25, 1.0 - (0.55 * eff_1a))
+        # AIS 5-HT1A Gi/o -> GIRK conductance suppresses spontaneous thermal/synaptic noise,
+        # while LC tonic exploration mode (1 - lc_p_phasic) widens exploratory behavioral entropy.
+        lc_noise_scale = (0.70 + (0.85 * (1.0 - lc_p_phasic))) if has_lc_state else 1.0
+        noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier * max(0.25, 1.0 - (0.55 * eff_1a)) * lc_noise_scale
         
         # Presynaptic A1 receptor dampening (Gi-coupled inhibition of cognitive transmission)
         a1_val = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
@@ -5026,20 +5248,20 @@ def brain_step(
         elif b_type == 6:
             # Superficial looming detector: inhibitory corollary discharge and cerebellar forward model
             # dampen self-motion optical slip while preserving external looming threats
-            signal_in = (inputs[i] + noise_val - inhibition - (0.40 * cd_suppression) - (0.45 * c_cb)) * a1_attenuation
+            signal_in = (inputs[i] + noise_val - dom_inhib[d] - (0.40 * cd_suppression) - (0.45 * c_cb)) * a1_attenuation
         elif b_type == 12:
             # Deep cerebellar nuclei comparator: cancels expected self-motion vestibular reafference
             signal_in = inputs[i] + noise_val - (0.50 * c_cb)
         elif is_sensory or is_lhb:
             # Primary Sensory, Interoceptive & Epithalamic Hub Transducers: Direct receptor potential
-            # and long-range afferent integration exempt from cortical global inhibition and baseline noise
+            # and long-range afferent integration exempt from cortical lateral inhibition and baseline noise
             signal_in = inputs[i]
         elif is_motor:
-            # Neuromuscular Alpha-Motoneuron Effectors: Exempt from cortical global inhibition,
+            # Neuromuscular Alpha-Motoneuron Effectors: Exempt from cortical lateral inhibition,
             # presynaptic A1 attenuation, and phantom baseline noise to prevent spontaneous resting twitches
             signal_in = inputs[i]
         else:
-            signal_in = (inputs[i] + noise_val - inhibition) * a1_attenuation
+            signal_in = (inputs[i] + noise_val - dom_inhib[d]) * a1_attenuation
         
         # Retrograde gas messenger (Nitric Oxide) modulation of incoming presynaptic release
         retrograde_gain = 1.0
@@ -5200,6 +5422,14 @@ def brain_step(
                 # Locomotor motoneurons: Saturating 5-HT1A AIS shunting (allosterically uncoupled by 5-HT2A during crisis escape)
                 signal_in = signal_in / (1.0 + (0.65 * o_5ht1a[d]))
 
+        # Aston-Jones / Cohen Adaptive LC Gain Control (g):
+        # Sharpens signal gain in associative / integrative cortex & hippocampus during phasic
+        # exploitation (g -> 3.2) and flattens contrast during tonic exploration (g -> 0.35),
+        # while shielding primary sensors, photoreceptors, CPG, tectal escape & motor hubs.
+        if has_lc_state and not is_sensory and not is_motor and not is_lhb and (b_type == 0 or b_type == 3 or b_type == 4):
+            lc_gain_mod = 0.72 + (0.28 * min(3.2, lc_gain_g))
+            signal_in *= lc_gain_mod
+
         # Record raw somatic driving current for population sparse coding audits
         signals_in[i] = signal_in
 
@@ -5329,7 +5559,9 @@ def brain_step(
                     # Lateral SC: High-gain prey feature detection
                     wfv_drive = signal_in * (1.0 + 0.5 * min(1.5, signal_in))
 
-            wfv_thresh = (p_act_thresh * 1.1) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
+            # Reciprocal LC^TH+ -> dmSC noradrenergic threat sensitization (Li et al., 2018)
+            sc_lc_sens = max(0.82, 1.0 - (0.15 * min(1.2, norepinephrine[d]))) if is_medial_sc else 1.0
+            wfv_thresh = ((p_act_thresh * 1.1) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate) * sc_lc_sens
             if wfv_drive > wfv_thresh:
                 next_activations[i] = 1.0
                 refractory_timers[i] = 1.0
@@ -5337,8 +5569,21 @@ def brain_step(
                 if not is_asleep:
                     adenosine_pool[d] += 0.04
                     if is_medial_sc:
-                        # Looming threat recruits locus coeruleus / norepinephrine arousal
-                        norepinephrine[d] = min(3.0, norepinephrine[d] + 0.02)
+                        # Weak, high-failure dmSC -> dPAG synapse (20.3% basal failure) with
+                        # Short-Term Facilitation (tau_STF = 15 frames) -> PGi -> LC relay.
+                        p_fail_tect = max(0.03, min(0.65, 0.203 * max(0.25, 1.0 - (0.65 * (lc_u_stf - 0.15))) * (1.0 + (0.30 * o_5ht1a[d]))))
+                        n_trials_tect = 1 if wfv_drive < (1.25 * wfv_thresh) else min(6, max(1, int(wfv_drive)))
+                        n_hits_tect = 0
+                        for _kt in range(n_trials_tect):
+                            if np.random.rand() >= p_fail_tect:
+                                n_hits_tect += 1
+                        if n_hits_tect > 0:
+                            lc_u_stf = min(1.0, 0.15 + ((lc_u_stf - 0.15) * 0.9355) + (0.35 * (1.0 - lc_u_stf)))
+                            tect_epsc = float(n_hits_tect) * 0.14 * lc_u_stf
+                            lc_tect_int = min(2.0, (lc_tect_int * 0.9817) + tect_epsc)
+                            if lc_tect_int > 0.045 or wfv_drive > (4.0 * wfv_thresh):
+                                tectal_pgi_drive += min(0.80, tect_epsc * 1.50)
+                                tectal_urgent_dom[d] = 1
                     else:
                         # Appetitive target salience triggers pre-reward dopamine anticipation
                         dopamine[d] = min(5.0, dopamine[d] + 0.02)
@@ -5377,8 +5622,9 @@ def brain_step(
                             # Facilitates jaw strike trigger during final approach
                             inputs[idx_bite] = max(inputs[idx_bite], 0.30)
                     else:
-                        # Medial escape burst accelerates flight arousal
-                        norepinephrine[d] = min(3.0, norepinephrine[d] + 0.05)
+                        # Medial escape burst recruits PGi -> LC emergency arousal
+                        tectal_pgi_drive += min(0.60, 0.25 * lc_u_stf)
+                        tectal_urgent_dom[d] = 1
             else:
                 next_activations[i] = 0.0
 
@@ -5445,8 +5691,8 @@ def brain_step(
                     refractory_timers[i] = 0.0
                     neuron_fatigue[i] = min(0.35, neuron_fatigue[i] + 0.03)
                 else:
-                    # Baseline Tonic Pacemaker Mode (~10-20 Hz)
-                    refractory_timers[i] = 2.0
+                    # Baseline Tonic Pacemaker Mode (~10 Hz at 60 FPS)
+                    refractory_timers[i] = 5.0
                     neuron_fatigue[i] = min(0.25, neuron_fatigue[i] + 0.01)
                 if not is_asleep:
                     adenosine_pool[d] += 0.03
@@ -5560,7 +5806,11 @@ def brain_step(
                 # Sensory, interoceptive, and alpha-motoneuron units rate-code via drive-modulated refractory intervals;
                 # Inhibitory interneurons transition to fast-spiking precision in adulthood.
                 if is_sensory:
-                    skip_frames = int(6.0 * (1.0 - min(1.0, signal_in)))
+                    # Stochastic dithered rate-coding preserves continuous stereo contrast across [0.05, 1.0]
+                    # without integer-bin dead zones (exact mean ISI = 1 + 6 * (1 - signal_in))
+                    raw_skip = 6.0 * (1.0 - min(1.0, max(0.0, signal_in)))
+                    base_skip = int(raw_skip)
+                    skip_frames = base_skip + (1 if np.random.rand() < (raw_skip - float(base_skip)) else 0)
                     refractory_timers[i] = float(skip_frames + 1) if skip_frames > 0 else 0.0
                 elif is_motor:
                     norm_drive = min(1.0, max(0.0, (signal_in - effective_thresh) / 0.90))
@@ -5810,7 +6060,11 @@ def brain_step(
                     effective_lr = (worm_lr * 0.05) * acetylcholine[d] * eff_lr_mult_d * abgc_mult * (1.0 + (0.65 * eff_2a_j))
                     
                     if eff_da > 0.05:
-                        ltp = eff_da * synaptic_tags[w_idx] * effective_lr
+                        lac_consol = 1.0
+                        if domain_lactate is not None:
+                            # Beta2-AR astrocytic L-lactate shifts NADH/NAD+ ratio to boost NMDAR LTP consolidation
+                            lac_consol = max(0.75, min(1.35, 1.0 + (0.18 * (domain_lactate[d] - 1.5))))
+                        ltp = eff_da * synaptic_tags[w_idx] * effective_lr * lac_consol
                         if ltp > 1e-7:
                             if w > 0: w += ltp
                             else: w -= ltp
@@ -6191,18 +6445,21 @@ def brain_step(
     mean_ne *= inv_num_domains
     mean_5ht *= inv_num_domains
 
+    # Pineal melatonin synthesis follows SCN dark phase continuously across wake and sleep
+    is_dark_phase = (scn_signal < 0.2) or (iprgc_melanopsin is not None and sun_intensity == 0.0 and current_light < 0.15)
+    if is_dark_phase:
+        melatonin[0] = min(1.0, melatonin[0] + 0.005)
+    else:
+        melatonin[0] = max(0.0, melatonin[0] - 0.02)
+
     if not is_asleep: 
         for d in range(num_domains):
             adenosine_pool[d] += 0.02
-
-        if scn_signal < 0.2:
-            melatonin[0] = min(1.0, melatonin[0] + 0.005)
-        else:
-            melatonin[0] = max(0.0, melatonin[0] - 0.02)
             
         circadian_relief = melatonin[0] * 30.0
         hunger_panic = orexin_level * 50.0
-        thermal_modifier = (avg_cold * 100.0) - (avg_hot * 30.0)
+        hypothermic_stress = max(0.0, avg_cold - 0.50) * 100.0 + (avg_cold * 10.0)
+        thermal_modifier = hypothermic_stress - (avg_hot * 30.0)
         
         # Histaminergic ARAS Wake Driver (TMN / HDC):
         # Sustains baseline cognitive arousal and resists premature sleep transitions.
@@ -6245,6 +6502,7 @@ def brain_step(
 
         if rem_ach is not None:
             rem_ach[0] = max(0.0, rem_ach[0] * 0.95)
+        lc_rem_off_recov = max(0.0, lc_rem_off_recov * 0.94)
 
     else: 
         type2_active = True
@@ -6252,25 +6510,27 @@ def brain_step(
         # Emergent Aminergic-Cholinergic REM Flip-Flop (Hobson-McCarley coupled limit cycle)
         if rem_ach is not None:
             mean_monoamines = (mean_ne + mean_5ht) * 0.5
+            effective_mono = mean_monoamines + (0.45 * lc_rem_off_recov if has_lc_state else 0.0)
 
             # REM-on disinhibition as monoamines decay
-            target_rem_ach = 1.0 / (1.0 + math.exp(15.0 * (mean_monoamines - 0.22)))
+            target_rem_ach = 1.0 / (1.0 + math.exp(15.0 * (effective_mono - 0.22)))
             rem_ach[0] += 0.08 * (target_rem_ach - rem_ach[0])
 
             if rem_ach[0] >= 0.50:
                 vlpo_state[0] = 2
                 is_nrem = False
                 is_rem = True
-                # Authentic Hobson-McCarley coupled limit cycle:
-                # REM cholinergic burst drives monoaminergic recovery (NE & 5-HT replenishment)
-                # As monoamines accumulate, they inhibit rem_ach, terminating the REM bout naturally
+                # Authentic Hobson-McCarley limit cycle with strict 0.0 Hz LC REM-off quiescence:
+                # LC stays completely silent in REM (no extracellular NE bump); DRN 5-HT & latent
+                # REM-off recovery accumulate to inhibit rem_ach and terminate the REM bout cleanly.
+                lc_rem_off_recov = min(1.0, lc_rem_off_recov + (0.022 * rem_ach[0]))
                 for d in range(num_domains):
-                    norepinephrine[d] = min(0.60, norepinephrine[d] + 0.020 * rem_ach[0])
                     serotonin[d] = min(0.60, serotonin[d] + 0.015 * rem_ach[0])
             else:
                 vlpo_state[0] = 1
                 is_nrem = True
                 is_rem = False
+                lc_rem_off_recov = max(0.0, lc_rem_off_recov * 0.94)
         else:
             if frames_lived % 200 < 150:
                 vlpo_state[0] = 1
@@ -6280,8 +6540,6 @@ def brain_step(
                 vlpo_state[0] = 2
                 is_nrem = False
                 is_rem = True
-        
-        melatonin[0] = max(0.0, melatonin[0] - 0.01)
         
         # Smooth sinusoidal infraslow noradrenergic vasomotor oscillations (~50 frames rhythm)
         # Drives coordinated vascular pumping through interstitial space during NREM sleep.
@@ -6306,6 +6564,7 @@ def brain_step(
                 ambient_gaba[d] = 0.0
             if rem_ach is not None:
                 rem_ach[0] = 0.0
+            lc_rem_off_recov = 0.0
             vlpo_state[0] = 0
             is_asleep = False
             is_nrem = False
@@ -6328,9 +6587,121 @@ def brain_step(
             # Chronic LHb hyperactivity recruits DRN GABAergic interneurons to clamp tonic 5-HT output
             eff_tonic_serotonin = tonic_serotonin * max(0.45, 1.0 - (0.35 * lhb_state[3]))
 
+    # --- Locus Coeruleus (LC-NE) Soma Firing, Alpha2A-GIRK Autoreceptor Brake & TH Store ---
+    cur_mean_ne = 0.0
+    mean_o_5ht2a = 0.0
+    mean_amb_gaba = 0.0
+    mean_dopegal = 1.4
+    for d_lc in range(num_domains):
+        cur_mean_ne += max(0.0, norepinephrine[d_lc])
+        mean_o_5ht2a += o_5ht2a[d_lc]
+        mean_amb_gaba += ambient_gaba[d_lc]
+    inv_nd_lc = 1.0 / float(max(1, num_domains))
+    cur_mean_ne *= inv_nd_lc
+    mean_o_5ht2a *= inv_nd_lc
+    mean_amb_gaba *= inv_nd_lc
+    if has_dopegal_b:
+        mean_dopegal = 0.0
+        for d_lc in range(num_domains):
+            mean_dopegal += dopegal[d_lc]
+        mean_dopegal *= inv_nd_lc
+
+    # 5-HT2A -> Raphe GABAergic & peri-LC GABA cross-brake on LC burst drive
+    ht2a_gaba_brake = max(0.25, 1.0 - (0.35 * min(1.5, mean_o_5ht2a)) - (0.30 * min(1.5, mean_amb_gaba)))
+    i_tonic_lc = (0.85 + (0.45 * orexin_level) + (0.25 * (1.0 - lc_p_phasic))) * max(0.35, 1.0 - (0.50 * melatonin[0]))
+    burst_urg = (1.60 * tectal_pgi_drive) + (1.80 * pain_signal)
+    burst_sal = (1.10 * max(0.0, cea_activity - 0.20) + (0.65 * lhb_omission_lc)) * (0.45 + (0.55 * lc_p_phasic))
+    i_burst_lc = burst_urg + burst_sal
+
+    # Somatodendritic [Ca2+]i (tau_Ca = 4.8 frames / 80 ms, M_Ca = 42.4 uM, [Ca]_high = 1.3 uM)
+    ca_target_lc = min(42.4, 0.12 + (0.28 * lc_r_prev) + (0.45 * min(3.0, i_burst_lc)))
+    lc_ca_soma = max(0.0, min(42.4, lc_ca_soma + ((ca_target_lc - lc_ca_soma) / 4.8)))
+    ca_hill_lc = (lc_ca_soma * lc_ca_soma) / ((lc_ca_soma * lc_ca_soma) + (1.30 * 1.30))
+
+    # Non-desensitizing alpha2A-AR -> GIRK (V_rev,K clamp: tau_rise = 6 frames, tau_decay = 24..240 frames)
+    alpha2_occ_lc = (cur_mean_ne * cur_mean_ne) / ((cur_mean_ne * cur_mean_ne) + 0.18)
+    girk_drive_lc = min(1.5, (alpha2_occ_lc + (0.35 * ca_hill_lc)) * p_alpha2_brake)
+    lc_girk_x += (girk_drive_lc - lc_girk_x) / 6.0
+    if lc_girk_x > lc_girk_g:
+        lc_girk_g += (lc_girk_x - lc_girk_g) / 6.0
+    else:
+        net_sat_lc = cur_mean_ne / (cur_mean_ne + 0.219)
+        sig_net_lc = 1.0 / (1.0 + math.exp(-10.0 * (net_sat_lc - 0.55)))
+        ca_prolong_lc = 1.0 / (1.0 + math.exp(-4.0 * (lc_ca_soma - 1.30)))
+        tau_girk_decay = 24.0 + (216.0 * max(sig_net_lc, 0.75 * ca_prolong_lc))
+        lc_girk_g += (lc_girk_x - lc_girk_g) / tau_girk_decay
+    lc_girk_g = max(0.0, lc_girk_g)
+
+    if is_rem:
+        lc_r_now = 0.0
+    elif is_nrem:
+        lc_r_now = 0.15 * max(0.0, 1.0 - (0.85 * lc_girk_g))
+    else:
+        lc_r_now = max(0.0, min(12.0, (i_tonic_lc + (i_burst_lc * ht2a_gaba_brake)) - (2.15 * lc_girk_g)))
+
+    # Tyrosine Hydroxylase (TH) synthesis & alpha2A ATP savings (inhibited by DOPEGAL > 6.0 uM)
+    th_inhib_dopegal = max(0.25, 1.0 - (0.25 * max(0.0, mean_dopegal - 6.0)))
+    girk_atp_save = max(0.25, 1.0 - (0.55 * min(1.2, lc_girk_g)))
+    if not is_rem and stomach[0] > 0.0 and lc_th_store < 1.25:
+        th_synth = 0.025 * glc_avail_lc * th_inhib_dopegal * girk_atp_save
+        lc_th_store = min(2.0, lc_th_store + th_synth)
+        stomach[0] = max(0.0, stomach[0] - (0.008 * th_synth))
+    lc_th_store = max(0.05, lc_th_store - (0.008 * lc_r_now))
+
+    # Decay tectal Short-Term Facilitation (tau_STF = 15 frames -> exp(-1/15)=0.9355) and 900 ms integrator (tau=54 -> 0.9817)
+    lc_u_stf = max(0.15, 0.15 + ((lc_u_stf - 0.15) * 0.9355))
+    lc_tect_int *= 0.9817
+
+    if has_lc_state:
+        lc_state[0] = lc_r_now
+        lc_state[1] = lc_ca_soma
+        lc_state[2] = lc_girk_x
+        lc_state[3] = lc_girk_g
+        lc_state[5] = lc_u_stf
+        lc_state[6] = lc_tect_int
+        lc_state[7] = lc_th_store
+        lc_state[9] = lc_rem_off_recov
+
+    mean_dopegal_post = 1.4
     for d in range(num_domains):
         dopamine[d] = max(0.0, dopamine[d] * 0.98)
-        norepinephrine[d] = max(0.0, norepinephrine[d] * 0.99)
+
+        # Locus Coeruleus Release + Dual NET (Km=0.219) / I_CORT-gated OCT3 (Km=2.52) Clearance
+        ne_pos = max(0.0, norepinephrine[d])
+        j_net = (0.036 * ne_pos) / (0.219 + ne_pos)
+        j_oct3 = (1.0 - dom_i_cort[d]) * ((0.18 * ne_pos) / (2.52 + ne_pos))
+        total_ne_clear = min(ne_pos, j_net + j_oct3)
+
+        if is_rem:
+            release_ne = 0.0
+        else:
+            r_eff_d = lc_r_now * min(1.30, 0.40 + (0.60 * lc_th_store))
+            urgent_dom_boost = 0.16 if tectal_urgent_dom[d] > 0 else (0.08 * tectal_pgi_drive if (is_amygdala_domain[d] or is_vis_domain[d]) else 0.0)
+            release_ne = (0.022 * r_eff_d) + urgent_dom_boost
+            if stomach[0] > 0.0:
+                # NET vesicular recycling lowers de novo TH ATP demand
+                de_novo_ne = max(0.0, release_ne - (j_net * 0.85))
+                stomach[0] = max(0.0, stomach[0] - (0.012 * de_novo_ne))
+
+        if has_lc_state:
+            # Recycled NET NE replenishes vesicular TH store fractionally
+            lc_state[7] = min(2.0, lc_state[7] + (0.12 * j_net * inv_nd_lc))
+
+        norepinephrine[d] = max(0.0, min(3.0, ne_pos - total_ne_clear + release_ne))
+
+        # Mitochondrial MAO-A -> DOPEGAL metabolic toxicity (basal ~1.4 uM, toxic > 6.0 uM)
+        if has_dopegal_b:
+            dop_d = max(1.0, dopegal[d])
+            vmat_spill = 0.15 + (0.60 * max(0.0, 1.0 - glc_avail_lc))
+            excess_ne_d = max(0.0, ne_pos - 0.15)
+            mao_prod = (0.045 * ne_pos * vmat_spill) + (0.22 * excess_ne_d)
+            aldh_eff = max(0.20, 1.0 - (0.18 * max(0.0, dop_d - 5.5)))
+            aldh_clear = 0.04 * aldh_eff * max(0.0, dop_d - 1.4)
+            dopegal[d] = max(1.0, min(15.0, dop_d + mao_prod - aldh_clear))
+            if d == 0:
+                mean_dopegal_post = dopegal[d]
+            else:
+                mean_dopegal_post += dopegal[d]
         
         if serotonin[d] > eff_tonic_serotonin:
             # Synaptic SERT reuptake + Cortical Layer V 5-HT2A -> DRN local GABA negative feedback loop:
@@ -6349,7 +6720,6 @@ def brain_step(
 
         dopamine[d] = min(5.0, dopamine[d])
         serotonin[d] = min(5.0, serotonin[d])
-        norepinephrine[d] = min(1.0, norepinephrine[d])
         
         acetylcholine[d] = max(0.0, acetylcholine[d] * 0.96)
         
@@ -6387,15 +6757,23 @@ def brain_step(
         if is_nrem:
             wash_multiplier = max(0.2, 0.95 - (norepinephrine[d] * 0.40))
             adenosine_pool[d] = max(0.0, adenosine_pool[d] - (1.0 + norepinephrine[d] * 2.0))
+            if has_dopegal_b and dopegal[d] > 1.4:
+                dopegal[d] = 1.4 + ((dopegal[d] - 1.4) * wash_multiplier)
         elif is_rem:
             wash_multiplier = 0.90
             adenosine_pool[d] = max(0.0, adenosine_pool[d] - 0.50)
-        
+            if has_dopegal_b and dopegal[d] > 1.4:
+                dopegal[d] = 1.4 + ((dopegal[d] - 1.4) * 0.90)
+
+        dopegal_tox_inj = 0.0
+        if has_dopegal_b and dopegal[d] > 6.0:
+            dopegal_tox_inj = 0.018 * min(3.0, dopegal[d] - 6.0)
+
         start = domain_offsets[d]
         end = domain_offsets[d+1] if d + 1 < len(domain_offsets) else len(flat_domains)
         for idx in range(start, end):
             i = flat_domains[idx]
-            metabolic_waste[i] *= wash_multiplier 
+            metabolic_waste[i] = (metabolic_waste[i] * wash_multiplier) + dopegal_tox_inj
 
     # ====================================================================
     # 10. STATE COMMIT & MOTOR ATONIA
@@ -7252,6 +7630,13 @@ class OrganismBlueprint:
         # Cerebellar card cells (UBC/GrC, Purkinje, DCN/VO, IO) are all projection-class neurons
         for i in range(self.legacy_base_neurons, self.num_neurons):
             self.neuron_type[i] = 1
+        # Superficial Superior Colliculus wide-field vertical (SC_WFV_LOOMING) output cells are
+        # long-range tectal projection neurons (tectobulbar/tectopontine tract -> GEN3 & AMYGDALA),
+        # applied post-RNG so legacy topology_rng draws across nodes 0..1023 remain 100% bit-identical.
+        id_sc_wfv_proj = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
+        for i in range(self.num_neurons):
+            if self.node_biophysics_type[i] == id_sc_wfv_proj:
+                self.neuron_type[i] = 1
 
         self.distance_buffer = self._build_distance_buffer(species_data)
 
@@ -7533,30 +7918,31 @@ class OrganismBlueprint:
 
     def _build_genome_bounds(self):
         """
-        Defines the 30-gene Unified Genome boundaries.
-        Indices 0..29:
+        Defines the 34-gene Unified Genome boundaries.
+        Indices 0..33:
           0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
           5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
          10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
          15: Neuro Demand   16: GABA Fear      17: Hunger Veto    18: Embryonic Dur  19: Juvenile Dur
          20: 2-AG Synth     21: MAGL Decay     22: LHb Omission   23: RMTg Brake     24: 5-HT1A Gain
          25: 5-HT2A Gain    26: Serine Shuttle 27: DAAO/GlyT1 Gate 28: CB Fwd Gain   29: CF LTD/EAAT4
+         30: LC Phasic Gain 31: Alpha2A-GIRK   32: OCT3 CORT Sens 33: Cx43 Ser365
         """
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00], dtype=np.float64)
+        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.40, 0.30, 0.20, 0.30], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
         mask = np.ones((self.num_neurons, self.num_neurons), dtype=np.float64)
         mask[np.ix_(self.sensory_and_cpg_nodes, self.motor_nodes)] = 0.0
         mask[np.ix_(self.reflex_sensors, self.motor_nodes)] = 1.0
-        mask[np.ix_(self.motor_nodes, self.sensory_and_cpg_nodes)] = 0.0
         mask[:, self.sensory_and_cpg_nodes] = 0.0
         np.fill_diagonal(mask, 0.0)
 
-        # Motor Actuator Isolation: Final efferent motor nodes cannot form direct recurrent synapses to other motor nodes
-        mask[np.ix_(self.motor_nodes, self.motor_nodes)] = 0.0
+        # Strict Efferent Motor Isolation: Final neuromuscular alpha-motoneurons (OUT_L/R/BITE) are pure output sinks
+        # and cannot form retrograde recurrent synapses back into interneurons, sensors, or other motor nodes.
+        mask[self.motor_nodes, :] = 0.0
 
         id_photo = PROFILE_MAP.get("ANALOG_PHOTORECEPTOR", 1)
         id_sac = PROFILE_MAP.get("SAC_DUAL_TRANSMITTER", 2)
@@ -7887,6 +8273,8 @@ class OrganismBlueprint:
                         if dom_name in self.named_domains:
                             nodes = self.named_domains[dom_name]
                             z_base = float(dom_cfg.get("z_base", dom_cfg.get("z", 1.0)))
+                            x_offset = float(dom_cfg.get("x_offset", 0.0))
+                            y_offset = float(dom_cfg.get("y_offset", 0.0))
                             cols = int(dom_cfg.get("cols", pins))
                             for k, n in enumerate(nodes):
                                 if 0 <= n < self.num_neurons:
@@ -7895,19 +8283,19 @@ class OrganismBlueprint:
                                     r = float(k // cols)
                                     z_layer = z_base + r
                                     if edge == "WEST":
-                                        self.node_coords_3d[n] = [0.0, c, z_layer]
-                                        self.node_slot_coords[n] = [0.0, c]
+                                        self.node_coords_3d[n] = [0.0 + x_offset, c + y_offset, z_layer]
+                                        self.node_slot_coords[n] = [0.0, c + y_offset]
                                     elif edge == "EAST":
-                                        self.node_coords_3d[n] = [float(pins - 1), c, z_layer]
-                                        self.node_slot_coords[n] = [float(pins - 1), c]
+                                        self.node_coords_3d[n] = [float(pins - 1) + x_offset, c + y_offset, z_layer]
+                                        self.node_slot_coords[n] = [float(pins - 1), c + y_offset]
                                     elif edge == "NORTH":
-                                        self.node_coords_3d[n] = [c, 0.0, z_layer]
-                                        self.node_slot_coords[n] = [c, 0.0]
+                                        self.node_coords_3d[n] = [c + x_offset, 0.0 + y_offset, z_layer]
+                                        self.node_slot_coords[n] = [c + x_offset, 0.0]
                                     elif edge == "SOUTH":
-                                        self.node_coords_3d[n] = [c, float(pins - 1), z_layer]
-                                        self.node_slot_coords[n] = [c, float(pins - 1)]
+                                        self.node_coords_3d[n] = [c + x_offset, float(pins - 1) + y_offset, z_layer]
+                                        self.node_slot_coords[n] = [c + x_offset, float(pins - 1)]
                                     else:
-                                        self.node_coords_3d[n] = [c, r, z_layer]
+                                        self.node_coords_3d[n] = [c + x_offset, r + y_offset, z_layer]
                                         self.node_slot_coords[n] = [c, r]
                 else:
                     # Single slot_pin architecture (v9)
@@ -8079,7 +8467,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 30-gene physiological alleles."""
+        """Returns descriptive human labels for the 34-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -8110,7 +8498,11 @@ class OrganismBlueprint:
             "Serine Shuttle Gain",
             "DAAO / GlyT1 Gate",
             "Cerebellar Forward Gain",
-            "Climbing Fiber LTD / EAAT4 Gate"
+            "Climbing Fiber LTD / EAAT4 Gate",
+            "LC Phasic Utility Gain",
+            "Alpha2A-GIRK Brake",
+            "OCT3 CORT Sensitivity",
+            "Cx43 Ser365 Shield"
         ]
         return gene_names
 
@@ -8147,9 +8539,8 @@ class EnvironmentBlueprint:
         
 
 
-        # CHANGED: Smell Falloff from 50.0 -> 300.0 so the gradient reaches across the map!
-        #We SHOULD really calculate Smell Falloff based on nostril spacing, reset to 12
-        self.env_params = np.array([12.0,15.0,20.0,100.0, cycle_speed, orbital_radius, base_temp, temp_amplitude], dtype=np.float64)
+        # Smell Falloff = 50.0 px (matches OrganismBlueprint default and maximizes stereo nostril L-R gradient across 30-300 px)
+        self.env_params = np.array([50.0,15.0,20.0,100.0, cycle_speed, orbital_radius, base_temp, temp_amplitude], dtype=np.float64)
 
 
 
@@ -8195,6 +8586,25 @@ ENABLE_DEEP_LOGGING = False
 # True  = Mini Stereoscopic Vision Retinotopic Calcium Map (2x 8x8 Grids)
 SHOW_VISION_HEATMAP = False
 SHOW_ISOMETRIC = True
+
+
+def is_cx43_bridge_open(env, blueprint, d1, d2):
+    """Returns True when the astrocytic Cx43 gap-junction bridge between d1 and d2 is conductive."""
+    if env is None:
+        return True
+    if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
+        return False
+    if hasattr(env, 'domain_calcium') and len(env.domain_calcium) > max(d1, d2):
+        seiz_thresh = getattr(blueprint, 'seizure_threshold', 1.5)
+        if env.domain_calcium[d1] > seiz_thresh or env.domain_calcium[d2] > seiz_thresh:
+            return False
+    if hasattr(env, 'cx43_state') and env.cx43_state is not None and env.cx43_state.shape[0] > max(d1, d2) and env.cx43_state.shape[1] >= 3:
+        g1 = max(0.0, min(1.0, env.cx43_state[d1, 0] * (1.0 - 0.85 * env.cx43_state[d1, 1]) * (1.0 - 0.85 * env.cx43_state[d1, 2])))
+        g2 = max(0.0, min(1.0, env.cx43_state[d2, 0] * (1.0 - 0.85 * env.cx43_state[d2, 1]) * (1.0 - 0.85 * env.cx43_state[d2, 2])))
+        return bool(min(g1, g2) > 0.10)
+    if hasattr(env, 'norepinephrine') and (env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5):
+        return False
+    return True
 ISO_ORBIT_ANGLE = 0
 ISO_SHOW_CARD_VIS_L = True
 ISO_SHOW_CARD_VIS_R = True
@@ -8216,7 +8626,7 @@ CHEM_MAXES = [5.0, 5.0, 1.0, 1.0]
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
-    parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-5).")
+    parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-6).")
     parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
     parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
     parser.add_argument('--three-panel', action='store_true', help="Start in Three-Panel Anatomical Display mode.")
@@ -8390,11 +8800,7 @@ def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, s
                     else:
                         pts_2d = [(r1["cx"], r1["cy"]), (r1["cx"], r2["cy"]), (r2["cx"], r2["cy"])]
 
-                is_open = True
-                if env.stomach[0] < (blueprint.max_stomach * 0.1):
-                    is_open = False
-                if env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5:
-                    is_open = False
+                is_open = is_cx43_bridge_open(env, blueprint, d1, d2)
                 
                 if is_open:
                     if env.vlpo_state[0] > 0:
@@ -8664,7 +9070,8 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
         elif hasattr(env.blueprint, 'idx_amygdala_cea') and i == env.blueprint.idx_amygdala_cea and env.activations[env.blueprint.idx_amygdala_cea] > env.physio_dna[10]: 
             base_color = (255, 100, 100) 
         elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
-            h_t_val = float(env.lhb_state[1]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 1 else 0.0
+            h_t_idx = 4 if i == idx_lhb_lat else 5
+            h_t_val = float(env.lhb_state[h_t_idx]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > h_t_idx else 0.0
             if activations[i] > 0.5 or env.inputs[i] > 0.25:
                 base_color = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
             elif env.inputs[i] < -0.1 or h_t_val > 0.45:
@@ -8834,13 +9241,13 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             ]
         elif card_edge == "WEST" or card in ("CARD_VIS_L", "VIS_L", "CARD_VISUAL"):
             pts = [
-                (0.0, min_y - pad, min_z - pad),
-                (0.0, max_y + pad, min_z - pad),
-                (0.0, max_y + pad, max_z + pad),
-                (0.0, min_y - pad, max_z + pad)
+                (cx_d, min_y - pad, min_z - pad),
+                (cx_d, max_y + pad, min_z - pad),
+                (cx_d, max_y + pad, max_z + pad),
+                (cx_d, min_y - pad, max_z + pad)
             ]
         elif card_edge == "EAST" or card in ("CARD_VIS_R", "VIS_R"):
-            x_edge = float(mb_w - 1)
+            x_edge = cx_d if abs(max_x - min_x) < 1e-4 else float(mb_w - 1)
             pts = [
                 (x_edge, min_y - pad, min_z - pad),
                 (x_edge, max_y + pad, min_z - pad),
@@ -8849,13 +9256,13 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             ]
         elif card_edge == "NORTH" or card in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE"):
             pts = [
-                (min_x - pad, 0.0, min_z - pad),
-                (max_x + pad, 0.0, min_z - pad),
-                (max_x + pad, 0.0, max_z + pad),
-                (min_x - pad, 0.0, max_z + pad)
+                (min_x - pad, cy_d, min_z - pad),
+                (max_x + pad, cy_d, min_z - pad),
+                (max_x + pad, cy_d, max_z + pad),
+                (min_x - pad, cy_d, max_z + pad)
             ]
         elif card_edge == "SOUTH":
-            y_edge = float(mb_h - 1)
+            y_edge = cy_d if abs(max_y - min_y) < 1e-4 else float(mb_h - 1)
             pts = [
                 (min_x - pad, y_edge, min_z - pad),
                 (max_x + pad, y_edge, min_z - pad),
@@ -8877,7 +9284,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             border_w = 1
 
         dom_lbl = dom_names[d_idx] if d_idx < len(dom_names) else f"D{d_idx}"
-        domain_polygons[d_idx] = (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl)
+        iso_depth = project_iso_point(cx_d, cy_d, cz_d)[2]
+        domain_polygons[d_idx] = (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl, card, iso_depth)
 
     # 2. Astrocyte Syncytium Gap Junction Conduits (Rendered BEHIND domain backdrops)
     if hasattr(blueprint, 'syncytium_adjacency'):
@@ -8929,16 +9337,29 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                             pts_3d = [(x_const, b1["cy"], b1["cz"]), (x_const, b2["cy"], b1["cz"]), (x_const, b2["cy"], b2["cz"])]
 
                     elif card1 in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE") and card1 == card2:
-                        # Routed along cognitive daughterboard X-Z axes
-                        y_const = b1["cy"]
-                        if ov_x_min <= ov_x_max:
-                            shared_x = (ov_x_min + ov_x_max) / 2.0
-                            pts_3d = [(shared_x, y_const, b1["cz"]), (shared_x, y_const, b2["cz"])]
-                        elif ov_z_min <= ov_z_max:
-                            shared_z = (ov_z_min + ov_z_max) / 2.0
-                            pts_3d = [(b1["cx"], y_const, shared_z), (b2["cx"], y_const, shared_z)]
+                        # Routed along cognitive daughterboard X-Z or inter-blade Y axes
+                        if abs(b1["cy"] - b2["cy"]) > 0.05:
+                            shared_x = (ov_x_min + ov_x_max) / 2.0 if ov_x_min <= ov_x_max else (b1["cx"] + b2["cx"]) / 2.0
+                            shared_z = (ov_z_min + ov_z_max) / 2.0 if ov_z_min <= ov_z_max else (b1["cz"] + b2["cz"]) / 2.0
+                            if abs(b1["cx"] - b2["cx"]) <= 0.1 and abs(b1["cz"] - b2["cz"]) <= 0.6:
+                                pts_3d = [(shared_x, b1["cy"], shared_z), (shared_x, b2["cy"], shared_z)]
+                            else:
+                                pts_3d = [
+                                    (b1["cx"], b1["cy"], b1["cz"]),
+                                    (shared_x, b1["cy"], shared_z),
+                                    (shared_x, b2["cy"], shared_z),
+                                    (b2["cx"], b2["cy"], b2["cz"]),
+                                ]
                         else:
-                            pts_3d = [(b1["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b2["cz"])]
+                            y_const = b1["cy"]
+                            if ov_x_min <= ov_x_max:
+                                shared_x = (ov_x_min + ov_x_max) / 2.0
+                                pts_3d = [(shared_x, y_const, b1["cz"]), (shared_x, y_const, b2["cz"])]
+                            elif ov_z_min <= ov_z_max:
+                                shared_z = (ov_z_min + ov_z_max) / 2.0
+                                pts_3d = [(b1["cx"], y_const, shared_z), (b2["cx"], y_const, shared_z)]
+                            else:
+                                pts_3d = [(b1["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b2["cz"])]
 
                     else:
                         # Inter-card or general 3D Manhattan route
@@ -8951,12 +9372,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
                     pts_2d = [project_iso_point(*pt)[:2] for pt in pts_3d]
 
-                    is_open = True
-                    if env is not None:
-                        if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
-                            is_open = False
-                        if hasattr(env, 'norepinephrine') and (env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5):
-                            is_open = False
+                    is_open = is_cx43_bridge_open(env, blueprint, d1, d2)
 
                     if is_open:
                         if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
@@ -8979,9 +9395,31 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                         for p in pts_2d:
                             pygame.draw.circle(surface, gj_col, p, cap_r)
 
-    # 3. Astrocyte Domains Backdrops (Rendered over gap junction conduits)
-    for d_idx, (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl) in domain_polygons.items():
-        pygame.draw.polygon(surface, domain_col, poly_2d)
+    def _blit_alpha_poly(target_surf, color_rgba, poly_pts):
+        if len(poly_pts) < 3:
+            return
+        sw, sh = target_surf.get_size()
+        xs = [p[0] for p in poly_pts]
+        ys = [p[1] for p in poly_pts]
+        x0 = max(0, int(min(xs)) - 1)
+        y0 = max(0, int(min(ys)) - 1)
+        x1 = min(sw, int(max(xs)) + 2)
+        y1 = min(sh, int(max(ys)) + 2)
+        w_p, h_p = x1 - x0, y1 - y0
+        if w_p <= 0 or h_p <= 0:
+            return
+        tmp = pygame.Surface((w_p, h_p), pygame.SRCALPHA)
+        shifted = [(px - x0, py - y0) for px, py in poly_pts]
+        pygame.draw.polygon(tmp, color_rgba, shifted)
+        target_surf.blit(tmp, (x0, y0))
+
+    # 3. Astrocyte Domains Backdrops (Rendered back-to-front over gap junction conduits)
+    sorted_domains = sorted(domain_polygons.values(), key=lambda item: item[9])
+    for poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl, dom_card, _iso_depth in sorted_domains:
+        if dom_card in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE"):
+            _blit_alpha_poly(surface, (domain_col[0], domain_col[1], domain_col[2], 150), poly_2d)
+        else:
+            pygame.draw.polygon(surface, domain_col, poly_2d)
         pygame.draw.polygon(surface, border_color, poly_2d, width=border_w)
 
         # Domain name tag badge on domain backdrop (Offset slightly above center)
@@ -9016,6 +9454,49 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             pygame.draw.rect(surface, pin_col, (pin_pt[0] - 2, pin_pt[1] - 2, 5, 5))
 
         if is_active:
+            if edge == "NORTH":
+                y_offsets = sorted({float(dc.get("y_offset", 0.0)) for dc in card_info.get("domains", {}).values()})
+                if len(y_offsets) > 1:
+                    y_min, y_max = y_offsets[0], y_offsets[-1]
+                    sorted_y = sorted(y_offsets, key=lambda yv: project_iso_point((pins - 1) / 2.0, yv, c_h / 2.0)[2])
+                    for yv in sorted_y:
+                        blade_pts = [(0, yv, 0), (pins - 1, yv, 0), (pins - 1, yv, c_h), (0, yv, c_h)]
+                        blade_poly = [project_iso_point(*pt)[:2] for pt in blade_pts]
+                        _blit_alpha_poly(surface, (25, 45, 65, 45), blade_poly)
+                        pygame.draw.polygon(surface, (65, 175, 215), blade_poly, width=1)
+                    for cx_tie, cz_tie in ((0, 0), (pins - 1, 0), (pins - 1, c_h), (0, c_h)):
+                        p_a = project_iso_point(cx_tie, y_min, cz_tie)[:2]
+                        p_b = project_iso_point(cx_tie, y_max, cz_tie)[:2]
+                        pygame.draw.line(surface, (55, 145, 185), p_a, p_b, 1)
+                    lbl_pos = project_iso_point((pins - 1) / 2.0, (y_min + y_max) / 2.0, c_h + 0.5)[:2]
+                    txt_s = font_mono.render(f"[3] {card_name}", True, (90, 210, 245))
+                    surface.blit(txt_s, (lbl_pos[0] - txt_s.get_width() // 2, lbl_pos[1] - 14))
+                    continue
+
+            if edge in ("WEST", "EAST"):
+                dom_cfgs = list(card_info.get("domains", {}).values())
+                x_base = 0.0 if edge == "WEST" else float(mb_w - 1)
+                x_offsets = sorted({x_base + float(dc.get("x_offset", 0.0)) for dc in dom_cfgs})
+                if len(x_offsets) > 1:
+                    y_min = min(float(dc.get("y_offset", 0.0)) for dc in dom_cfgs)
+                    y_max = max(float(dc.get("y_offset", 0.0)) + float(dc.get("cols", pins)) - 1.0 for dc in dom_cfgs)
+                    x_min, x_max = x_offsets[0], x_offsets[-1]
+                    sorted_x = sorted(x_offsets, key=lambda xv: project_iso_point(xv, (y_min + y_max) / 2.0, c_h / 2.0)[2])
+                    for xv in sorted_x:
+                        blade_pts = [(xv, y_min, 0), (xv, y_max, 0), (xv, y_max, c_h), (xv, y_min, c_h)]
+                        blade_poly = [project_iso_point(*pt)[:2] for pt in blade_pts]
+                        _blit_alpha_poly(surface, (25, 45, 65, 45), blade_poly)
+                        pygame.draw.polygon(surface, (65, 175, 215), blade_poly, width=1)
+                    for cy_tie, cz_tie in ((y_min, 0), (y_max, 0), (y_max, c_h), (y_min, c_h)):
+                        p_a = project_iso_point(x_min, cy_tie, cz_tie)[:2]
+                        p_b = project_iso_point(x_max, cy_tie, cz_tie)[:2]
+                        pygame.draw.line(surface, (55, 145, 185), p_a, p_b, 1)
+                    lbl_pos = project_iso_point((x_min + x_max) / 2.0, (y_min + y_max) / 2.0, c_h + 0.5)[:2]
+                    tag_num = "[1]" if edge == "WEST" else "[2]"
+                    txt_s = font_mono.render(f"{tag_num} {card_name}", True, (90, 210, 245))
+                    surface.blit(txt_s, (lbl_pos[0] - txt_s.get_width() // 2, lbl_pos[1] - 14))
+                    continue
+
             if edge == "WEST":
                 b_pts = [(0, 0, 0), (0, pins - 1, 0), (0, pins - 1, c_h), (0, 0, c_h)]
                 lbl_pos = project_iso_point(0, (pins - 1) / 2.0, c_h + 0.5)[:2]
@@ -9096,7 +9577,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
             base_color = (255, 100, 100)
         elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
-            h_t_val = float(env.lhb_state[1]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > 1) else 0.0
+            h_t_idx = 4 if i == idx_lhb_lat else 5
+            h_t_val = float(env.lhb_state[h_t_idx]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > h_t_idx) else 0.0
             if activations[i] > 0.5 or env_inputs[i] > 0.25:
                 base_color = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
             elif env_inputs[i] < -0.1 or h_t_val > 0.45:
@@ -9254,7 +9736,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     # Board configurations and bounding boxes (420 x 336 px each, or 850 x 802 px when Motherboard Only Zoomed)
     board_configs = {
         "CARD_VIS_L": {
-            "title": "[1] CARD_VIS_L (16x16) • RETINO-TECTAL",
+            "title": "[1] CARD_VIS_L (8x8x4) • RETINO-TECTAL",
             "badge": "WEST BUS (16-PIN)",
             "rect": pygame.Rect(25, 146, 420, 336),
             "accent": (80, 210, 245),
@@ -9263,7 +9745,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_VIS_L
         },
         "CARD_VIS_R": {
-            "title": "[2] CARD_VIS_R (16x16) • RETINO-TECTAL",
+            "title": "[2] CARD_VIS_R (8x8x4) • RETINO-TECTAL",
             "badge": "EAST BUS (16-PIN)",
             "rect": pygame.Rect(455, 146, 420, 336),
             "accent": (80, 210, 245),
@@ -9272,7 +9754,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_VIS_R
         },
         "CARD_COG_DG": {
-            "title": "[3] CARD_COG_DG (16x16) • HIPPOCAMPAL CORE",
+            "title": "[3] CARD_COG_DG (16x6x3) • HIPPOCAMPAL CORE",
             "badge": "NORTH BUS (16-PIN)",
             "rect": pygame.Rect(25, 492, 420, 336),
             "accent": (190, 130, 255),
@@ -9322,21 +9804,25 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         by = b_cfg["rect"].y
 
         if card == "CARD_VIS_L":
-            lc = n % 16
-            lr = n // 16
+            layer = n // 64
+            local = n % 64
+            lc = (layer % 2) * 8 + (local % 8)
+            lr = (layer // 2) * 8 + (local // 8)
         elif card == "CARD_VIS_R":
             off = n - 256
-            lc = off % 16
-            lr = off // 16
+            layer = off // 64
+            local = off % 64
+            lc = (layer % 2) * 8 + (local % 8)
+            lr = (layer // 2) * 8 + (local // 8)
         elif card == "CARD_COG_DG":
             if n >= 672:
                 off = n - 672
                 lc = off % 16
-                lr = off // 16
+                lr = 5 + (off // 16)
             elif n >= 592:
                 off = n - 592
                 lc = off % 16
-                lr = 6 + (off // 16)
+                lr = off // 16
             else:
                 off = n - 512
                 lc = off % 16
@@ -9502,12 +9988,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
                         else:
                             pts_2d = [(r1.centerx, r1.centery), (r1.centerx, r2.centery), (r2.centerx, r2.centery)]
 
-                    is_open = True
-                    if env is not None:
-                        if hasattr(env, 'stomach') and env.stomach[0] < (blueprint.max_stomach * 0.1):
-                            is_open = False
-                        if hasattr(env, 'norepinephrine') and (env.norepinephrine[d1] > 0.5 or env.norepinephrine[d2] > 0.5):
-                            is_open = False
+                    is_open = is_cx43_bridge_open(env, blueprint, d1, d2)
 
                     if is_open:
                         if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
@@ -9571,7 +10052,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
             base_col = (255, 100, 100)
         elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
-            h_t_val = float(env.lhb_state[1]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > 1) else 0.0
+            h_t_idx = 4 if i == idx_lhb_lat else 5
+            h_t_val = float(env.lhb_state[h_t_idx]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > h_t_idx) else 0.0
             if activations[i] > 0.5 or env_inputs[i] > 0.25:
                 base_col = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
             elif env_inputs[i] < -0.1 or h_t_val > 0.45:
@@ -9827,6 +10309,8 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         hunger_val = float(axon_cog[51]) if len(axon_cog) > 51 else max(0.0, 1.0 - stomach / max_stomach)
         fear_val = float(axon_cog[52]) if len(axon_cog) > 52 else float(sensory[15])
         sleep_pressure = float(axon_cog[53]) if len(axon_cog) > 53 else (0.8 if is_asleep else 0.2)
+        sun_int_shm = float(sensory[7]) if len(sensory) > 7 else (0.0 if is_asleep else 1.0)
+        scn_is_night = (sun_int_shm <= 0.001)
         bla_val = fear_val
         cea_val = fear_val * 0.9
         sated_val = max(0.0, min(1.0, stomach / max_stomach))
@@ -9929,12 +10413,16 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         sated_val = float(env.inputs[idx_sated]) if idx_sated >= 0 else max(0.0, min(1.0, stomach / max_stomach))
         bla_val = float(env.activations[idx_bla]) if idx_bla >= 0 else 0.0
         cea_val = float(env.activations[idx_cea]) if idx_cea >= 0 else 0.0
-        lhb_lat_val = float(env.activations[idx_lhb_lat]) if idx_lhb_lat >= 0 else 0.0
-        lhb_med_val = float(env.activations[idx_lhb_med]) if idx_lhb_med >= 0 else 0.0
+        lhb_lat_val = min(1.0, max(float(env.calcium[idx_lhb_lat]) / 1.2, max(0.0, float(env.inputs[idx_lhb_lat])))) if (idx_lhb_lat >= 0 and env.allowed_node_mask[idx_lhb_lat]) else 0.0
+        lhb_med_val = min(1.0, max(float(env.calcium[idx_lhb_med]) / 1.2, max(0.0, float(env.inputs[idx_lhb_med])))) if (idx_lhb_med >= 0 and env.allowed_node_mask[idx_lhb_med]) else 0.0
         lhb_expect = float(env.lhb_state[0]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 0 else 0.0
-        lhb_ht = float(env.lhb_state[1]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > 1 else 0.0
-        lhb_dom = int(blueprint.neuron_domain_map[idx_lhb_lat]) if (idx_lhb_lat >= 0 and hasattr(blueprint, 'neuron_domain_map')) else (8 if blueprint.num_domains > 8 else 0)
-        lhb_k_mm = float(env.domain_potassium[lhb_dom]) if hasattr(env, 'domain_potassium') and len(env.domain_potassium) > lhb_dom else 3.0
+        if hasattr(env, 'lhb_state') and len(env.lhb_state) >= 6:
+            med_unlocked = (idx_lhb_med >= 0 and env.allowed_node_mask[idx_lhb_med])
+            lhb_ht = float(max(env.lhb_state[4], env.lhb_state[5])) if med_unlocked else float(env.lhb_state[4])
+        else:
+            lhb_ht = 0.0
+        lhb_dom = int(env.node_to_domain[idx_lhb_lat]) if (idx_lhb_lat >= 0 and hasattr(env, 'node_to_domain') and idx_lhb_lat < len(env.node_to_domain)) else (8 if blueprint.num_domains > 8 else 0)
+        lhb_k_mm = float(env.domain_potassium[lhb_dom]) if hasattr(env, 'domain_potassium') and len(env.domain_potassium) > lhb_dom else 4.0
         mean_2ag = float(np.mean(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
         max_2ag = float(np.max(env.ecb_2ag)) if hasattr(env, 'ecb_2ag') else 0.0
         mean_ip3 = float(np.mean(env.domain_ip3)) if hasattr(env, 'domain_ip3') else 0.0
@@ -9952,6 +10440,11 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         occ_2a = min(1.5, g_2a * ((s_mean * s_mean) / ((s_mean * s_mean) + 1.8225)))
         occ_1a = min(1.5, g_1a * (s_mean / (s_mean + 0.22)) * max(0.20, 1.0 - (0.65 * occ_2a)))
         sleep_pressure = min(1.0, float(np.mean(env.adenosine_pool)) / 200.0)
+        scn_phase_val = float(env.circadian_phase[0]) if (hasattr(env, 'circadian_phase') and len(env.circadian_phase) > 0) else 0.0
+        scn_sig_disp = max(0.0, math.sin(scn_phase_val))
+        mel_disp = float(env.melatonin[0]) if (hasattr(env, 'melatonin') and len(env.melatonin) > 0) else 0.0
+        sun_int_env = float(getattr(env, 'sun_intensity', scn_sig_disp))
+        scn_is_night = (sun_int_env <= 0.001 and scn_sig_disp < 0.2) or (scn_sig_disp < 0.2 and mel_disp > 0.15)
         
         cpg_period = int(getattr(env, 'cpg_period', 16))
         cpg_phase = env.frames_lived * (2.0 * math.pi / float(cpg_period))
@@ -10053,7 +10546,7 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     draw_metric_bar(dash_surface, mid_x, 466, 250, 16, basket_gaba, 1.0, (255, 100, 160), f"Basket GABA Feedback: {basket_gaba*100:.1f}%")
     dash_surface.blit(sub_font.render("CIRCADIAN CLOCK & SLEEP GATE", True, (180, 215, 255)), (mid_x, 502))
     draw_metric_bar(dash_surface, mid_x, 526, 250, 16, sleep_pressure, 1.0, (100, 180, 255), f"Adenosine Somnogen: {sleep_pressure*100:.1f}%")
-    dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if sleep_pressure > 0.6 else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
+    dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if scn_is_night else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
 
     dash_surface.blit(sub_font.render("LIMBIC AFFECT, LHb ANTI-REWARD & GLIOTRANSMISSION", True, (180, 215, 255)), (r_x, 408))
     draw_metric_bar(dash_surface, r_x, 430, 290, 15, max(bla_val, cea_val), 1.0, (255, 90, 60), f"Amygdala BLA/CeA: {bla_val*100:.0f}% / {cea_val*100:.0f}%")
@@ -10075,6 +10568,13 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     cb_spe = max(env.cb_state[8], env.cb_state[9]) if (env is not None and hasattr(env, 'cb_state') and len(env.cb_state) >= 12) else 0.0
     cb_col = (100, 220, 255) if cb_mprop > 0.70 else ((255, 140, 80) if cb_mprop < 0.35 else (200, 200, 140))
     dash_surface.blit(small_font.render(f"CB Cancel:{cb_cancel:.2f} | M_prop:{cb_mprop:.2f} | SPE:{cb_spe:.2f} | W_BG:{cb_wbg:.2f}", True, cb_col), (r_x, 626))
+    lc_r_disp = float(env.lc_state[0]) if (env is not None and hasattr(env, 'lc_state') and len(env.lc_state) >= 10) else 0.0
+    lc_p_disp = float(env.lc_state[4]) if (env is not None and hasattr(env, 'lc_state') and len(env.lc_state) >= 10) else 0.5
+    lc_g_disp = float(env.lc_state[8]) if (env is not None and hasattr(env, 'lc_state') and len(env.lc_state) >= 10) else 1.0
+    dop_max = float(np.max(env.dopegal)) if (env is not None and hasattr(env, 'dopegal') and len(env.dopegal) > 0) else 1.4
+    lc_mode = "REM-OFF" if (env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] == 2) else ("PHASIC" if lc_p_disp >= 0.55 else "TONIC")
+    lc_col = (255, 110, 90) if dop_max > 6.0 else ((130, 230, 255) if lc_mode == "PHASIC" else ((180, 170, 255) if lc_mode == "REM-OFF" else (245, 210, 120)))
+    dash_surface.blit(small_font.render(f"LC:{lc_r_disp:.2f}Hz [{lc_mode}] g:{lc_g_disp:.2f} | DOPEGAL:{dop_max:.1f}uM", True, lc_col), (r_x, 644))
 
     # Panel 3: MOTOR HUB
     p3_rect = pygame.Rect(10, 674, width - 20, 296)
@@ -10685,7 +11185,7 @@ def acquire_lock():
         sys.exit(1)
 
 parser = argparse.ArgumentParser(description="Headless Evolutionary Trainer")
-parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to train (0-5).")
+parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to train (0-6).")
 parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON.")
 parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
 parser.add_argument('--screen-seeds', type=int, default=None, help="Audit N random seeds for Tier 0 viability and report leaderboard.")
@@ -10732,12 +11232,12 @@ def get_thread_worker_env():
     return env
 
 def evaluate_wrapper(dna):
-    """The 3-life triathlon. Pure zero-allocation amortized evaluation loop."""
+    """The 5-life triathlon. Pure zero-allocation amortized evaluation loop (Weismann barrier preserved)."""
     scores = []
     current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
     env = get_thread_worker_env()
     
-    for _ in range(3):
+    for _ in range(5):
         env.reset(dna=dna, starting_yolk=current_starting_yolk, curriculum_tier=TARGET_TIER)
         life_score = env.evaluate_life(diag_logger=diag_logger)
         scores.append(life_score)
@@ -10748,18 +11248,14 @@ def mutate_wrapper(dna):
     return mutate_dna(dna, blueprint, curriculum, TARGET_TIER)
 
 def load_wrapper():
-    gen, tar, stag, stack, node, nodes, edges, dna, tot, count = load_or_initialize_state(
-        lambda: generate_dna(blueprint, curriculum, TARGET_TIER, seed=LINEAGE_SEED), 
-        blueprint, 
-        curriculum, 
+    return load_or_initialize_state(
+        lambda: generate_dna(blueprint, curriculum, TARGET_TIER, seed=LINEAGE_SEED),
+        blueprint,
+        curriculum,
         TARGET_TIER,
-        seed=LINEAGE_SEED
+        seed=LINEAGE_SEED,
+        return_dict=True
     )
-    return {
-        'generation': gen, 'local_target_score': tar, 'local_stagnation_counter': stag,
-        'ancestry_stack': stack, 'current_node_id': node, 'dot_nodes': nodes,
-        'dot_edges': edges, 'best_dna': dna, 'lineage_total': tot, 'lineage_count': count
-    }
 
 def save_wrapper(state):
     save_and_log_state(
@@ -10767,12 +11263,19 @@ def save_wrapper(state):
         state['ancestry_stack'], state['current_node_id'], state['dot_nodes'],
         state['dot_edges'], state['best_dna'], state['lineage_total'],
         state['lineage_count'], TARGET_TIER,
-        seed=LINEAGE_SEED
+        seed=LINEAGE_SEED,
+        absolute_best_dna=state.get('absolute_best_dna'),
+        absolute_ceiling_score=state.get('absolute_ceiling_score'),
+        local_best_score=state.get('local_best_score'),
+        doom_counter=state.get('doom_counter', 0),
+        rollback_count=state.get('rollback_count', 0),
+        lineage_age=state.get('lineage_age', 0),
     )
     current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
+    batch_best = state.get('batch_best_score', state['local_target_score'])
     os.makedirs("history", exist_ok=True)
     with open(os.path.join("history", f"history_tier_{TARGET_TIER}.csv"), "a") as f:
-        f.write(f"{state['generation']},{state['local_target_score']},{state['local_target_score']},{current_avg}\n")
+        f.write(f"{state['generation']},{batch_best},{state['local_target_score']},{current_avg}\n")
 
 if __name__ == '__main__':
     mp.freeze_support()
@@ -11183,14 +11686,39 @@ class UniversalEvolutionEngine:
         lineage_total = state['lineage_total']
         lineage_count = state['lineage_count']
 
-        best_score = local_target_score
-        
-        # Initialize Absolute Vault & Doom Trackers
-        absolute_ceiling_score = local_target_score
-        absolute_best_dna = best_dna.copy()
-        doom_counter = 0
-        current_rollback_count = 0
-        lineage_age = 0
+        best_score = state.get('local_best_score', local_target_score)
+
+        # Earned Tier Vault & Doom Trackers (never seeded with unverified prior-tier hurdles)
+        raw_ceiling = state.get('absolute_ceiling_score', None)
+        absolute_ceiling_score = int(raw_ceiling) if raw_ceiling is not None else None
+        raw_abs_dna = state.get('absolute_best_dna', None)
+        absolute_best_dna = raw_abs_dna.copy() if raw_abs_dna is not None else best_dna.copy()
+        doom_counter = int(state.get('doom_counter', 0))
+        current_rollback_count = int(state.get('rollback_count', 0))
+        lineage_age = int(state.get('lineage_age', 0))
+
+        def persist_state(batch_best=None):
+            payload = {
+                'generation': generation,
+                'local_target_score': local_target_score,
+                'local_best_score': best_score,
+                'local_stagnation_counter': local_stagnation_counter,
+                'ancestry_stack': ancestry_stack,
+                'current_node_id': current_node_id,
+                'dot_nodes': dot_nodes,
+                'dot_edges': dot_edges,
+                'best_dna': best_dna,
+                'lineage_total': lineage_total,
+                'lineage_count': lineage_count,
+                'absolute_best_dna': absolute_best_dna,
+                'absolute_ceiling_score': absolute_ceiling_score,
+                'doom_counter': doom_counter,
+                'rollback_count': current_rollback_count,
+                'lineage_age': lineage_age,
+            }
+            if batch_best is not None:
+                payload['batch_best_score'] = batch_best
+            self.save_state_fn(payload)
 
         # Single-threaded JIT compilation warmup & validation
         print("⚙️ Warming up Neural & Physics Engine (Single-Threaded JIT Compilation)...")
@@ -11220,6 +11748,12 @@ class UniversalEvolutionEngine:
             print("💡 Hint: Check printed array bounds and diagnostic call parameters above.")
             raise e
 
+        if absolute_ceiling_score is None or absolute_ceiling_score <= 0:
+            absolute_ceiling_score = int(warmup_score)
+            absolute_best_dna = best_dna.copy()
+            if absolute_ceiling_score > 0:
+                persist_state(batch_best=warmup_score)
+
         # ThreadPoolExecutor is used because Numba operates with nogil=True.
         # ProcessPoolExecutor causes LLVM fork conflicts and BrokenProcessPool crashes.
         pool = ThreadPoolExecutor(max_workers=self.population_size)
@@ -11245,12 +11779,14 @@ class UniversalEvolutionEngine:
                 # 4. EVOLUTION LOGIC
                 # =========================================================
 
-                # Track Absolute Ceiling
+                # Track Absolute Ceiling (earned strictly on the active tier)
+                ceiling_broken = False
                 if batch_best_score > absolute_ceiling_score:
                     print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! New Absolute High: {batch_best_score}")
                     absolute_ceiling_score = batch_best_score
                     absolute_best_dna = batch_best_dna.copy()
                     doom_counter = 0
+                    ceiling_broken = True
                 else:
                     doom_counter += batch_size
 
@@ -11277,15 +11813,13 @@ class UniversalEvolutionEngine:
                     ancestry_stack.append((best_dna.copy(), current_node_id, prev_champ_avg, local_target_score, best_score, 0))
 
                     # Save state BEFORE zeroing the counters so telemetry captures actual averages
-                    self.save_state_fn({
-                        'generation': generation, 'local_target_score': local_target_score, 
-                        'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
-                        'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                        'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
-                    })
+                    persist_state(batch_best=batch_best_score)
 
                     lineage_total, lineage_count = 0.0, 0
                 else:
+                    if ceiling_broken:
+                        persist_state(batch_best=batch_best_score)
+
                     # Dynamically scale patience
                     scaled_local_patience = min(self.max_doom_patience, self.base_patience + (local_target_score // 100))
                     current_local_patience = scaled_local_patience * 2 if local_target_score > self.score_threshold else scaled_local_patience
@@ -11297,7 +11831,7 @@ class UniversalEvolutionEngine:
                 
                     # Catastrophic Failure Strike System (Scaled for Multicore Batches)
                     if local_target_score > 300 and batch_best_score < (local_target_score * 0.25):
-                        strike_mult = max(2.0, current_local_patience / 50.0)
+                        strike_mult = 2.0
                         local_stagnation_counter += batch_size * strike_mult
                     else:
                         local_stagnation_counter += batch_size
@@ -11308,12 +11842,7 @@ class UniversalEvolutionEngine:
                     if doom_counter > self.max_doom_patience:       
                         if self.hero_threshold and absolute_ceiling_score >= self.hero_threshold:
                             print("\n🌟 HERO INSTANTIATED! Saving final state and gracefully powering down cluster...")
-                            self.save_state_fn({
-                                'generation': generation, 'local_target_score': local_target_score, 
-                                'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
-                                'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                                'best_dna': absolute_best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
-                            })
+                            persist_state()
                             pool.shutdown(wait=False, cancel_futures=True)
                             sys.exit(0)
                             
@@ -11322,10 +11851,10 @@ class UniversalEvolutionEngine:
                         if len(ancestry_stack) < 4:
                             print(f"Gen {generation} | 🛡️ FOUNDATION PROTECTED. Puncturing the baseline hurdle!")
                             best_dna = foundation_dna.copy()
-                            new_hurdle = max(self.fitness_baseline, int(absolute_ceiling_score * 0.8))
+                            new_hurdle = max(self.fitness_baseline, int(local_target_score * 0.8))
                             current_node_id = f"root_puncture_{generation}"
                             dot_nodes.append(f'"{current_node_id}" [label="Hurdle Punctured\\nGen {generation}", fillcolor="orange"];')
-                            absolute_ceiling_score = local_target_score = best_score = new_hurdle
+                            local_target_score = best_score = new_hurdle
                             ancestry_stack.clear()
                             ancestry_stack.append((best_dna.copy(), current_node_id, 0.0, new_hurdle, new_hurdle, 0))
                         else:
@@ -11343,19 +11872,7 @@ class UniversalEvolutionEngine:
                             current_node_id = doom_node_id
 
                         local_stagnation_counter = doom_counter = current_rollback_count = 0
-                        
-                        self.save_state_fn({
-                            'generation': generation, 
-                            'local_target_score': local_target_score, 
-                            'local_stagnation_counter': local_stagnation_counter, 
-                            'ancestry_stack': ancestry_stack, 
-                            'current_node_id': current_node_id, 
-                            'dot_nodes': dot_nodes, 
-                            'dot_edges': dot_edges, 
-                            'best_dna': best_dna, 
-                            'lineage_total': lineage_total, 
-                            'lineage_count': lineage_count
-                        })
+                        persist_state()
                         lineage_total = lineage_count = lineage_age = 0
 
                     # EVENT B: LOCAL STAGNATION
@@ -11403,12 +11920,7 @@ class UniversalEvolutionEngine:
                             ancestry_stack.append((best_dna.copy(), current_node_id, popped_data[2], historical_target, historical_best, current_rollback_count))
                             
                             # Save state immediately on rollback
-                            self.save_state_fn({
-                                'generation': generation, 'local_target_score': local_target_score, 
-                                'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
-                                'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                                'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
-                            })
+                            persist_state()
                             lineage_total, lineage_count = 0.0, 0
                             rolled_back = True
                             break
@@ -11422,18 +11934,13 @@ class UniversalEvolutionEngine:
                             current_node_id = f"root_puncture_{generation}"
                             dot_nodes.append(f'"{current_node_id}" [label="Hurdle Punctured\\nGen {generation}", fillcolor="orange"];')
                             
-                            absolute_ceiling_score = local_target_score = best_score = new_hurdle
+                            local_target_score = best_score = new_hurdle
                             local_stagnation_counter = doom_counter = current_rollback_count = 0
                             
                             ancestry_stack.clear()
                             ancestry_stack.append((best_dna.copy(), current_node_id, 0.0, new_hurdle, new_hurdle, 0))
                             
-                            self.save_state_fn({
-                                'generation': generation, 'local_target_score': local_target_score, 
-                                'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
-                                'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                                'best_dna': best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
-                            })
+                            persist_state()
                             lineage_total = lineage_count = lineage_age = 0
 
                 generation += batch_size
@@ -11441,12 +11948,7 @@ class UniversalEvolutionEngine:
 
         except KeyboardInterrupt:
             print(f"\n🛑 SHUTDOWN SIGNAL RECEIVED. Saving peak champion (Score: {absolute_ceiling_score}) and closing workers...")
-            self.save_state_fn({
-                'generation': generation, 'local_target_score': absolute_ceiling_score, 
-                'local_stagnation_counter': local_stagnation_counter, 'ancestry_stack': ancestry_stack, 
-                'current_node_id': current_node_id, 'dot_nodes': dot_nodes, 'dot_edges': dot_edges, 
-                'best_dna': absolute_best_dna, 'lineage_total': lineage_total, 'lineage_count': lineage_count
-            })
+            persist_state()
             pool.shutdown(wait=False, cancel_futures=True)
             sys.exit(0)
 
@@ -11594,7 +12096,10 @@ def fast_physics_step(
     idx_oxytocin_pvn=-1,
     idx_smell_bots_l=-1,
     idx_smell_bots_r=-1,
-    iprgc_melanopsin=None
+    iprgc_melanopsin=None,
+    lc_state=None,
+    cx43_state=None,
+    dopegal=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -11607,9 +12112,11 @@ def fast_physics_step(
     temp_amplitude = env_params[7]
     ambient_temp = calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude)
     
-    # Radians in [0, 2*pi): brain_step computes scn_signal = max(0, sin(phase)), matching
-    # sun_intensity = max(0, sin(time_of_day)) (day = first half-cycle, night = second).
-    circadian_phase[0] = time_of_day % (2.0 * math.pi)
+    # Advance endogenous circadian pacemaker; brain_step entrains phase via RHT melanopsin.
+    if frames_lived == 0:
+        circadian_phase[0] = 0.0
+    else:
+        circadian_phase[0] = (circadian_phase[0] + cycle_speed) % (2.0 * math.pi)
     
     bird_attacking = step_predators(
         birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
@@ -11786,7 +12293,6 @@ def fast_physics_step(
                 bird_cue = inputs[b_node]
 
         prev_v_expect = lhb_state[0]
-        bite_effort = bite_power if has_bite_actuator else 0.0
         if meal_triggered:
             # Reward delivery inhibits LHbL & LHbM (VTA -> LHb GABAergic suppression)
             lhb_state[0] = prev_v_expect * 0.25
@@ -11795,16 +12301,18 @@ def fast_physics_step(
             if idx_lhb_medial >= 0:
                 inputs[idx_lhb_medial] = -0.45
         else:
-            # Active Omission Learning ("Disappointment" Negative RPE):
-            # Unrewarded jaw strike or sudden loss of strong expected food cue excites LHbL
-            is_omission = (prev_v_expect > 0.20 and bite_effort > 0.35) or (prev_v_expect > 0.45 and food_cue < 0.05)
-            if is_omission and spinothalamic_pain == 0.0:
+            # Sudden loss of a strong expected food plume excites LHbL (plume-disappearance omission);
+            # active jaw-bite omission is evaluated canonically once per tick inside brain_step().
+            plume_lost = (prev_v_expect > 0.45 and food_cue < 0.05)
+            if plume_lost and spinothalamic_pain == 0.0:
                 p_omission = physio_dna[22] if len(physio_dna) > 22 else 0.75
                 if idx_lhb_lateral >= 0 and allowed_node_mask[idx_lhb_lateral] and neuron_health[idx_lhb_lateral] > 0.0:
                     inputs[idx_lhb_lateral] = max(inputs[idx_lhb_lateral], min(1.5, p_omission * prev_v_expect * 1.25))
-                lhb_state[0] = (prev_v_expect * 0.65) + (0.08 * food_cue)
+                lhb_state[0] = prev_v_expect * 0.20
             else:
-                lhb_state[0] = min(1.0, (prev_v_expect * 0.96) + (0.08 * food_cue) + (0.05 * bite_effort))
+                # Build reward expectation strictly from salient proximal food cues (never from empty-air jaw chomping)
+                proximal_food = max(0.0, food_cue - 0.30)
+                lhb_state[0] = min(1.0, (prev_v_expect * 0.94) + (0.14 * proximal_food))
 
         threat_drive = max(bird_cue, spinothalamic_pain)
         lhb_state[1] = min(1.0, (lhb_state[1] * 0.96) + (0.15 * threat_drive))
@@ -11887,7 +12395,10 @@ def fast_physics_step(
         idx_touch_l,
         idx_touch_r,
         iprgc_melanopsin,
-        sun_intensity
+        sun_intensity,
+        lc_state,
+        cx43_state,
+        dopegal
     )
 
     if vlpo_state[0] == 1:
@@ -11895,7 +12406,7 @@ def fast_physics_step(
             worm_health[0] = min(100.0, worm_health[0] + 0.05)
             stomach[0] = max(0.0, stomach[0] - 0.1)
 
-    is_awake_motor = (vlpo_state[0] == 0)
+    is_awake_motor = (vlpo_state[0] == 0) and (frames_lived >= int(p_embryo))
     total_muscle_exertion = 0.0
     for idx in range(len(motor_nodes)):
         m_node = motor_nodes[idx]
@@ -12101,7 +12612,10 @@ def run_amortized_headless_kernel(
     idx_oxytocin_pvn=-1,
     idx_smell_bots_l=-1,
     idx_smell_bots_r=-1,
-    iprgc_melanopsin=None
+    iprgc_melanopsin=None,
+    lc_state=None,
+    cx43_state=None,
+    dopegal=None
 ):
     steps_executed = 0
     is_dead = False
@@ -12192,7 +12706,10 @@ def run_amortized_headless_kernel(
             idx_oxytocin_pvn,
             idx_smell_bots_l,
             idx_smell_bots_r,
-            iprgc_melanopsin
+            iprgc_melanopsin,
+            lc_state,
+            cx43_state,
+            dopegal
         )
 
         if meal_triggered:
@@ -12220,7 +12737,8 @@ def run_amortized_headless_kernel(
                 6,
                 domain_calcium, p_seiz_thresh,
                 domain_potassium, domain_lactate, domain_ip3,
-                domain_d_serine
+                domain_d_serine,
+                cx43_state
             )
 
         # Stage 1 Culmination: The Harrowing
@@ -12277,7 +12795,6 @@ def run_amortized_headless_kernel(
         if damage_taken > 0.0:
             pain_signal = min(1.0, damage_taken / 10.0)
             inputs[idx_pain_int] = pain_signal
-            norepinephrine[:] = np.minimum(2.0, norepinephrine + (pain_signal * 2.0))
             stomach[0] = max(0.0, stomach[0] - 4.0)
         else:
             inputs[idx_pain_int] = 0.0
@@ -12381,6 +12898,10 @@ class WormEnvironment:
         self.satiety_leptin = np.full(1, 0.5, dtype=np.float64)
         self.satiety_ghrelin = np.zeros(1, dtype=np.float64)
         self.a1_receptors = np.zeros(nd, dtype=np.float64)
+        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0], dtype=np.float64)
+        self.cx43_state = np.zeros((nd, 4), dtype=np.float64)
+        self.cx43_state[:, 0] = 0.75
+        self.dopegal = np.full(nd, 1.4, dtype=np.float64)
 
         anatomy = blueprint.raw_json.get("anatomy", {}).get("sensory", {})
         self.idx_eye_l = anatomy.get("EYE_L", 0)
@@ -12482,7 +13003,7 @@ class WormEnvironment:
                 self.foods_y[i] = max(15.0, min(self.env.height - 15.0, self.worm_y[0] + math.sin(angle) * dist))
 
         self.num_bots = 5
-        self.bots_active = np.ones(self.num_bots, dtype=np.bool_)
+        self.bots_active = np.full(self.num_bots, self.curriculum_tier >= 5, dtype=np.bool_)
         self.bots_x = np.random.uniform(50.0, self.env.width - 50.0, self.num_bots).astype(np.float64)
         self.bots_y = np.random.uniform(50.0, self.env.height - 50.0, self.num_bots).astype(np.float64)
         self.bots_vx = np.zeros(self.num_bots, dtype=np.float64)
@@ -12659,6 +13180,10 @@ class WormEnvironment:
         self.satiety_cck.fill(0.0)
         self.satiety_leptin.fill(0.5)
         self.satiety_ghrelin.fill(0.0)
+        self.lc_state[:] = [0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0]
+        self.cx43_state.fill(0.0)
+        self.cx43_state[:, 0] = 0.75
+        self.dopegal.fill(1.4)
 
         # Kinematics and spawn position
         self.worm_x[0] = self.spawn_x[0]
@@ -12710,7 +13235,7 @@ class WormEnvironment:
             self.birds_active.fill(False)
 
         # Proto-social bots
-        self.bots_active.fill(True)
+        self.bots_active.fill(self.curriculum_tier >= 5)
         self.bots_x[:] = np.random.uniform(50.0, self.env.width - 50.0, self.num_bots)
         self.bots_y[:] = np.random.uniform(50.0, self.env.height - 50.0, self.num_bots)
         self.bots_vx.fill(0.0)
@@ -12836,7 +13361,10 @@ class WormEnvironment:
                 getattr(self.blueprint, 'idx_oxytocin_pvn', -1),
                 getattr(self.blueprint, 'idx_smell_bots_l', -1),
                 getattr(self.blueprint, 'idx_smell_bots_r', -1),
-                self.iprgc_melanopsin
+                self.iprgc_melanopsin,
+                self.lc_state,
+                self.cx43_state,
+                self.dopegal
             )
 
             self.frames_lived += steps_done
@@ -13012,7 +13540,10 @@ class WormEnvironment:
             getattr(self.blueprint, 'idx_oxytocin_pvn', -1),
             getattr(self.blueprint, 'idx_smell_bots_l', -1),
             getattr(self.blueprint, 'idx_smell_bots_r', -1),
-            self.iprgc_melanopsin
+            self.iprgc_melanopsin,
+            self.lc_state,
+            self.cx43_state,
+            self.dopegal
         )
         
         # Update domain-level intracellular calcium for the Biophysical Fire Door
@@ -13030,7 +13561,8 @@ class WormEnvironment:
                 6,
                 self.domain_calcium, self.blueprint.seizure_threshold,
                 self.domain_potassium, self.domain_lactate, self.domain_ip3,
-                self.domain_d_serine
+                self.domain_d_serine,
+                self.cx43_state
             )
 
         # ====================================================================
@@ -13109,7 +13641,6 @@ class WormEnvironment:
         if damage_taken > 0:
             pain_signal = min(1.0, damage_taken / 10.0)
             self.inputs[self.blueprint.idx_pain_int] = pain_signal
-            self.norepinephrine[:] = np.minimum(2.0, self.norepinephrine + (pain_signal * 2.0))
             self.stomach[0] = max(0.0, self.stomach[0] - 4.0)
         else:
             self.inputs[self.blueprint.idx_pain_int] = 0.0
@@ -13432,6 +13963,7 @@ FILE: systems/state_manager.py
 
 import os
 import pickle
+import re
 import numpy as np
 
 from core.genetics import generate_dna, randomize_new_tier_nodes
@@ -13724,32 +14256,55 @@ def resolve_lineage_seed(tier, explicit_seed=None, species_path="species_org_v7_
         return seed
 
 
+def _write_champion_npz(tier_save_file, champ_score, champ_dna, seed=None):
+    """Atomically writes the tier's champion weights and earned score to .npz."""
+    if champ_dna is None:
+        return
+    save_tmp_file = f"{tier_save_file}.tmp.npz"
+    if seed is not None:
+        np.savez(save_tmp_file, time=int(champ_score), weights=champ_dna, seed=int(seed))
+    else:
+        np.savez(save_tmp_file, time=int(champ_score), weights=champ_dna)
+    os.replace(save_tmp_file, tier_save_file)
+
+
 def save_and_log_state(
-    generation, 
-    best_score, 
-    stag_counter, 
-    ancestry, 
-    node_id, 
-    nodes, 
-    edges, 
-    dna, 
-    lineage_total, 
-    lineage_count, 
+    generation,
+    best_score,
+    stag_counter,
+    ancestry,
+    node_id,
+    nodes,
+    edges,
+    dna,
+    lineage_total,
+    lineage_count,
     tier,
     local_target_score=None,
-    seed=None
+    seed=None,
+    absolute_best_dna=None,
+    absolute_ceiling_score=None,
+    local_best_score=None,
+    doom_counter=0,
+    rollback_count=0,
+    lineage_age=0,
 ):
     """
     Saves the DNA, the visual Graphviz tree, and full session memory atomically.
     Using temporary files with os.replace ensures interruptions (Ctrl+C) cannot
     leave truncated or unreadable checkpoints on disk.
+
+    `local_target_score` tracks the active branch's selection hurdle (which may
+    start at 75% of the prior tier's champion and step down via root punctures),
+    whereas `tier_{tier}_best.npz` strictly tracks the highest score actually
+    earned by an organism evaluated on `tier`.
     """
     os.makedirs(CHAMPIONS_DIR, exist_ok=True)
-    
+
     tier_dot_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_lineage.dot")
     tier_state_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_state.pkl")
     tier_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_best.npz")
-    
+
     # 1. Update Graphviz visual tree atomically
     dot_tmp_file = f"{tier_dot_file}.tmp"
     with open(dot_tmp_file, "w") as f:
@@ -13759,36 +14314,59 @@ def save_and_log_state(
         f.write("\n".join(edges) + "\n")
         f.write("}\n")
     os.replace(dot_tmp_file, tier_dot_file)
-        
-    # 2. Serialize evolutionary memory state
-    target_score_to_save = local_target_score if local_target_score is not None else best_score
+
+    # 2. Serialize evolutionary memory state (separating active search from earned vault)
+    target_score_to_save = int(local_target_score if local_target_score is not None else best_score)
+    local_best_to_save = int(local_best_score if local_best_score is not None else best_score)
+    earned_ceiling = int(absolute_ceiling_score) if absolute_ceiling_score is not None else None
     state = {
         'generation': generation,
-        'best_score': best_score,
+        'best_score': local_best_to_save,
         'local_target_score': target_score_to_save,
         'stagnation_counter': stag_counter,
         'ancestry_stack': ancestry,
         'current_node_id': node_id,
         'dot_nodes': nodes,
         'dot_edges': edges,
-        'lineage_total': lineage_total, 
+        'active_dna': dna,
+        'lineage_total': lineage_total,
         'lineage_count': lineage_count,
-        'seed': int(seed) if seed is not None else None
+        'seed': int(seed) if seed is not None else None,
+        'absolute_ceiling_score': earned_ceiling,
+        'doom_counter': int(doom_counter),
+        'rollback_count': int(rollback_count),
+        'lineage_age': int(lineage_age),
     }
-    
+
     state_tmp_file = f"{tier_state_file}.tmp"
     with open(state_tmp_file, "wb") as f:
         pickle.dump(state, f, protocol=pickle.HIGHEST_PROTOCOL)
     os.replace(state_tmp_file, tier_state_file)
-        
-    # 3. Save physical DNA (weights array + champion score)
-    if dna is not None:
-        save_tmp_file = f"{tier_save_file}.tmp.npz"
-        if seed is not None:
-            np.savez(save_tmp_file, time=best_score, weights=dna, seed=int(seed))
-        else:
-            np.savez(save_tmp_file, time=best_score, weights=dna)
-        os.replace(save_tmp_file, tier_save_file)
+
+    # 3. Save physical DNA for the highest score genuinely earned on this tier
+    if earned_ceiling is not None:
+        champ_score_to_save = earned_ceiling
+        champ_dna_to_save = absolute_best_dna if absolute_best_dna is not None else dna
+    else:
+        champ_score_to_save = int(best_score)
+        champ_dna_to_save = dna
+
+    if os.path.exists(tier_save_file) and champ_score_to_save > 0:
+        try:
+            with np.load(tier_save_file) as prev_npz:
+                prev_best_time = int(prev_npz['time']) if 'time' in prev_npz else 0
+                if (
+                    prev_best_time > champ_score_to_save
+                    and 'weights' in prev_npz
+                    and champ_dna_to_save is not None
+                    and len(prev_npz['weights']) == len(champ_dna_to_save)
+                ):
+                    champ_score_to_save = prev_best_time
+                    champ_dna_to_save = prev_npz['weights'].copy()
+        except Exception:
+            pass
+
+    _write_champion_npz(tier_save_file, champ_score_to_save, champ_dna_to_save, seed=seed)
 
 
 def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None):
@@ -13842,10 +14420,46 @@ def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None)
     return dna
 
 
-def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, seed=None):
+def _parse_legacy_dot_scores(dot_nodes):
+    """Extracts the initial tier hurdle and recorded champion scores from Graphviz labels."""
+    start_target = None
+    champ_scores_by_id = {}
+    start_re = re.compile(r'Tier \d+ Start(?:\\n|\n)Target (\d+)')
+    champ_re = re.compile(r'"(champ_[^"]+)"\s*\[label="Gen \d+(?:\\n|\n)Score (\d+)"')
+    for line in dot_nodes:
+        m_start = start_re.search(line)
+        if m_start:
+            start_target = int(m_start.group(1))
+        m_champ = champ_re.search(line)
+        if m_champ:
+            champ_scores_by_id[m_champ.group(1)] = int(m_champ.group(2))
+    return start_target, champ_scores_by_id
+
+
+def _upgrade_stack(ancestry_stack, blueprint, expected_len):
+    """Upgrades compatible ancestor DNA vectors in-place to the active blueprint length."""
+    valid_stack = []
+    for idx in range(len(ancestry_stack)):
+        entry = ancestry_stack[idx]
+        ancestry_stack[idx] = None  # Release reference so GC can reclaim old array immediately
+        anc_dna = _upgrade_physio_tail_if_compatible(entry[0], blueprint, expected_len)
+        if isinstance(anc_dna, np.ndarray) and len(anc_dna) == expected_len:
+            valid_stack.append((anc_dna,) + tuple(entry[1:]))
+    if len(valid_stack) != len(ancestry_stack):
+        print(f"🧹 Purged {len(ancestry_stack) - len(valid_stack)} legacy ancestors with schema mismatches.")
+    return valid_stack
+
+
+def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, seed=None, return_dict=False):
     tier_state_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_state.pkl")
     tier_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_best.npz")
-    best_score = 0
+    local_target_score = 0
+    local_best_score = 0
+    absolute_ceiling_score = 0
+    absolute_best_dna = None
+    doom_counter = 0
+    rollback_count = 0
+    lineage_age = 0
     if seed is None:
         seed = getattr(curriculum, 'seed', getattr(blueprint, 'topology_seed', getattr(blueprint, 'seed', None)))
 
@@ -13860,60 +14474,116 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
         current_node_id = state['current_node_id']
         dot_nodes = state['dot_nodes']
         dot_edges = state['dot_edges']
-        lineage_total = state.get('lineage_total', 0.0) 
+        lineage_total = state.get('lineage_total', 0.0)
         lineage_count = state.get('lineage_count', 0)
         if isinstance(state, dict) and 'seed' in state and state['seed'] is not None:
             seed = int(state['seed'])
-        
-        # 2. Load Physical DNA
-        data = np.load(tier_save_file)
-        best_dna = data['weights']
-        if 'seed' in data and data['seed'] is not None:
-            seed = int(data['seed'])
-        
-        # --- PHASE 3: LEGACY DNA UPGRADE ---
-        if len(best_dna) == 4099:
-            print(f"⚠️ Legacy DNA detected in Tier {tier}! Upgrading to Phase 3...")
-            best_dna = np.concatenate((best_dna, blueprint.physio_start[3:])) 
 
-        # Ensure champion DNA length matches active species blueprint (auto-upgrading newly added physio genes)
+        # 2. Load Physical Vault DNA (.npz)
+        with np.load(tier_save_file) as data:
+            npz_dna = data['weights'].copy()
+            npz_time = int(data['time']) if 'time' in data else 0
+            if 'seed' in data and data['seed'] is not None:
+                seed = int(data['seed'])
+
+        # --- PHASE 3: LEGACY DNA UPGRADE ---
+        if len(npz_dna) == 4099:
+            print(f"⚠️ Legacy DNA detected in Tier {tier}! Upgrading to Phase 3...")
+            npz_dna = np.concatenate((npz_dna, blueprint.physio_start[3:]))
+
         expected_dna = generate_dna_func()
-        best_dna = _upgrade_physio_tail_if_compatible(
-            best_dna, blueprint, len(expected_dna), label=f"Tier {tier} champion"
+        npz_dna = _upgrade_physio_tail_if_compatible(
+            npz_dna, blueprint, len(expected_dna), label=f"Tier {tier} champion"
         )
-        if len(best_dna) != len(expected_dna):
+        if len(npz_dna) != len(expected_dna):
             print(f"⚠️ Blueprint schema mismatch for Tier {tier}!")
-            print(f"   Loaded Champion DNA: {len(best_dna)} genes | Active Blueprint: {len(expected_dna)} genes")
+            print(f"   Loaded Champion DNA: {len(npz_dna)} genes | Active Blueprint: {len(expected_dna)} genes")
             print(f"🔄 Discarding incompatible champion and regenerating state for '{getattr(blueprint, 'json_path', 'active species')}'...")
             raise KeyError("Species blueprint schema mismatch")
 
-        # Ensure every ancestor on the stack matches current blueprint dimensions (upgrading physio tails if needed)
-        valid_stack = []
-        for idx in range(len(ancestry_stack)):
-            entry = ancestry_stack[idx]
-            ancestry_stack[idx] = None  # Release reference so GC can reclaim old array immediately
-            anc_dna = _upgrade_physio_tail_if_compatible(entry[0], blueprint, len(expected_dna))
-            if isinstance(anc_dna, np.ndarray) and len(anc_dna) == len(expected_dna):
-                valid_stack.append((anc_dna,) + tuple(entry[1:]))
-        if len(valid_stack) != len(ancestry_stack):
-            print(f"🧹 Purged {len(ancestry_stack) - len(valid_stack)} legacy ancestors with schema mismatches.")
-        ancestry_stack = valid_stack
+        ancestry_stack = _upgrade_stack(ancestry_stack, blueprint, len(expected_dna))
 
-        best_score = int(data['time'])
-        print(f"Resuming Tier {tier} Session! Gen {generation} | Node: {current_node_id} | Score: {best_score} | Seed: {seed}")
-        
+        # 3. Restore modern vs. legacy state, guarding against unearned inherited hurdles in .npz
+        has_modern_ceiling = ('absolute_ceiling_score' in state and state['absolute_ceiling_score'] is not None)
+        if has_modern_ceiling:
+            local_target_score = int(state.get('local_target_score', npz_time))
+            local_best_score = int(state.get('best_score', local_target_score))
+            absolute_ceiling_score = int(state['absolute_ceiling_score'])
+            doom_counter = int(state.get('doom_counter', 0))
+            rollback_count = int(state.get('rollback_count', 0))
+            lineage_age = int(state.get('lineage_age', 0))
+
+            active_cand = state.get('active_dna', None)
+            if isinstance(active_cand, np.ndarray):
+                active_cand = _upgrade_physio_tail_if_compatible(active_cand, blueprint, len(expected_dna))
+            if isinstance(active_cand, np.ndarray) and len(active_cand) == len(expected_dna):
+                best_dna = active_cand.copy()
+            elif len(ancestry_stack) > 0:
+                best_dna = ancestry_stack[-1][0].copy()
+            else:
+                best_dna = npz_dna.copy()
+
+            absolute_best_dna = npz_dna.copy() if absolute_ceiling_score > 0 else best_dna.copy()
+        else:
+            start_target, champ_scores_by_id = _parse_legacy_dot_scores(dot_nodes)
+            max_champ_score = max(champ_scores_by_id.values(), default=0)
+            npz_is_unearned_hurdle = (
+                start_target is not None
+                and npz_time == start_target
+                and max_champ_score < start_target
+            )
+
+            # Recover active branch target & DNA from ancestry_stack top when aligned or repairing Ctrl+C clobber
+            top = ancestry_stack[-1] if len(ancestry_stack) > 0 else None
+            if top is not None and (top[1] == current_node_id or npz_is_unearned_hurdle):
+                best_dna = top[0].copy()
+                current_node_id = top[1]
+                local_target_score = int(top[3])
+                local_best_score = int(top[4])
+                rollback_count = int(top[5]) if len(top) > 5 else 0
+            else:
+                local_target_score = int(state.get('local_target_score', npz_time))
+                local_best_score = int(state.get('best_score', local_target_score))
+                best_dna = top[0].copy() if top is not None else npz_dna.copy()
+
+            if npz_is_unearned_hurdle:
+                # Reconstruct the highest genuine Tier-N champion still on ancestry_stack
+                best_champ_dna = None
+                best_champ_score = 0
+                for entry in ancestry_stack:
+                    sc = champ_scores_by_id.get(entry[1], 0)
+                    if sc > best_champ_score:
+                        best_champ_score = sc
+                        best_champ_dna = entry[0].copy()
+                absolute_ceiling_score = best_champ_score
+                absolute_best_dna = best_champ_dna if best_champ_dna is not None else best_dna.copy()
+                _write_champion_npz(tier_save_file, absolute_ceiling_score, absolute_best_dna, seed=seed)
+                print(
+                    f"🔧 Reconciled legacy Tier {tier} .npz: replaced unearned hurdle ({npz_time}) "
+                    f"with earned checkpoint ({absolute_ceiling_score})."
+                )
+            else:
+                absolute_ceiling_score = npz_time
+                absolute_best_dna = npz_dna.copy()
+
+        print(
+            f"Resuming Tier {tier} Session! Gen {generation} | Node: {current_node_id} | "
+            f"Target: {local_target_score} | Earned Peak: {absolute_ceiling_score} | Seed: {seed}"
+        )
+
     except (FileNotFoundError, KeyError):
         print(f"No previous state found for Tier {tier}.")
-        
+
         # --- PHYLOGENETIC INHERITANCE ---
         if tier > 0:
             prev_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier - 1}_best.npz")
             if prev_save_file and os.path.exists(prev_save_file):
                 print(f"🧬 Inheriting foundational DNA from Tier {tier - 1} Champion!")
-                data = np.load(prev_save_file)
-                best_dna = data['weights']
-                if 'seed' in data and data['seed'] is not None:
-                    seed = int(data['seed'])
+                with np.load(prev_save_file) as data:
+                    best_dna = data['weights'].copy()
+                    previous_score = int(data['time']) if 'time' in data else 0
+                    if 'seed' in data and data['seed'] is not None:
+                        seed = int(data['seed'])
                 expected_dna = generate_dna_func()
                 best_dna = _upgrade_physio_tail_if_compatible(
                     best_dna, blueprint, len(expected_dna), label=f"Tier {tier - 1} ancestor"
@@ -13921,15 +14591,16 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
                 if len(best_dna) != len(expected_dna):
                     print(f"⚠️ Tier {tier - 1} champion connectome mismatch ({len(best_dna)} vs {len(expected_dna)}). Starting fresh with 0 hurdle.")
                     best_dna = expected_dna
-                    best_score = 0
+                    local_target_score = 0
+                    local_best_score = 0
                     current_node_id = f"t{tier}_start_0"
                     ancestry_stack = []
                 else:
                     best_dna = randomize_new_tier_nodes(best_dna, tier, blueprint, curriculum, seed=(seed + tier) if seed is not None else None)
-                    previous_score = int(data['time'])
                     baseline_hurdle = int(previous_score * 0.75)
                     print(f"⚖️ Setting Baseline Competency Hurdle to {baseline_hurdle} (75% of {previous_score})")
-                    best_score = baseline_hurdle
+                    local_target_score = baseline_hurdle
+                    local_best_score = baseline_hurdle
                     current_node_id = f"t{tier}_start_0"
                     ancestry_stack = [(best_dna.copy(), current_node_id, 0.0, baseline_hurdle, baseline_hurdle, 0)]
             else:
@@ -13937,23 +14608,64 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
         else:
             print(f"Generating fresh DNA for Tier 0 (lineage seed: {seed}).")
             best_dna = generate_dna(blueprint, curriculum, tier, seed=seed)
+            local_target_score = 0
+            local_best_score = 0
             current_node_id = f"t{tier}_start_0"
             ancestry_stack = []
+
+        # No organism has been evaluated on this tier yet; .npz starts at earned score 0.
+        absolute_ceiling_score = 0
+        absolute_best_dna = best_dna.copy()
 
         # Initialize fresh tree for this curriculum stage
         generation = 1
         stagnation_counter = 0
-        if best_score == 0:
+        if local_target_score == 0:
             dot_nodes = [f'"{current_node_id}" [label="Tier {tier} Start", fillcolor="lightblue"];']
         else:
-            dot_nodes = [f'"{current_node_id}" [label="Tier {tier} Start\\nTarget {best_score}", fillcolor="lightblue"];']
+            dot_nodes = [f'"{current_node_id}" [label="Tier {tier} Start\\nTarget {local_target_score}", fillcolor="lightblue"];']
         dot_edges = []
         lineage_total = 0.0
         lineage_count = 0
-        
-        save_and_log_state(generation, best_score, stagnation_counter, ancestry_stack, current_node_id, dot_nodes, dot_edges, best_dna, lineage_total, lineage_count, tier, seed=seed)
-        
-    return generation, best_score, stagnation_counter, ancestry_stack, current_node_id, dot_nodes, dot_edges, best_dna, lineage_total, lineage_count
+
+        save_and_log_state(
+            generation, local_target_score, stagnation_counter, ancestry_stack,
+            current_node_id, dot_nodes, dot_edges, best_dna, lineage_total,
+            lineage_count, tier,
+            local_target_score=local_target_score,
+            seed=seed,
+            absolute_best_dna=absolute_best_dna,
+            absolute_ceiling_score=absolute_ceiling_score,
+            local_best_score=local_best_score,
+            doom_counter=0,
+            rollback_count=0,
+            lineage_age=0,
+        )
+
+    if return_dict:
+        return {
+            'generation': generation,
+            'local_target_score': local_target_score,
+            'local_best_score': local_best_score,
+            'local_stagnation_counter': stagnation_counter,
+            'ancestry_stack': ancestry_stack,
+            'current_node_id': current_node_id,
+            'dot_nodes': dot_nodes,
+            'dot_edges': dot_edges,
+            'best_dna': best_dna,
+            'lineage_total': lineage_total,
+            'lineage_count': lineage_count,
+            'absolute_best_dna': absolute_best_dna,
+            'absolute_ceiling_score': absolute_ceiling_score,
+            'doom_counter': doom_counter,
+            'rollback_count': rollback_count,
+            'lineage_age': lineage_age,
+        }
+
+    return (
+        generation, local_target_score, stagnation_counter, ancestry_stack,
+        current_node_id, dot_nodes, dot_edges, best_dna, lineage_total, lineage_count
+    )
 
 
 ========================================
