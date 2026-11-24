@@ -305,13 +305,13 @@ class Curriculum:
         
         
 
-        # Tier 0: The Forager (Basic smell tracking, small radius)
+        # Tier 0: The Forager (Basic smell tracking, moderate radius to require real chemotaxis)
         self.tiers[0] = CurriculumTier(
             tier_id=0,
             name="PHASE 0: FORAGER",
             score_threshold=500,
             mutation_multiplier=1.0,
-            spawn_radius=150,
+            spawn_radius=225,
             unlocked_nodes=self._resolve_nodes(["SMELL_FOOD_L_1", "SMELL_FOOD_L_2", "SMELL_FOOD_R_1", "SMELL_FOOD_R_2", "OUT_L_1", "OUT_L_2", "OUT_R_1", "OUT_R_2", "OUT_BITE", "TOUCH_M_L", "TOUCH_M_R" ]) 
              + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.00, 0.30),
             spawn_predators=False,

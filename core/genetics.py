@@ -1,6 +1,47 @@
 # core/genetics.py
 import numpy as np
 
+# Curriculum tier at which each physiological gene's circuit first becomes active.
+# Genes with unlock_tier > target_tier stay locked at physio_start (zero neutral drift);
+# genes with unlock_tier == target_tier receive full debut-tier plasticity;
+# genes with unlock_tier < target_tier follow phylogenetic freezing (5% rate, 0.2x sigma).
+PHYSIO_GENE_UNLOCK_TIER = np.array([
+    0,  #  0: Hebbian Learning Rate
+    0,  #  1: Dopamine Decay Tax
+    1,  #  2: CPG Pacemaker (CPG_PACEMAKER unlocks Tier 1)
+    0,  #  3: Basal Metabolism
+    0,  #  4: Astrocyte Refill Cost
+    0,  #  5: Heal Multiplier
+    0,  #  6: Excitotox Damage
+    0,  #  7: GABA Start Threshold
+    0,  #  8: GABA Action Multiplier
+    0,  #  9: Apoptosis Threshold
+    0,  # 10: Activation Threshold
+    0,  # 11: Global Inhibition (GABA)
+    0,  # 12: Gasp Fuel Cost
+    0,  # 13: Gasp Action Cost
+    1,  # 14: Neurogenesis Prob (CORE1/2 neurogenesis unlocks Tier 1)
+    1,  # 15: Neurogenesis Demand (CORE1/2 neurogenesis unlocks Tier 1)
+    5,  # 16: GABA Fear Threshold (AMYGDALA_BLA/CEA unlock Tier 5)
+    4,  # 17: Hunger Fear Override (HUNGER_HYPOTHALAMUS unlocks Tier 4)
+    0,  # 18: Embryonic Stage Duration
+    0,  # 19: Juvenile Stage Duration
+    0,  # 20: 2-AG Synthesis Rate
+    0,  # 21: MAGL Clearance Rate
+    4,  # 22: LHb Omission Gain (LHB_LATERAL unlocks Tier 4)
+    4,  # 23: RMTg GABA Brake (LHB_LATERAL -> RMTg unlocks Tier 4)
+    0,  # 24: 5-HT1A Impulse Gain
+    0,  # 25: 5-HT2A Sensory/Plast Gain
+    0,  # 26: Serine Shuttle Gain
+    0,  # 27: DAAO / GlyT1 Gate
+    2,  # 28: Cerebellar Forward Gain (CARD_CB unlocks Tier 2)
+    2,  # 29: Climbing Fiber LTD / EAAT4 Gate (CARD_CB unlocks Tier 2)
+    0,  # 30: LC Phasic Utility Gain
+    0,  # 31: Alpha2A-GIRK Brake
+    0,  # 32: OCT3 CORT Sensitivity
+    0,  # 33: Cx43 Ser365 Shield
+], dtype=np.int32)
+
 # =====================================================================
 # --- 2. GENETICS (CREATION & MUTATION) ---
 # =====================================================================
@@ -253,21 +294,39 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     synapses_1d[pos_mask] = np.clip(synapses_1d[pos_mask], 0.0, 2.0)
     synapses_1d[neg_mask] = np.clip(synapses_1d[neg_mask], -2.0, 0.0)
 
-    # 5. MUTATE PHYSIOLOGY
-    # Preserve evolved systemic physiology in higher tiers via the same 5% gate and 0.2x impact
-    metabolic_chance = (mutation_rate * 2.0 * 0.05) if target_tier > 0 else (mutation_rate * 2.0)
-    physio_sigma = 0.01 if target_tier > 0 else 0.05
+    # 5. MUTATE PHYSIOLOGY (Tier-Gated Plasticity & physio_start Homeostatic Anchor)
+    # - Future-tier genes (unlock_tier > target_tier): locked at 0% mutation (zero neutral drift)
+    # - Debut-tier genes  (unlock_tier == target_tier): full plasticity (2x rate, sigma=0.05)
+    # - Prior-tier genes  (unlock_tier < target_tier): phylogenetic freezing (5% rate, sigma=0.01)
     num_physio = len(physio_dna)
-    physio_mask = np.random.rand(num_physio) < metabolic_chance
+    unlock_tiers = np.zeros(num_physio, dtype=np.int32)
+    n_mapped = min(num_physio, len(PHYSIO_GENE_UNLOCK_TIER))
+    unlock_tiers[:n_mapped] = PHYSIO_GENE_UNLOCK_TIER[:n_mapped]
 
-    gene_ranges = blueprint.physio_max - blueprint.physio_min
-    physio_dna += np.random.normal(0, physio_sigma, num_physio) * gene_ranges * physio_mask
+    is_debut_gene = (unlock_tiers == target_tier)
+    is_legacy_gene = (unlock_tiers < target_tier)
 
-    # Homeostatic pressure: applied ONLY to mutated genes
-    pull_strength = 0.01 if target_tier > 0 else 0.05
-    mid_point = (blueprint.physio_min + blueprint.physio_max) / 2.0
-    physio_dna -= (physio_dna - mid_point) * pull_strength * physio_mask
-    physio_dna = np.clip(physio_dna, blueprint.physio_min, blueprint.physio_max)
+    base_physio_chance = mutation_rate * 2.0
+    gene_chances = np.where(
+        is_debut_gene,
+        base_physio_chance,
+        np.where(is_legacy_gene, base_physio_chance * 0.05, 0.0)
+    )
+    physio_sigma = np.where(is_debut_gene, 0.05, np.where(is_legacy_gene, 0.01, 0.0))
+    pull_strength = np.where(is_debut_gene, 0.05, np.where(is_legacy_gene, 0.01, 0.0))
+
+    physio_mask = np.random.rand(num_physio) < gene_chances
+    gene_ranges = blueprint.physio_max[:num_physio] - blueprint.physio_min[:num_physio]
+    physio_dna += np.random.normal(0.0, 1.0, num_physio) * physio_sigma * gene_ranges * physio_mask
+
+    # Homeostatic pressure: anchor mutated genes toward biological baseline (physio_start)
+    # instead of skewed arithmetic midpoints (physio_min + physio_max) / 2.
+    if hasattr(blueprint, 'physio_start') and len(blueprint.physio_start) >= num_physio:
+        homeostatic_anchor = blueprint.physio_start[:num_physio]
+    else:
+        homeostatic_anchor = (blueprint.physio_min[:num_physio] + blueprint.physio_max[:num_physio]) / 2.0
+    physio_dna -= (physio_dna - homeostatic_anchor) * pull_strength * physio_mask
+    physio_dna = np.clip(physio_dna, blueprint.physio_min[:num_physio], blueprint.physio_max[:num_physio])
 
     # --- PHASE 2: SANITIZATION (Apply Masks) ---
     brain_matrix = synapses_1d.reshape((blueprint.num_neurons, blueprint.num_neurons))
