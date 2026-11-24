@@ -36,7 +36,8 @@ def _dna_with_tag(tag_val, length=12):
 
 
 def _make_engine(state_dict, scores_by_call, mutate_fn=None, base_patience=8,
-                 max_doom_patience=20, hero_threshold=25000, score_threshold=2000):
+                 max_doom_patience=20, hero_threshold=25000, score_threshold=2000,
+                 confirm_evaluate_fn=None, calibrate_initial_hurdle=True):
     """Builds a UniversalEvolutionEngine backed by deterministic scripted scores."""
     saved_history = []
     call_idx = {'i': 0}
@@ -72,6 +73,8 @@ def _make_engine(state_dict, scores_by_call, mutate_fn=None, base_patience=8,
         max_doom_patience=max_doom_patience,
         hero_threshold=hero_threshold,
         score_threshold=score_threshold,
+        confirm_evaluate_fn=confirm_evaluate_fn,
+        calibrate_initial_hurdle=calibrate_initial_hurdle,
     )
     return engine, saved_history
 
@@ -154,6 +157,7 @@ def test_doomsday_resets_on_post_puncture_highs_and_blocks_fake_hero_exit(tmp_pa
         max_doom_patience=12,  # Tight doom patience so it WOULD exit/doom if 27837 stayed stuck
         hero_threshold=25000,  # 27837 >= 25000 would falsely fire HERO EXIT if ceiling wasn't decoupled!
         score_threshold=2000,
+        calibrate_initial_hurdle=False,
     )
     # With base_patience=4, scaled patience at 27837 is min(12, 4+278)*2 = 24
     # Wait: make base_patience=2, max_doom_patience=2 so patience=4 -> punctures happen in 1-2 batches!
@@ -346,3 +350,98 @@ def test_legacy_unearned_hurdle_reconciliation(tmp_path, monkeypatch):
     with np.load(os.path.join(tmp_path, "tier_4_best.npz")) as d:
         assert int(d["time"]) == 15733
         assert np.array_equal(d["weights"], dna_c2)
+
+
+def test_initial_hurdle_calibrates_to_warmup_score():
+    """Fresh tier start calibrates inflated inherited hurdle down to warmup * 1.05 immediately."""
+    seed_dna = _dna_with_tag(3.0)
+    state_init = {
+        "generation": 1,
+        "local_target_score": 43945,
+        "local_best_score": 43945,
+        "local_stagnation_counter": 0,
+        "ancestry_stack": [(seed_dna.copy(), "t1_start_0", 0.0, 43945, 43945, 0)],
+        "current_node_id": "t1_start_0",
+        "dot_nodes": ['"t1_start_0" [label="Tier 1 Start\\nTarget 43945", fillcolor="lightblue"];'],
+        "dot_edges": [],
+        "best_dna": seed_dna.copy(),
+        "lineage_total": 0.0,
+        "lineage_count": 0,
+        "absolute_ceiling_score": 0,
+    }
+
+    # Warmup=9500 -> calibrated hurdle=int(9500*1.05)=9975; first child 10500 immediately accepted!
+    scores = [9500, 10500, 8000, 8000, 8000]
+    engine, saved = _make_engine(
+        state_init,
+        scores,
+        base_patience=20,
+        max_doom_patience=100,
+        hero_threshold=21000,
+        score_threshold=1000,
+        calibrate_initial_hurdle=True,
+    )
+    with pytest.raises(_StopSimulation):
+        engine.run()
+
+    # First save is warmup with calibrated hurdle 9975, second save accepts champ_1 (10500)
+    assert saved[0]["local_target_score"] == int(9500 * 1.05)
+    assert "Target 9975" in saved[0]["dot_nodes"][0]
+    assert saved[1]["current_node_id"] == "champ_1"
+    assert saved[1]["absolute_ceiling_score"] == 10500
+
+
+def test_ceiling_confirmation_rejects_fluke_and_accepts_verified_high():
+    """Ceiling-breaker confirmation rejects 5-life egg flukes so they cannot poison vault or trigger HERO."""
+    seed_dna = _dna_with_tag(4.0)
+    state_init = {
+        "generation": 1,
+        "local_target_score": 15000,
+        "local_best_score": 15000,
+        "local_stagnation_counter": 0,
+        "ancestry_stack": [(seed_dna.copy(), "t1_start_0", 0.0, 15000, 15000, 0)],
+        "current_node_id": "t1_start_0",
+        "dot_nodes": ['"t1_start_0" [label="Tier 1 Start\\nTarget 15000", fillcolor="lightblue"];'],
+        "dot_edges": [],
+        "best_dna": seed_dna.copy(),
+        "lineage_total": 0.0,
+        "lineage_count": 0,
+        "absolute_ceiling_score": 0,
+    }
+
+    # Warmup uses confirm_fn -> 12000 (calibrates hurdle to 12600).
+    # Batch 1: raw fluke 37402 (> 12000 & >= hero 21000) -> confirm returns 11808 (REJECTED!)
+    # Batch 2: genuine 25000 -> confirm returns 24200 (ACCEPTED! Ceiling=24200, doom resets to 0)
+    # Batch 3-5: plateau 10000 -> doom exceeds 8 -> HERO INSTANTIATED with verified 24200!
+    confirm_responses = [12000, 11808, 24200]
+    confirm_idx = {"i": 0}
+
+    def confirm_fn(dna):
+        val = confirm_responses[confirm_idx["i"]]
+        confirm_idx["i"] += 1
+        return val
+
+    batch_scores = (
+        [37402, 9000, 9000, 9000]  # Batch 1: fluke
+        + [25000, 9000, 9000, 9000]  # Batch 2: real breakthrough
+        + [10000] * 12               # Batches 3-5: trigger doom > 8 -> HERO exit
+    )
+    engine, saved = _make_engine(
+        state_init,
+        batch_scores,
+        base_patience=100,
+        max_doom_patience=8,
+        hero_threshold=21000,
+        score_threshold=10**9,
+        confirm_evaluate_fn=confirm_fn,
+        calibrate_initial_hurdle=True,
+    )
+    with pytest.raises(SystemExit) as exc:
+        engine.run()
+
+    assert exc.value.code == 0
+    assert confirm_idx["i"] == 3
+    # The 37402 fluke must NEVER appear as a saved ceiling or champion
+    assert all(s["absolute_ceiling_score"] != 37402 for s in saved)
+    assert saved[-1]["absolute_ceiling_score"] == 24200
+    assert any(s["current_node_id"] == "champ_5" and s["absolute_ceiling_score"] == 24200 for s in saved)

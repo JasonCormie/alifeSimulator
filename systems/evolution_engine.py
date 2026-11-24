@@ -2,6 +2,7 @@ import multiprocessing as mp
 from concurrent.futures import ThreadPoolExecutor
 import sys
 import os
+import re
 import faulthandler
 import traceback
 import numpy as np
@@ -16,12 +17,15 @@ faulthandler.enable()
 class UniversalEvolutionEngine:
     def __init__(self, evaluate_fn, mutate_fn, load_state_fn, save_state_fn, 
                  population_size=None, fitness_baseline=200, base_patience=10, 
-                 max_doom_patience=1000, hero_threshold=None, score_threshold=0):
+                 max_doom_patience=1000, hero_threshold=None, score_threshold=0,
+                 confirm_evaluate_fn=None, calibrate_initial_hurdle=True):
         # Injected Domain Functions
         self.evaluate_fn = evaluate_fn
         self.mutate_fn = mutate_fn
         self.load_state_fn = load_state_fn
         self.save_state_fn = save_state_fn
+        self.confirm_evaluate_fn = confirm_evaluate_fn
+        self.calibrate_initial_hurdle = calibrate_initial_hurdle
         
         # Engine Hyperparameters (saturates 100% of logical CPU cores by default)
         self.population_size = population_size or max(1, mp.cpu_count())
@@ -440,12 +444,36 @@ class UniversalEvolutionEngine:
             raise e
 
         try:
-            warmup_score = self.evaluate_fn(best_dna)
+            warmup_eval = self.confirm_evaluate_fn if self.confirm_evaluate_fn is not None else self.evaluate_fn
+            warmup_score = int(warmup_eval(best_dna))
             print(f"✅ Numba C-Engine compiled successfully! (Baseline Warmup Score: {warmup_score})")
         except Exception as e:
             print(f"❌ Initial JIT warmup evaluation failed: {e}")
             print("💡 Hint: Check printed array bounds and diagnostic call parameters above.")
             raise e
+
+        is_fresh_tier_start = (
+            self.calibrate_initial_hurdle
+            and generation <= 1
+            and (absolute_ceiling_score is None or absolute_ceiling_score <= 0)
+            and str(current_node_id).endswith("_start_0")
+            and local_target_score > 0
+        )
+        if is_fresh_tier_start:
+            calibrated_hurdle = min(local_target_score, max(self.fitness_baseline, int(warmup_score * 1.05)))
+            if calibrated_hurdle < local_target_score:
+                print(f"🎯 Calibrated initial hurdle from {local_target_score} -> {calibrated_hurdle} (Warmup: {warmup_score})")
+                local_target_score = calibrated_hurdle
+                best_score = calibrated_hurdle
+                if len(ancestry_stack) > 0 and ancestry_stack[-1][1] == current_node_id:
+                    top = ancestry_stack[-1]
+                    ancestry_stack[-1] = (
+                        top[0], top[1], top[2],
+                        calibrated_hurdle, calibrated_hurdle,
+                        top[5] if len(top) > 5 else 0
+                    )
+                if len(dot_nodes) > 0 and current_node_id in dot_nodes[0]:
+                    dot_nodes[0] = re.sub(r'Target \d+', f'Target {calibrated_hurdle}', dot_nodes[0])
 
         if absolute_ceiling_score is None or absolute_ceiling_score <= 0:
             absolute_ceiling_score = int(warmup_score)
@@ -479,31 +507,47 @@ class UniversalEvolutionEngine:
                 # =========================================================
 
                 # Track Absolute Ceiling (earned strictly on the active tier)
+                # When a candidate beats the ceiling, confirm via higher-confidence evaluation
+                # (when configured) before latching the vault, resetting doom, or qualifying for HERO.
                 ceiling_broken = False
+                effective_best_score = batch_best_score
                 if batch_best_score > absolute_ceiling_score:
-                    print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! New Absolute High: {batch_best_score}")
-                    absolute_ceiling_score = batch_best_score
-                    absolute_best_dna = batch_best_dna.copy()
-                    doom_counter = 0
-                    ceiling_broken = True
+                    if self.confirm_evaluate_fn is not None:
+                        confirmed_score = int(self.confirm_evaluate_fn(batch_best_dna))
+                        effective_best_score = confirmed_score
+                        if confirmed_score > absolute_ceiling_score:
+                            print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! Verified High: {confirmed_score} (Raw: {batch_best_score})")
+                            absolute_ceiling_score = confirmed_score
+                            absolute_best_dna = batch_best_dna.copy()
+                            doom_counter = 0
+                            ceiling_broken = True
+                        else:
+                            print(f"Gen {generation} | 🔍 Ceiling fluke rejected: Raw {batch_best_score} -> Verified {confirmed_score} (Ceiling: {absolute_ceiling_score})")
+                            doom_counter += batch_size
+                    else:
+                        print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! New Absolute High: {batch_best_score}")
+                        absolute_ceiling_score = batch_best_score
+                        absolute_best_dna = batch_best_dna.copy()
+                        doom_counter = 0
+                        ceiling_broken = True
                 else:
                     doom_counter += batch_size
 
                 # Check Local Target Improvement (New Champion)
-                if batch_best_score > local_target_score:
-                    local_target_score = int(local_target_score + ((batch_best_score - local_target_score) / 2.0))
+                if effective_best_score > local_target_score:
+                    local_target_score = int(local_target_score + ((effective_best_score - local_target_score) / 2.0))
                     
-                    if batch_best_score > best_score:
-                        best_score = batch_best_score
+                    if effective_best_score > best_score:
+                        best_score = effective_best_score
                         
                     best_dna = batch_best_dna.copy()
                     local_stagnation_counter = 0
                     prev_champ_avg = lineage_total / lineage_count if lineage_count > 0 else 0
                     
-                    print(f"Gen {generation} | *** SCORE: {batch_best_score} | EMA Target: {local_target_score} | Era Avg: {int(prev_champ_avg)} ***")
+                    print(f"Gen {generation} | *** SCORE: {effective_best_score} | EMA Target: {local_target_score} | Era Avg: {int(prev_champ_avg)} ***")
                 
                     new_node_id = f"champ_{generation}"
-                    dot_nodes.append(f'"{new_node_id}" [label="Gen {generation}\\nScore {batch_best_score}", fillcolor="lightgreen"];')
+                    dot_nodes.append(f'"{new_node_id}" [label="Gen {generation}\\nScore {effective_best_score}", fillcolor="lightgreen"];')
                     dot_edges.append(f'"{current_node_id}" -> "{new_node_id}";')
                     current_node_id = new_node_id
                     
@@ -512,12 +556,12 @@ class UniversalEvolutionEngine:
                     ancestry_stack.append((best_dna.copy(), current_node_id, prev_champ_avg, local_target_score, best_score, 0))
 
                     # Save state BEFORE zeroing the counters so telemetry captures actual averages
-                    persist_state(batch_best=batch_best_score)
+                    persist_state(batch_best=effective_best_score)
 
                     lineage_total, lineage_count = 0.0, 0
                 else:
                     if ceiling_broken:
-                        persist_state(batch_best=batch_best_score)
+                        persist_state(batch_best=effective_best_score)
 
                     # Dynamically scale patience
                     scaled_local_patience = min(self.max_doom_patience, self.base_patience + (local_target_score // 100))
@@ -529,13 +573,13 @@ class UniversalEvolutionEngine:
                     current_avg = int(lineage_total / lineage_count) if lineage_count > 0 else 0
                 
                     # Catastrophic Failure Strike System (Scaled for Multicore Batches)
-                    if local_target_score > 300 and batch_best_score < (local_target_score * 0.25):
+                    if local_target_score > 300 and effective_best_score < (local_target_score * 0.25):
                         strike_mult = 2.0
                         local_stagnation_counter += batch_size * strike_mult
                     else:
                         local_stagnation_counter += batch_size
                 
-                    print(f"Gen {generation} (Age {lineage_age}) | Best: {batch_best_score} (Target {local_target_score}) | Stag: {local_stagnation_counter:.2f}/{current_local_patience} | Doom: {doom_counter}/{self.max_doom_patience} | Era Avg: {current_avg}")
+                    print(f"Gen {generation} (Age {lineage_age}) | Best: {effective_best_score} (Target {local_target_score}) | Stag: {local_stagnation_counter:.2f}/{current_local_patience} | Doom: {doom_counter}/{self.max_doom_patience} | Era Avg: {current_avg}")
                 
                     # EVENT A: LINEAGE DOOMED
                     if doom_counter > self.max_doom_patience:       

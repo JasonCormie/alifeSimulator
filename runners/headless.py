@@ -81,18 +81,22 @@ def get_thread_worker_env():
         _worker_thread_storage.env = env
     return env
 
-def evaluate_wrapper(dna):
-    """The 5-life triathlon. Pure zero-allocation amortized evaluation loop (Weismann barrier preserved)."""
+def evaluate_wrapper(dna, num_lives=5):
+    """The 5-life triathlon (or larger confirmation panel). Pure zero-allocation amortized evaluation loop."""
     scores = []
     current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
     env = get_thread_worker_env()
     
-    for _ in range(5):
+    for _ in range(num_lives):
         env.reset(dna=dna, starting_yolk=current_starting_yolk, curriculum_tier=TARGET_TIER)
         life_score = env.evaluate_life(diag_logger=diag_logger)
         scores.append(life_score)
 
     return int(statistics.median(scores))
+
+def confirm_evaluate_wrapper(dna):
+    """High-confidence 15-life confirmation panel to prevent one-off egg flukes from latching ceiling/HERO."""
+    return evaluate_wrapper(dna, num_lives=15)
 
 def mutate_wrapper(dna):
     return mutate_dna(dna, blueprint, curriculum, TARGET_TIER)
@@ -140,6 +144,8 @@ if __name__ == '__main__':
         base_patience=active_tier.base_patience,
         max_doom_patience=active_tier.stagnation_patience,
         hero_threshold=active_tier.hero_threshold,
-        score_threshold=curriculum.get_tier(TARGET_TIER).score_threshold
+        score_threshold=curriculum.get_tier(TARGET_TIER).score_threshold,
+        confirm_evaluate_fn=confirm_evaluate_wrapper,
+        calibrate_initial_hurdle=True
     )
     engine.run()

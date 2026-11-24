@@ -66,6 +66,26 @@ def test_v11_accounting_partitions_and_curriculum_sanity():
     t6_all = curr.get_all_unlocked_nodes_up_to(6)
     assert len(t6_all) == 1168, f"Expected all 1168 nodes unlocked by Tier 6, got {len(t6_all)}"
 
+    # Exact 100% bilateral mirror symmetry across every tier delta unlock (Tiers 0..6)
+    for t_id in range(7):
+        t_set = set(curr.get_tier(t_id).unlocked_nodes)
+        for dl in [d for d in bp.domain_labels if d.endswith("_L")]:
+            dr = dl[:-2] + "_R"
+            if dr not in bp.named_domains:
+                continue
+            nl = [n for n in bp.named_domains[dl] if n in t_set]
+            nr = [n for n in bp.named_domains[dr] if n in t_set]
+            assert len(nl) == len(nr), f"Tier {t_id} count mismatch for {dl}/{dr}: {len(nl)} vs {len(nr)}"
+            for n in nl:
+                p = int(bp.mirror_partner[n])
+                assert p in nr, f"Tier {t_id} broke mirror pairing: {dl} node {n} partner {p} missing from {dr}"
+            assert sum(bp.neuron_type[n] == 1 for n in nl) == sum(bp.neuron_type[n] == 1 for n in nr), (
+                f"Tier {t_id} WM mismatch for {dl}/{dr}"
+            )
+            assert sum(bp.node_signs[n] < 0 for n in nl) == sum(bp.node_signs[n] < 0 for n in nr), (
+                f"Tier {t_id} Dale polarity mismatch for {dl}/{dr}"
+            )
+
     # Confirm non-empty hidden pools for all previously cramped midline & limbic domains
     for dname, min_hidden in (
         ("AMYGDALA_L", 8), ("AMYGDALA_R", 8),
@@ -156,6 +176,15 @@ def test_v11_live_simulation_and_headed_render_with_ventral_card():
         is_dead, death_reason, _, _ = env.step(fast_mode=False)
         assert not is_dead, f"v11 died on frame {frame}: {death_reason}"
         assert not np.isnan(env.activations).any()
+
+    # Verify CPG_PACEMAKER produces zero forced motor thrust when connectome has 0 synapses
+    env_cpg = WormEnvironment(dna=dna, blueprint=bp, curriculum=curr, env_blueprint=env_bp, curriculum_tier=1)
+    env_cpg.frames_lived = int(env_cpg.physio_dna[18]) + 5
+    for _ in range(20):
+        env_cpg.step(fast_mode=True)
+        assert env_cpg.motor_l == 0.0 and env_cpg.motor_r == 0.0, (
+            f"CPG_PACEMAKER must not inject motor thrust without connectome synapses (ml={env_cpg.motor_l}, mr={env_cpg.motor_r})"
+        )
 
     pygame.init()
     surf = pygame.Surface((1000, 1000))

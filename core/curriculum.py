@@ -102,6 +102,31 @@ class Curriculum:
             rng = random.Random(seed_val)
             rng.shuffle(pool)
             self.domain_hidden_pools[name] = pool
+
+        # Preserve bilateral genetic mirroring across incremental tier unlocks:
+        # When the blueprint mirrors L <-> R homologous pairs (e.g. v11), mirror each
+        # _L domain's shuffled unlock order onto its paired _R domain so every tier
+        # unlocks exact homologous cohorts (matching WM hubs, Dale's signs, and layers).
+        if getattr(self.blueprint, "bilateral_mirror", False) and hasattr(self.blueprint, "mirror_partner"):
+            mirror_partner = self.blueprint.mirror_partner
+            for name in list(self.domain_hidden_pools.keys()):
+                if not name.endswith("_L"):
+                    continue
+                r_name = name[:-2] + "_R"
+                if r_name not in self.domain_hidden_pools:
+                    continue
+                r_pool = self.domain_hidden_pools[r_name]
+                r_avail = set(r_pool)
+                mirrored_r = []
+                for n_l in self.domain_hidden_pools[name]:
+                    if 0 <= n_l < len(mirror_partner):
+                        p = int(mirror_partner[n_l])
+                        if p in r_avail:
+                            mirrored_r.append(p)
+                            r_avail.remove(p)
+                if r_avail:
+                    mirrored_r.extend(n_r for n_r in r_pool if n_r in r_avail)
+                self.domain_hidden_pools[r_name] = mirrored_r
             
     def _get_hidden_slice(self, domain_names, start_ratio, end_ratio):
         """

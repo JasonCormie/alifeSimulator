@@ -91,9 +91,11 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
 
     # 2. Sparse, distance-guided nascent seeding of ONLY the newly awakened delta nodes.
     #    - Preserves ancestral (old -> old) circuits bit-for-bit.
-    #    - Prevents new -> new sensory rows from being clobbered by incoming column fills.
-    #    - Keeps new -> old projections gentle so newly awakened laminae modulate rather than
-    #      hijack evolved ancestral chemotaxis/motor loops on Generation 1.
+    #    - Keeps new -> old projections near-zero (0.002-0.010) so newly unlocked laminae
+    #      provide evolutionary footholds without hijacking ancestral steering/motors or
+    #      triggering Stage 1 embryonic GABA-refill ATP runaway.
+    #    - Retains gentle intra-cohort (new -> new) & afferent (old -> new) trophic links so
+    #      overcrowded cortical/hippocampal/cerebellar cohorts survive PCDH embryonic culling.
     for node in new_nodes:
         my_sign = existing_signs[node]
         b_type = int(blueprint.node_biophysics_type[node]) if hasattr(blueprint, 'node_biophysics_type') else 0
@@ -109,16 +111,16 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
                 mags = rng.uniform(0.04, 0.14, N)
             else:
                 p_out = (0.45 / (1.0 + 0.06 * (d_row * d_row))) if is_myelinated_wm else 0.45
-                mags = np.where(old_nodes_mask, rng.uniform(0.02, 0.08, N), rng.uniform(0.08, 0.25, N))
+                mags = np.where(old_nodes_mask, rng.uniform(0.002, 0.010, N), rng.uniform(0.05, 0.14, N))
             sprout = rng.rand(N) < p_out
             brain_matrix[node, :] = np.where(sprout, mags * my_sign, 0.0)
         else:
             p_out = (0.35 / (1.0 + 0.08 * (d_row * d_row))) if is_myelinated_wm else 0.35
-            mags = np.where(old_nodes_mask, rng.uniform(0.01, 0.05, N), rng.uniform(0.02, 0.10, N))
+            mags = np.where(old_nodes_mask, rng.uniform(0.002, 0.010, N), rng.uniform(0.03, 0.10, N))
             sprout = rng.rand(N) < p_out
             brain_matrix[node, :] = np.where(sprout, mags * my_sign, 0.0)
 
-    # Incoming connections from pre-existing ancestral circuits into newly unlocked delta nodes (old -> new)
+    # Gentle incoming connections from pre-existing ancestral circuits into newly unlocked delta nodes (old -> new)
     if old_nodes and new_nodes:
         for old_n in old_nodes:
             old_sign = existing_signs[old_n]
@@ -126,7 +128,7 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
             old_myelinated = (blueprint.neuron_type[old_n] == 1) and (old_btype not in (1, 10))
             d_sub = dist_2d[old_n, new_nodes]
             p_in = (0.35 / (1.0 + 0.08 * (d_sub * d_sub))) if old_myelinated else 0.35
-            mags_in = rng.uniform(0.02, 0.10, len(new_nodes))
+            mags_in = rng.uniform(0.015, 0.05, len(new_nodes))
             sprout_in = rng.rand(len(new_nodes)) < p_in
             brain_matrix[old_n, new_nodes] = np.where(sprout_in, mags_in * old_sign, 0.0)
 
