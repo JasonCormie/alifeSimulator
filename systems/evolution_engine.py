@@ -506,31 +506,37 @@ class UniversalEvolutionEngine:
                 # 4. EVOLUTION LOGIC
                 # =========================================================
 
-                # Track Absolute Ceiling (earned strictly on the active tier)
-                # When a candidate beats the ceiling, confirm via higher-confidence evaluation
-                # (when configured) before latching the vault, resetting doom, or qualifying for HERO.
+                # Track Absolute Ceiling & Branch Promotion on a Symmetric Ruler:
+                # When confirm_evaluate_fn is configured, use the fast evaluate_fn batch as a
+                # screening filter and confirm ANY candidate that clears either local_target_score
+                # or absolute_ceiling_score. This prevents noisy 5-life rolls <= ceiling from
+                # pushing local_target_score into a narrow slit where stronger >ceiling children
+                # get downgraded by confirmation and rejected.
                 ceiling_broken = False
                 effective_best_score = batch_best_score
-                if batch_best_score > absolute_ceiling_score:
-                    if self.confirm_evaluate_fn is not None:
-                        confirmed_score = int(self.confirm_evaluate_fn(batch_best_dna))
-                        effective_best_score = confirmed_score
-                        if confirmed_score > absolute_ceiling_score:
-                            print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! Verified High: {confirmed_score} (Raw: {batch_best_score})")
-                            absolute_ceiling_score = confirmed_score
-                            absolute_best_dna = batch_best_dna.copy()
-                            doom_counter = 0
-                            ceiling_broken = True
-                        else:
-                            print(f"Gen {generation} | 🔍 Ceiling fluke rejected: Raw {batch_best_score} -> Verified {confirmed_score} (Ceiling: {absolute_ceiling_score})")
-                            doom_counter += batch_size
+                needs_confirm = (
+                    self.confirm_evaluate_fn is not None
+                    and (batch_best_score > absolute_ceiling_score or batch_best_score > local_target_score)
+                )
+                if needs_confirm:
+                    effective_best_score = int(self.confirm_evaluate_fn(batch_best_dna))
+
+                if effective_best_score > absolute_ceiling_score:
+                    if needs_confirm:
+                        print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! Verified High: {effective_best_score} (Raw: {batch_best_score})")
                     else:
-                        print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! New Absolute High: {batch_best_score}")
-                        absolute_ceiling_score = batch_best_score
-                        absolute_best_dna = batch_best_dna.copy()
-                        doom_counter = 0
-                        ceiling_broken = True
+                        print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! New Absolute High: {effective_best_score}")
+                    absolute_ceiling_score = effective_best_score
+                    absolute_best_dna = batch_best_dna.copy()
+                    foundation_dna = batch_best_dna.copy()
+                    doom_counter = 0
+                    ceiling_broken = True
                 else:
+                    if needs_confirm:
+                        if batch_best_score > absolute_ceiling_score:
+                            print(f"Gen {generation} | 🔍 Ceiling fluke rejected: Raw {batch_best_score} -> Verified {effective_best_score} (Ceiling: {absolute_ceiling_score})")
+                        elif effective_best_score <= local_target_score:
+                            print(f"Gen {generation} | 🔍 Promotion fluke rejected: Raw {batch_best_score} -> Verified {effective_best_score} (Target: {local_target_score})")
                     doom_counter += batch_size
 
                 # Check Local Target Improvement (New Champion)
@@ -552,8 +558,15 @@ class UniversalEvolutionEngine:
                     current_node_id = new_node_id
                     
                     # Fresh champion enters with 0 rollback fatigue
-                    current_rollback_count = 0 
-                    ancestry_stack.append((best_dna.copy(), current_node_id, prev_champ_avg, local_target_score, best_score, 0))
+                    current_rollback_count = 0
+
+                    # Deduplicate micro-step plateau clones in ancestry_stack:
+                    # Only commit a new stack checkpoint when local_target_score rises by a
+                    # meaningful margin over the last milestone (or on a new absolute ceiling).
+                    last_milestone_target = ancestry_stack[-1][3] if len(ancestry_stack) > 0 else None
+                    min_stack_step = max(25, int(last_milestone_target * 0.005)) if last_milestone_target is not None else 0
+                    if ceiling_broken or last_milestone_target is None or (local_target_score - last_milestone_target) >= min_stack_step:
+                        ancestry_stack.append((best_dna.copy(), current_node_id, prev_champ_avg, local_target_score, best_score, 0))
 
                     # Save state BEFORE zeroing the counters so telemetry captures actual averages
                     persist_state(batch_best=effective_best_score)
@@ -590,29 +603,52 @@ class UniversalEvolutionEngine:
                             sys.exit(0)
                             
                         print(f"Gen {generation} | 💀 LINEAGE DOOMED. Failed to beat Absolute {absolute_ceiling_score}.")
-                        
-                        if len(ancestry_stack) < 4:
-                            print(f"Gen {generation} | 🛡️ FOUNDATION PROTECTED. Puncturing the baseline hurdle!")
-                            best_dna = foundation_dna.copy()
-                            new_hurdle = max(self.fitness_baseline, int(local_target_score * 0.8))
-                            current_node_id = f"root_puncture_{generation}"
-                            dot_nodes.append(f'"{current_node_id}" [label="Hurdle Punctured\\nGen {generation}", fillcolor="orange"];')
-                            local_target_score = best_score = new_hurdle
-                            ancestry_stack.clear()
-                            ancestry_stack.append((best_dna.copy(), current_node_id, 0.0, new_hurdle, new_hurdle, 0))
-                        else:
-                            prune_index = len(ancestry_stack) // 2 
-                            safe_data = ancestry_stack[prune_index]
-                            best_dna = safe_data[0].copy()
-                            current_node_id = safe_data[1]
-                            local_target_score = safe_data[3]
-                            best_score = safe_data[4]
-                            ancestry_stack = ancestry_stack[:prune_index]
-                            
-                            doom_node_id = f"doom_{generation}"
-                            dot_nodes.append(f'"{doom_node_id}" [label="Deep Prune\\nGen {generation}", fillcolor="purple"];')
-                            dot_edges.append(f'"{current_node_id}" -> "{doom_node_id}";')
-                            current_node_id = doom_node_id
+
+                        # Smart Re-Anchor & Recalibration:
+                        # Instead of slicing ancestry_stack in half repeatedly back toward Gen 1,
+                        # re-evaluate the vaulted champion vs. the active branch on the confirmation
+                        # panel, keep whichever performs best right now, and recalibrate local_target_score
+                        # to its fresh baseline so fluke-inflated targets cannot permanently wedge search.
+                        recal_eval = self.confirm_evaluate_fn if self.confirm_evaluate_fn is not None else self.evaluate_fn
+                        vault_fresh = int(recal_eval(absolute_best_dna))
+                        anchor_dna = absolute_best_dna.copy()
+                        anchor_fresh = vault_fresh
+                        anchor_label = "vault"
+
+                        if not np.array_equal(best_dna, absolute_best_dna):
+                            active_fresh = int(recal_eval(best_dna))
+                            if active_fresh > vault_fresh:
+                                anchor_dna = best_dna.copy()
+                                anchor_fresh = active_fresh
+                                anchor_label = "active"
+
+                        if anchor_fresh > absolute_ceiling_score:
+                            absolute_ceiling_score = anchor_fresh
+                            absolute_best_dna = anchor_dna.copy()
+
+                        recalibrated_target = max(self.fitness_baseline, int(anchor_fresh * 1.02))
+                        if recalibrated_target >= local_target_score:
+                            # Already near true optimum (not a fluke wedge): open a 10% lateral exploration corridor
+                            recalibrated_target = max(self.fitness_baseline, int(local_target_score * 0.90))
+
+                        print(
+                            f"Gen {generation} | ⚓ RE-ANCHORING to {anchor_label} DNA "
+                            f"(Fresh Verified: {anchor_fresh} | Target: {local_target_score} -> {recalibrated_target} | Ceiling: {absolute_ceiling_score})"
+                        )
+
+                        best_dna = anchor_dna.copy()
+                        foundation_dna = anchor_dna.copy()
+                        local_target_score = best_score = recalibrated_target
+
+                        doom_node_id = f"doom_{generation}"
+                        dot_nodes.append(
+                            f'"{doom_node_id}" [label="Re-Anchor ({anchor_label})\\nGen {generation}\\nTarget {recalibrated_target}", fillcolor="purple"];'
+                        )
+                        dot_edges.append(f'"{current_node_id}" -> "{doom_node_id}";')
+                        current_node_id = doom_node_id
+
+                        ancestry_stack.clear()
+                        ancestry_stack.append((best_dna.copy(), current_node_id, 0.0, recalibrated_target, recalibrated_target, 0))
 
                         local_stagnation_counter = doom_counter = current_rollback_count = 0
                         persist_state()

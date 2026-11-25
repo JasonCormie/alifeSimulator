@@ -81,7 +81,22 @@ def get_thread_worker_env():
         _worker_thread_storage.env = env
     return env
 
-def evaluate_wrapper(dna, num_lives=5):
+def trimmed_mean_score(scores, trim=1):
+    """Computes an outlier-resistant trimmed mean, dropping `trim` lowest and `trim` highest lives.
+
+    Unlike a raw median, a trimmed mean still discards single-life flukes (e.g., 1/15 lucky egg or
+    1/15 zero-food spawn) while giving smooth gradient credit as rare high-value milestones
+    (such as oviposition rate climbing 7% -> 20% -> 40%) become more consistent.
+    """
+    if not scores:
+        return 0
+    ordered = sorted(scores)
+    if trim > 0 and len(ordered) > (2 * trim):
+        core = ordered[trim:-trim]
+        return int(round(sum(core) / len(core)))
+    return int(statistics.median(ordered))
+
+def evaluate_wrapper(dna, num_lives=5, trim=1):
     """The 5-life triathlon (or larger confirmation panel). Pure zero-allocation amortized evaluation loop."""
     scores = []
     current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
@@ -92,11 +107,11 @@ def evaluate_wrapper(dna, num_lives=5):
         life_score = env.evaluate_life(diag_logger=diag_logger)
         scores.append(life_score)
 
-    return int(statistics.median(scores))
+    return trimmed_mean_score(scores, trim=trim)
 
 def confirm_evaluate_wrapper(dna):
-    """High-confidence 15-life confirmation panel to prevent one-off egg flukes from latching ceiling/HERO."""
-    return evaluate_wrapper(dna, num_lives=15)
+    """High-confidence 15-life trimmed-mean confirmation panel (middle 13 lives) to reject one-off flukes while smoothing egg progression."""
+    return evaluate_wrapper(dna, num_lives=15, trim=1)
 
 def mutate_wrapper(dna):
     return mutate_dna(dna, blueprint, curriculum, TARGET_TIER)

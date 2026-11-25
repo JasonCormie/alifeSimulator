@@ -58,7 +58,7 @@ def _make_engine(state_dict, scores_by_call, mutate_fn=None, base_patience=8,
 
     def save_fn(payload):
         saved_history.append({
-            k: (v.copy() if isinstance(v, np.ndarray) else v)
+            k: (v.copy() if isinstance(v, np.ndarray) else list(v) if isinstance(v, list) else v)
             for k, v in payload.items()
         })
 
@@ -445,3 +445,254 @@ def test_ceiling_confirmation_rejects_fluke_and_accepts_verified_high():
     assert all(s["absolute_ceiling_score"] != 37402 for s in saved)
     assert saved[-1]["absolute_ceiling_score"] == 24200
     assert any(s["current_node_id"] == "champ_5" and s["absolute_ceiling_score"] == 24200 for s in saved)
+
+
+def test_symmetric_confirmation_eliminates_ceiling_squeeze():
+    """Candidates beating local_target_score <= ceiling are also confirmed so 5-life noise cannot squeeze the target."""
+    seed_dna = _dna_with_tag(1.0)
+    vault_dna = _dna_with_tag(5.0)
+    state_init = {
+        "generation": 100,
+        "local_target_score": 15000,
+        "local_best_score": 15000,
+        "local_stagnation_counter": 0,
+        "ancestry_stack": [(seed_dna.copy(), "champ_80", 10000.0, 15000, 15000, 0)],
+        "current_node_id": "champ_80",
+        "dot_nodes": ['"champ_80" [label="Gen 80\\nScore 15000", fillcolor="lightgreen"];'],
+        "dot_edges": [],
+        "best_dna": seed_dna.copy(),
+        "lineage_total": 0.0,
+        "lineage_count": 0,
+        "absolute_best_dna": vault_dna.copy(),
+        "absolute_ceiling_score": 16000,
+        "doom_counter": 0,
+        "rollback_count": 0,
+        "lineage_age": 0,
+    }
+
+    # Warmup (confirm #0) = 12000 (not fresh start, so target stays 15000, ceiling stays 16000).
+    # Batch 1: raw 15800 (> target 15000, <= ceiling 16000) -> MUST call confirm (#1) -> 11900 (REJECTED!)
+    # Batch 2: raw 15900 (> target 15000, <= ceiling 16000) -> confirm (#2) -> 15600 (ACCEPTED! target -> 15300)
+    # Batch 3: raw 18000 (> ceiling 16000) -> confirm (#3) -> 15900 (ceiling fluke rejected, BUT > 15300 so promoted -> target 15600!)
+    confirm_responses = [12000, 11900, 15600, 15900]
+    confirm_idx = {"i": 0}
+
+    def confirm_fn(dna):
+        val = confirm_responses[confirm_idx["i"]]
+        confirm_idx["i"] += 1
+        return val
+
+    batch_scores = (
+        [15800, 9000, 9000, 9000]  # Batch 1: noisy 5-life <= ceiling
+        + [15900, 9000, 9000, 9000]  # Batch 2: genuine verified <= ceiling
+        + [18000, 9000, 9000, 9000]  # Batch 3: ceiling fluke, but genuine local improvement
+    )
+    engine, saved = _make_engine(
+        state_init,
+        batch_scores,
+        base_patience=200,
+        max_doom_patience=200,
+        hero_threshold=21000,
+        score_threshold=10**9,
+        confirm_evaluate_fn=confirm_fn,
+        calibrate_initial_hurdle=True,
+    )
+    with pytest.raises(_StopSimulation):
+        engine.run()
+
+    assert confirm_idx["i"] == 4, "Every batch clearing local_target_score or ceiling must run confirm_fn"
+    # Batch 1 fluke (15800 -> 11900) must NOT have promoted or saved
+    assert all(s["current_node_id"] != "champ_100" for s in saved)
+    # Batch 2 (gen 104) promoted with verified 15600 -> EMA target 15300
+    assert saved[0]["current_node_id"] == "champ_104"
+    assert saved[0]["local_target_score"] == 15300
+    assert saved[0]["absolute_ceiling_score"] == 16000
+    # Batch 3 (gen 108) rejected at ceiling (16000 unchanged) but promoted with verified 15900 -> EMA target 15600
+    assert saved[1]["current_node_id"] == "champ_108"
+    assert saved[1]["local_target_score"] == 15600
+    assert saved[1]["absolute_ceiling_score"] == 16000
+
+
+def test_trimmed_mean_score_rejects_single_fluke_and_rewards_consistent_eggs():
+    """Trimmed mean drops 1-life egg/starve outliers while smoothly rewarding multi-life egg rate."""
+    from runners.headless import trimmed_mean_score
+
+    # 15 lives: 1 lucky egg (39000) + 14 normal lives (12000) -> outlier fully dropped
+    one_fluke_15 = [12000] * 14 + [39000]
+    assert trimmed_mean_score(one_fluke_15, trim=1) == 12000
+
+    # 15 lives: 3 eggs (39000) + 12 normal lives (12000) -> 20% egg rate scores > 16000 (median would stay 12000!)
+    three_eggs_15 = [12000] * 12 + [39000] * 3
+    assert trimmed_mean_score(three_eggs_15, trim=1) == int(round((11 * 12000 + 2 * 39000) / 13))
+    assert trimmed_mean_score(three_eggs_15, trim=1) > 16000
+
+    # 5 lives: 1 lucky egg (39000) + 1 zero-food starve (200) + 3 normal (12000) -> middle 3 exact
+    mixed_5 = [200, 12000, 12000, 12000, 39000]
+    assert trimmed_mean_score(mixed_5, trim=1) == 12000
+
+    # Fallback when len <= 2*trim
+    assert trimmed_mean_score([1000, 3000], trim=1) == 2000
+    assert trimmed_mean_score([], trim=1) == 0
+
+
+def test_ancestry_stack_deduplicates_micro_steps():
+    """Micro-step target bumps (< max(25, 0.5% of last milestone)) do not bloat ancestry_stack."""
+    seed_dna = _dna_with_tag(1.0)
+    vault_dna = _dna_with_tag(9.0)
+    state_init = {
+        "generation": 100,
+        "local_target_score": 10000,
+        "local_best_score": 10000,
+        "local_stagnation_counter": 0,
+        "ancestry_stack": [(seed_dna.copy(), "champ_80", 8000.0, 10000, 10000, 0)],
+        "current_node_id": "champ_80",
+        "dot_nodes": ['"champ_80" [label="Gen 80\\nScore 10000", fillcolor="lightgreen"];'],
+        "dot_edges": [],
+        "best_dna": seed_dna.copy(),
+        "lineage_total": 0.0,
+        "lineage_count": 0,
+        "absolute_best_dna": vault_dna.copy(),
+        "absolute_ceiling_score": 20000,  # High ceiling so none of these trigger ceiling_broken
+        "doom_counter": 0,
+        "rollback_count": 0,
+        "lineage_age": 0,
+    }
+
+    # min_stack_step at 10000 is max(25, int(10000*0.005)) = 50.
+    # Warmup = 9000
+    # Batch 1: 10020 -> target 10010 (+10 < 50) -> promoted, NO stack append (len stays 1)
+    # Batch 2: 10030 -> target 10020 (+20 < 50) -> promoted, NO stack append (len stays 1)
+    # Batch 3: 10120 -> target 10070 (+70 >= 50) -> promoted, STACK APPENDS (len becomes 2!)
+    scores = (
+        [9000]  # Warmup
+        + [10020, 8000, 8000, 8000]
+        + [10030, 8000, 8000, 8000]
+        + [10120, 8000, 8000, 8000]
+    )
+    engine, saved = _make_engine(
+        state_init,
+        scores,
+        base_patience=200,
+        max_doom_patience=200,
+        hero_threshold=25000,
+        score_threshold=10**9,
+        confirm_evaluate_fn=None,
+    )
+    with pytest.raises(_StopSimulation):
+        engine.run()
+
+    assert len(saved) == 3
+    assert saved[0]["local_target_score"] == 10010 and len(saved[0]["ancestry_stack"]) == 1
+    assert saved[1]["local_target_score"] == 10020 and len(saved[1]["ancestry_stack"]) == 1
+    assert saved[2]["local_target_score"] == 10070 and len(saved[2]["ancestry_stack"]) == 2
+    assert saved[2]["ancestry_stack"][-1][1] == "champ_108"
+
+
+def test_doomsday_reanchors_to_best_dna_and_recalibrates_fluke_target():
+    """EVENT A re-anchors to the higher-scoring DNA (active vs vault) and recalibrates target instead of walking back to Gen 1."""
+    old_gen1_dna = _dna_with_tag(1.0)
+    vault_dna = _dna_with_tag(5.0)
+    active_dna = _dna_with_tag(9.0)
+
+    # Case A: Active branch (fresh=13000) beats vault (fresh=11900) under a fluke-wedged target (16012)
+    state_a = {
+        "generation": 500,
+        "local_target_score": 16012,
+        "local_best_score": 16022,
+        "local_stagnation_counter": 0,
+        "ancestry_stack": [
+            (old_gen1_dna.copy(), f"champ_{i}", 9000.0, 12000 + i * 100, 12500, 0)
+            for i in range(8)
+        ],
+        "current_node_id": "champ_490",
+        "dot_nodes": ['"champ_490" [label="Gen 490\\nScore 16022", fillcolor="lightgreen"];'],
+        "dot_edges": [],
+        "best_dna": active_dna.copy(),
+        "lineage_total": 0.0,
+        "lineage_count": 0,
+        "absolute_best_dna": vault_dna.copy(),
+        "absolute_ceiling_score": 16025,
+        "doom_counter": 8,  # Next stagnant batch pushes doom to 12 > max_doom_patience (8)
+        "rollback_count": 0,
+        "lineage_age": 100,
+    }
+
+    def confirm_by_dna_a(dna):
+        if np.isclose(dna[0], 5.0):
+            return 11900
+        if np.isclose(dna[0], 9.0):
+            return 13000
+        return 10000
+
+    engine_a, saved_a = _make_engine(
+        state_a,
+        [10000, 10000, 10000, 10000],  # 1 stagnant batch triggers EVENT A
+        base_patience=500,
+        max_doom_patience=8,
+        hero_threshold=21000,
+        score_threshold=10**9,
+        confirm_evaluate_fn=confirm_by_dna_a,
+    )
+    with pytest.raises(_StopSimulation):
+        engine_a.run()
+
+    assert len(saved_a) == 1
+    snap_a = saved_a[0]
+    assert np.array_equal(snap_a["best_dna"], active_dna), "Must keep stronger active_dna instead of rewinding to Gen 1"
+    assert snap_a["local_target_score"] == int(13000 * 1.02)  # 13260
+    assert snap_a["doom_counter"] == 0
+    assert len(snap_a["ancestry_stack"]) == 1
+    assert snap_a["current_node_id"] == "doom_500"
+
+    # Case B: Vault (fresh=14000) beats drifted weak active branch (fresh=9000)
+    weak_active = _dna_with_tag(2.0)
+    state_b = dict(state_a)
+    state_b["best_dna"] = weak_active.copy()
+    state_b["ancestry_stack"] = list(state_a["ancestry_stack"])
+    state_b["dot_nodes"] = list(state_a["dot_nodes"])
+    state_b["dot_edges"] = []
+
+    def confirm_by_dna_b(dna):
+        if np.isclose(dna[0], 5.0):
+            return 14000
+        if np.isclose(dna[0], 2.0):
+            return 9000
+        return 10000
+
+    engine_b, saved_b = _make_engine(
+        state_b,
+        [10000, 10000, 10000, 10000],
+        base_patience=500,
+        max_doom_patience=8,
+        hero_threshold=21000,
+        score_threshold=10**9,
+        confirm_evaluate_fn=confirm_by_dna_b,
+    )
+    with pytest.raises(_StopSimulation):
+        engine_b.run()
+
+    snap_b = saved_b[0]
+    assert np.array_equal(snap_b["best_dna"], vault_dna), "Must re-anchor to vault_dna when vault outperforms drifted active"
+    assert snap_b["local_target_score"] == int(14000 * 1.02)  # 14280
+
+    # Case C: Non-fluke true plateau (fresh=13100, target=13200 -> 13100*1.02=13362 >= 13200) opens 10% corridor
+    state_c = dict(state_a)
+    state_c["best_dna"] = vault_dna.copy()
+    state_c["local_target_score"] = 13200
+    state_c["ancestry_stack"] = list(state_a["ancestry_stack"])
+    state_c["dot_nodes"] = list(state_a["dot_nodes"])
+    state_c["dot_edges"] = []
+
+    engine_c, saved_c = _make_engine(
+        state_c,
+        [10000, 10000, 10000, 10000],
+        base_patience=500,
+        max_doom_patience=8,
+        hero_threshold=21000,
+        score_threshold=10**9,
+        confirm_evaluate_fn=lambda dna: 13100,
+    )
+    with pytest.raises(_StopSimulation):
+        engine_c.run()
+
+    assert saved_c[0]["local_target_score"] == int(13200 * 0.90)  # 11880
