@@ -103,6 +103,90 @@ class Curriculum:
             rng.shuffle(pool)
             self.domain_hidden_pools[name] = pool
 
+        # Stratified ventral-horn & premotor unlock ordering (Spinal Inhibition Architecture):
+        # Round-robin interleave functional neuron classes within key motor/spinal/premotor
+        # domains before L <-> R mirroring so Tier 0..2 slices deterministically unlock balanced
+        # Renshaw, perisomatic F-type inhibitory, commissural (V0d/V0v), and descending inhibitory
+        # cohorts without random "zero-inhibition motor deserts" on any seed.
+        if getattr(self.blueprint, "spinal_inhibition_architecture", False):
+            bp = self.blueprint
+            id_renshaw = 13
+            N = bp.num_neurons
+            dist_2d = bp.distance_buffer.reshape((N, N))
+            r_max = float(getattr(bp, "r_max", 3.2))
+
+            def _round_robin(buckets):
+                merged = []
+                max_len = max((len(b) for b in buckets), default=0)
+                for idx_b in range(max_len):
+                    for b in buckets:
+                        if idx_b < len(b):
+                            merged.append(b[idx_b])
+                return merged
+
+            # 1. OUT_L: [Renshaw, Perisomatic F-type Inh, Local Exc, Perisomatic F-type Inh2] -> then medial border
+            if "OUT_L" in self.domain_hidden_pools and len(getattr(bp, "motor_l", [])) > 0:
+                pool = self.domain_hidden_pools["OUT_L"]
+                motor_l = bp.motor_l
+                rc_b, loc_inh_b, loc_exc_b, med_b = [], [], [], []
+                for n in pool:
+                    d_m = min(float(dist_2d[n, m]) for m in motor_l)
+                    if int(bp.node_biophysics_type[n]) == id_renshaw:
+                        rc_b.append(n)
+                    elif d_m <= r_max and bp.node_signs[n] < 0.0:
+                        loc_inh_b.append(n)
+                    elif d_m <= r_max:
+                        loc_exc_b.append(n)
+                    else:
+                        med_b.append(n)
+                # Split local F-type inhibitors into two streams so Tier 0 (4 cells) gets:
+                # 1 Renshaw + 2 perisomatic F-type inhibitors + 1 local excitatory relay
+                half_li = (len(loc_inh_b) + 1) // 2
+                li_a, li_b = loc_inh_b[:half_li], loc_inh_b[half_li:]
+                local_ordered = _round_robin([rc_b, li_a, loc_exc_b, li_b])
+                self.domain_hidden_pools["OUT_L"] = local_ordered + med_b
+
+            # 2. OUT_M (masticatory jaw pool, no Renshaw): [Inh, Exc]
+            if "OUT_M" in self.domain_hidden_pools:
+                pool = self.domain_hidden_pools["OUT_M"]
+                inh_m = [n for n in pool if bp.node_signs[n] < 0.0]
+                exc_m = [n for n in pool if bp.node_signs[n] > 0.0]
+                self.domain_hidden_pools["OUT_M"] = _round_robin([inh_m, exc_m])
+
+            # 3. SPINAL_REFLEX_L: [V0d/dI6 contra inh CIN, ipsi IaIN inh, ipsi V2a exc, V0v/V3 contra exc CIN]
+            if "SPINAL_REFLEX_L" in self.domain_hidden_pools:
+                pool = self.domain_hidden_pools["SPINAL_REFLEX_L"]
+                cin_inh = [n for n in pool if bp.neuron_type[n] == 1 and bp.node_signs[n] < 0.0]
+                ipsi_inh = [n for n in pool if bp.neuron_type[n] == 0 and bp.node_signs[n] < 0.0]
+                ipsi_exc = [n for n in pool if bp.neuron_type[n] == 0 and bp.node_signs[n] > 0.0]
+                cin_exc = [n for n in pool if bp.neuron_type[n] == 1 and bp.node_signs[n] > 0.0]
+                self.domain_hidden_pools["SPINAL_REFLEX_L"] = _round_robin([cin_inh, ipsi_inh, ipsi_exc, cin_exc])
+
+            # 4. GEN3_L: biologically ~25-30% inhibitory (1:3 inh:exc ratio across WM & GM)
+            #    so Tier 0 unlocks >=2 descending inhibitory WM axons per hemisphere without
+            #    inflating whole-Tier-0 inhibitory ratio above physiological bounds.
+            if "GEN3_L" in self.domain_hidden_pools:
+                pool = self.domain_hidden_pools["GEN3_L"]
+                wm_inh = [n for n in pool if bp.neuron_type[n] == 1 and bp.node_signs[n] < 0.0]
+                wm_exc = [n for n in pool if bp.neuron_type[n] == 1 and bp.node_signs[n] > 0.0]
+                gm_inh = [n for n in pool if bp.neuron_type[n] == 0 and bp.node_signs[n] < 0.0]
+                gm_exc = [n for n in pool if bp.neuron_type[n] == 0 and bp.node_signs[n] > 0.0]
+                # Split excitatory streams (2 WM-exc, 3 GM-exc) against 1 WM-inh + 1 GM-inh -> ~28% inh
+                wm_exc_a, wm_exc_b = wm_exc[0::2], wm_exc[1::2]
+                gm_exc_a, gm_exc_b, gm_exc_c = gm_exc[0::3], gm_exc[1::3], gm_exc[2::3]
+                self.domain_hidden_pools["GEN3_L"] = _round_robin(
+                    [wm_inh, wm_exc_a, gm_exc_a, gm_exc_b, gm_inh, wm_exc_b, gm_exc_c]
+                )
+
+            # 5. PULSE: [WM inh, WM exc, GM inh, GM exc]
+            if "PULSE" in self.domain_hidden_pools:
+                pool = self.domain_hidden_pools["PULSE"]
+                wm_inh = [n for n in pool if bp.neuron_type[n] == 1 and bp.node_signs[n] < 0.0]
+                wm_exc = [n for n in pool if bp.neuron_type[n] == 1 and bp.node_signs[n] > 0.0]
+                gm_inh = [n for n in pool if bp.neuron_type[n] == 0 and bp.node_signs[n] < 0.0]
+                gm_exc = [n for n in pool if bp.neuron_type[n] == 0 and bp.node_signs[n] > 0.0]
+                self.domain_hidden_pools["PULSE"] = _round_robin([wm_inh, wm_exc, gm_inh, gm_exc])
+
         # Preserve bilateral genetic mirroring across incremental tier unlocks:
         # When the blueprint mirrors L <-> R homologous pairs (e.g. v11), mirror each
         # _L domain's shuffled unlock order onto its paired _R domain so every tier

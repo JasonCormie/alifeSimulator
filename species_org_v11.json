@@ -1963,6 +1963,7 @@
     },
     "bilateral_mirror": true,
     "hemispheric_split_rules": true,
+    "spinal_inhibition_architecture": true,
     "tau_callosum": 2,
     "tau_callosum_fast": 1
 }

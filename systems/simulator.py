@@ -153,7 +153,8 @@ def fast_physics_step(
     idx_amygdala_bla_r=-1,
     idx_amygdala_cea_r=-1,
     idx_lhb_lateral_r=-1,
-    idx_lhb_medial_r=-1
+    idx_lhb_medial_r=-1,
+    spinal_domain_mask=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -499,7 +500,8 @@ def fast_physics_step(
         idx_amygdala_bla_r,
         idx_amygdala_cea_r,
         idx_lhb_lateral_r,
-        idx_lhb_medial_r
+        idx_lhb_medial_r,
+        spinal_domain_mask
     )
 
     if vlpo_state[0] == 1:
@@ -720,7 +722,8 @@ def run_amortized_headless_kernel(
     idx_amygdala_bla_r=-1,
     idx_amygdala_cea_r=-1,
     idx_lhb_lateral_r=-1,
-    idx_lhb_medial_r=-1
+    idx_lhb_medial_r=-1,
+    spinal_domain_mask=None
 ):
     steps_executed = 0
     is_dead = False
@@ -827,7 +830,8 @@ def run_amortized_headless_kernel(
             idx_amygdala_bla_r,
             idx_amygdala_cea_r,
             idx_lhb_lateral_r,
-            idx_lhb_medial_r
+            idx_lhb_medial_r,
+            spinal_domain_mask
         )
 
         if meal_triggered:
@@ -1519,7 +1523,8 @@ class WormEnvironment:
                 getattr(self.blueprint, 'idx_amygdala_bla_r', -1),
                 getattr(self.blueprint, 'idx_amygdala_cea_r', -1),
                 getattr(self.blueprint, 'idx_lhb_lateral_r', -1),
-                getattr(self.blueprint, 'idx_lhb_medial_r', -1)
+                getattr(self.blueprint, 'idx_lhb_medial_r', -1),
+                getattr(self.blueprint, 'spinal_domain_mask', None)
             )
 
             self.frames_lived += steps_done
@@ -1711,7 +1716,8 @@ class WormEnvironment:
             getattr(self.blueprint, 'idx_amygdala_bla_r', -1),
             getattr(self.blueprint, 'idx_amygdala_cea_r', -1),
             getattr(self.blueprint, 'idx_lhb_lateral_r', -1),
-            getattr(self.blueprint, 'idx_lhb_medial_r', -1)
+            getattr(self.blueprint, 'idx_lhb_medial_r', -1),
+            getattr(self.blueprint, 'spinal_domain_mask', None)
         )
         
         # Update domain-level intracellular calcium & activity for the Biophysical Fire Door & Glial Plasticity

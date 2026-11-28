@@ -6,7 +6,7 @@ import math
 import json
 
 # =====================================================================
-# 28-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
+# 36-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
 # =====================================================================
 # All physiological, metabolic, and ontogenetic parameters are packed into
 # a 1D float64 array (self.physio_dna) appended to the synaptic weights in DNA.
@@ -44,6 +44,12 @@ import json
 #    27   | DAAO / GlyT1 Gate        | Regional peroxisomal DAAO catabolism & perisynaptic GlyT1 glycine clearance
 #    28   | Cerebellar Forward Gain  | Purkinje/DCN forward-model reafference cancellation gain (CARD_CB)
 #    29   | Climbing Fiber LTD Gate  | IO climbing-fibre PF-PC LTD strength & Aldoc+/EAAT4 glutamate sink
+#    30   | LC Phasic Utility Gain   | Aston-Jones/Cohen adaptive LC gain & beta2-AR glycogenolysis sensitivity
+#    31   | Alpha2A-GIRK Brake       | Somatodendritic/presynaptic alpha2A-AR Gi/o refractory pause & CaV2 brake
+#    32   | OCT3 CORT Sensitivity    | Corticosterone-gated astrocytic OCT3 catecholamine uptake inhibition
+#    33   | Cx43 Ser365 Shield       | PKA/Ezrin Ser365 gap-junction shield vs PKC Ser368/Src Tyr247 closure
+#    34   | iSTDP Target Rate rho_0  | Vogels/Froemke homeostatic motor target firing rate (central = 0.72*rho_0)
+#    35   | Renshaw Feedback Gain    | Ipsilateral locomotor Renshaw recurrent inhibition & 5-HT/NE switch gain
 # =====================================================================
 
 PROFILE_MAP = {
@@ -59,7 +65,8 @@ PROFILE_MAP = {
     "LHB_ANTIREWARD_BURST": 9,
     "UBC_GRANULE_BASIS": 10,
     "PURKINJE_DUAL_SPIKE": 11,
-    "DCN_VESTIBULAR_COMPARATOR": 12
+    "DCN_VESTIBULAR_COMPARATOR": 12,
+    "RENSHAW_INTERNEURON": 13
 }
 
 # Neurons 0..LEGACY_BASE_NEURONS-1 are the original 4-card brain. Topology RNG draws for this
@@ -421,9 +428,24 @@ class OrganismBlueprint:
                     self.motor_domain_mask[d] = True
                     break
 
+        # Spinal cord & CPG domain mask (SPINAL_REFLEX_* + PULSE / CPG_BURST_OSCILLATOR)
+        # Identifies non-cortical ventral-horn / spinal reflex microcircuits for calibrated
+        # 30% spinal CB1R DSI, astroglial A1R DSE, and spinal 5-HT2A/KCC2 protection.
+        self.spinal_domain_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        id_cpg_mask = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            d_label = (self.domain_labels[d] if d < len(self.domain_labels) else "").upper()
+            if (
+                "SPINAL_REFLEX" in d_label
+                or d_label == "PULSE"
+                or any(self.node_biophysics_type[n] == id_cpg_mask for n in d_nodes)
+            ):
+                self.spinal_domain_mask[d] = True
+
         # 4. Wiring Economy & Distance Buffer (Slot-Routed 2.5D Topology)
         self.bilateral_mirror = bool(species_data.get("bilateral_mirror", False))
         self.hemispheric_split_rules = bool(species_data.get("hemispheric_split_rules", False))
+        self.spinal_inhibition_architecture = bool(species_data.get("spinal_inhibition_architecture", False))
         self.tau_callosum = int(species_data.get("tau_callosum", 2 if self.hemispheric_split_rules else 0))
         self.tau_callosum_fast = int(species_data.get("tau_callosum_fast", 1 if self.hemispheric_split_rules else 0))
 
@@ -706,6 +728,101 @@ class OrganismBlueprint:
                 self.neuron_type[n_lhb] = 1
                 self.node_signs[n_lhb] = 1.0
 
+        # Ventral-Horn Perisomatic Stoichiometry, Renshaw Cells, Lamina VIII CINs & Reticulospinal
+        # Inhibitory Tracts (gated by spinal_inhibition_architecture so v10 remains 100% bit-identical).
+        # Applied post-RNG and BEFORE _apply_bilateral_mirroring so L <-> R remain 100% ambidextrous.
+        if self.spinal_inhibition_architecture:
+            id_renshaw = PROFILE_MAP.get("RENSHAW_INTERNEURON", 13)
+            dist_2d = self.distance_buffer.reshape((self.num_neurons, self.num_neurons))
+
+            # 1) OUT_L (mirrored to OUT_R): 70% local perisomatic inhibition (7/10 within r_max),
+            #    with 2 dedicated ipsilateral Renshaw interneurons in the immediate ring (d <= 1.5)
+            #    and 2 perisomatic F-type V1/GlyT2 inhibitors; 50% on medial border toward OUT_M.
+            out_l_hidden = sorted(n for n in self.named_domains.get("OUT_L", []) if n not in special_nodes)
+            if out_l_hidden and len(self.motor_l) > 0:
+                imm_ring, sec_ring, med_border = [], [], []
+                for n in out_l_hidden:
+                    d_m = min(float(dist_2d[n, m]) for m in self.motor_l)
+                    if d_m <= 1.5:
+                        imm_ring.append(n)
+                    elif d_m <= self.r_max:
+                        sec_ring.append(n)
+                    else:
+                        med_border.append(n)
+                # Immediate ring (d <= 1.5): 100% inhibitory local; slots 0 and 2 -> Renshaw cells
+                for k_imm, n in enumerate(imm_ring):
+                    self.node_signs[n] = -1.0
+                    self.neuron_type[n] = 0
+                    if k_imm in (0, 2):
+                        self.node_biophysics_type[n] = id_renshaw
+                # Secondary local ring (1.5 < d <= r_max): 50% inhibitory / 50% local excitatory V2a
+                for k_sec, n in enumerate(sec_ring):
+                    self.neuron_type[n] = 0
+                    self.node_signs[n] = -1.0 if (k_sec % 2 == 0) else 1.0
+                # Medial border (d > r_max, bridging toward OUT_M): 50/50
+                for k_med, n in enumerate(med_border):
+                    self.neuron_type[n] = 0
+                    self.node_signs[n] = -1.0 if (k_med % 2 == 0) else 1.0
+
+            # 2) OUT_M (masticatory jaw pool around OUT_BITE): ~56% local inhibitory, NO Renshaw cells
+            out_m_hidden = sorted(n for n in self.named_domains.get("OUT_M", []) if n not in special_nodes)
+            if out_m_hidden and 0 <= self.idx_bite < self.num_neurons:
+                out_m_by_dist = sorted(out_m_hidden, key=lambda n: (float(dist_2d[n, self.idx_bite]), n))
+                n_inh_m = max(1, int(round(len(out_m_by_dist) * 0.56)))
+                for k_m, n in enumerate(out_m_by_dist):
+                    self.neuron_type[n] = 0
+                    self.node_signs[n] = -1.0 if k_m < n_inh_m else 1.0
+
+            # 3) SPINAL_REFLEX_L (mirrored to SPINAL_REFLEX_R):
+            #    - Lateral ipsilateral zone (x <= 4.0): 50% IaIN/V1/V2b inhibitory, 50% V2a excitatory (local GM)
+            #    - Medial Lamina VIII Commissural Interneurons (x > 4.0): promoted to projection WM (neuron_type=1)
+            #      with 66.7% inhibitory (V0d/dI6) and 33.3% excitatory (V0v/V3) matching 63-65% anatomical census.
+            sr_l_hidden = sorted(n for n in self.named_domains.get("SPINAL_REFLEX_L", []) if n not in special_nodes)
+            if sr_l_hidden:
+                lat_sr = [n for n in sr_l_hidden if float(self.node_coords_3d[n, 0]) <= 4.0]
+                med_cin = [n for n in sr_l_hidden if float(self.node_coords_3d[n, 0]) > 4.0]
+                for k_lat, n in enumerate(lat_sr):
+                    self.neuron_type[n] = 0
+                    self.node_signs[n] = -1.0 if (k_lat % 2 == 0) else 1.0
+                for k_cin, n in enumerate(med_cin):
+                    self.neuron_type[n] = 1
+                    self.node_signs[n] = -1.0 if (k_cin % 3 != 1) else 1.0
+
+            # 4) Descending Medullary Reticulospinal Tracts (GEN3_L mirrored to GEN3_R; PULSE):
+            #    Promote ~25% of premotor/CPG white-matter projection axons to inhibitory (GiA/LPGi/GiV census: 25 +/- 2%).
+            gen3_l_nodes = [n for n in self.named_domains.get("GEN3_L", []) if n not in special_nodes]
+            if len(gen3_l_nodes) >= 4:
+                half_g = len(gen3_l_nodes) // 2
+                for sub_group in (gen3_l_nodes[:half_g], gen3_l_nodes[half_g:]):
+                    wm_sub = [n for n in sub_group if self.neuron_type[n] == 1]
+                    if len(wm_sub) < 4:
+                        gm_sub = [n for n in sub_group if self.neuron_type[n] == 0]
+                        step_g = max(1, len(gm_sub) // max(1, (4 - len(wm_sub))))
+                        for cand in gm_sub[::step_g]:
+                            if len(wm_sub) >= 4:
+                                break
+                            self.neuron_type[cand] = 1
+                            self.node_signs[cand] = 1.0
+                            wm_sub.append(cand)
+                    wm_sub.sort()
+                    n_inh_wm = max(1, int(round(len(wm_sub) * 0.25)))
+                    for k_w, n in enumerate(wm_sub):
+                        self.node_signs[n] = -1.0 if k_w < n_inh_wm else 1.0
+
+            pulse_hidden = sorted(n for n in self.named_domains.get("PULSE", []) if n not in special_nodes)
+            if len(pulse_hidden) >= 4:
+                wm_p = [n for n in pulse_hidden if self.neuron_type[n] == 1]
+                for cand in pulse_hidden:
+                    if len(wm_p) >= 4:
+                        break
+                    if cand not in wm_p:
+                        self.neuron_type[cand] = 1
+                        self.node_signs[cand] = 1.0
+                        wm_p.append(cand)
+                wm_p.sort()
+                for k_p, n in enumerate(wm_p):
+                    self.node_signs[n] = -1.0 if k_p < max(1, int(round(len(wm_p) * 0.25))) else 1.0
+
         # Bilateral Genetic Mirroring (Rule 3): When enabled on hemispheric blueprints (v11+),
         # mirror neuron_type and Dale's polarity across exact L <-> R homologous node pairs so
         # organisms are born ambidextrous with zero "White Matter Deserts".
@@ -786,19 +903,20 @@ class OrganismBlueprint:
 
     def _build_genome_bounds(self):
         """
-        Defines the 34-gene Unified Genome boundaries.
-        Indices 0..33:
+        Defines the 36-gene Unified Genome boundaries.
+        Indices 0..35:
           0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
           5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
          10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
          15: Neuro Demand   16: GABA Fear      17: Hunger Veto    18: Embryonic Dur  19: Juvenile Dur
          20: 2-AG Synth     21: MAGL Decay     22: LHb Omission   23: RMTg Brake     24: 5-HT1A Gain
          25: 5-HT2A Gain    26: Serine Shuttle 27: DAAO/GlyT1 Gate 28: CB Fwd Gain   29: CF LTD/EAAT4
-         30: LC Phasic Gain 31: Alpha2A-GIRK   32: OCT3 CORT Sens 33: Cx43 Ser365
+         30: LC Phasic Gain 31: Alpha2A-GIRK   32: OCT3 CORT Sens 33: Cx43 Ser365    34: iSTDP Target rho_0
+         35: Renshaw Gain
         """
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.40, 0.30, 0.20, 0.30], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00], dtype=np.float64)
+        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.40, 0.30, 0.20, 0.30, 0.12, 0.30], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 0.45, 2.50], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 0.25, 1.00], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -1225,6 +1343,66 @@ class OrganismBlueprint:
                         mask[med_n, ipn_mid] = 1.0
                         mask[ipn_mid, med_n] = 0.0
 
+            # 14d. Rule 14d: Spinal Ventral-Horn Renshaw Loop & Commissural Polarity (v11 Spinal Inhibition)
+            if self.spinal_inhibition_architecture:
+                id_renshaw_bbb = PROFILE_MAP.get("RENSHAW_INTERNEURON", 13)
+                out_l_nodes = self.named_domains.get("OUT_L", [])
+                out_r_nodes = self.named_domains.get("OUT_R", [])
+                sr_l_nodes = self.named_domains.get("SPINAL_REFLEX_L", [])
+                sr_r_nodes = self.named_domains.get("SPINAL_REFLEX_R", [])
+                gen3_all = self.named_domains.get("GEN3_L", []) + self.named_domains.get("GEN3_R", [])
+                sens_set = set(self.sensory_and_cpg_nodes)
+
+                # 1) Block direct excitatory cross-midline OUT_L <-> OUT_R ping-pong (commissural
+                #    motor coordination routes through SPINAL_REFLEX V0d/dI6/V0v/V3 CINs).
+                out_l_exc = [n for n in out_l_nodes if self.node_signs[n] > 0 and n not in self.motor_nodes]
+                out_r_exc = [n for n in out_r_nodes if self.node_signs[n] > 0 and n not in self.motor_nodes]
+                if out_l_exc and out_r_exc:
+                    mask[np.ix_(out_l_exc, out_r_exc)] = 0.0
+                    mask[np.ix_(out_r_exc, out_l_exc)] = 0.0
+
+                # 2) Ventral Commissure (Lamina VIII V0d/dI6/V0v/V3 CINs): medial projection CINs
+                #    cross to contralateral OUT and non-sensory SPINAL_REFLEX targets.
+                sr_l_cin = [n for n in sr_l_nodes if self.neuron_type[n] == 1 and n not in sens_set]
+                sr_r_cin = [n for n in sr_r_nodes if self.neuron_type[n] == 1 and n not in sens_set]
+                sr_l_nonsens = [n for n in sr_l_nodes if n not in sens_set]
+                sr_r_nonsens = [n for n in sr_r_nodes if n not in sens_set]
+                if sr_l_cin and (out_r_nodes or sr_r_nonsens):
+                    mask[np.ix_(sr_l_cin, out_r_nodes + sr_r_nonsens)] = 1.0
+                if sr_r_cin and (out_l_nodes or sr_l_nonsens):
+                    mask[np.ix_(sr_r_cin, out_l_nodes + sr_l_nonsens)] = 1.0
+
+                # 3) Renshaw Recurrent Collateral Loop (Locomotor Thrusters OUT_L/R ONLY; OUT_BITE omitted):
+                #    - Keep motor -> motor and motor -> excitatory strictly 0.0 (zero Rocketship Latch)
+                #    - Open strictly ipsilateral motor_l -> renshaw_l and motor_r -> renshaw_r
+                #    - Keep OUT_BITE strictly 0.0 outgoing (avoids 30 Hz fine-effector resonance)
+                #    - Restrict Renshaw axons strictly ipsilaterally to local OUT + ipsilateral SPINAL_REFLEX
+                #    - Block direct monosynaptic reticulospinal (GEN3) synapses onto Renshaw cells
+                renshaw_l = [n for n in out_l_nodes if self.node_biophysics_type[n] == id_renshaw_bbb]
+                renshaw_r = [n for n in out_r_nodes if self.node_biophysics_type[n] == id_renshaw_bbb]
+                if len(self.motor_l) > 0 and renshaw_l:
+                    mask[np.ix_(self.motor_l, renshaw_l)] = 1.0
+                if len(self.motor_r) > 0 and renshaw_r:
+                    mask[np.ix_(self.motor_r, renshaw_r)] = 1.0
+                if 0 <= self.idx_bite < self.num_neurons:
+                    mask[self.idx_bite, :] = 0.0
+
+                if renshaw_l:
+                    ipsi_l_targets = set(out_l_nodes + sr_l_nonsens)
+                    non_ipsi_l = [n for n in range(self.num_neurons) if n not in ipsi_l_targets]
+                    mask[np.ix_(renshaw_l, non_ipsi_l)] = 0.0
+                    mask[np.ix_(renshaw_l, out_l_nodes + sr_l_nonsens)] = 1.0
+                if renshaw_r:
+                    ipsi_r_targets = set(out_r_nodes + sr_r_nonsens)
+                    non_ipsi_r = [n for n in range(self.num_neurons) if n not in ipsi_r_targets]
+                    mask[np.ix_(renshaw_r, non_ipsi_r)] = 0.0
+                    mask[np.ix_(renshaw_r, out_r_nodes + sr_r_nonsens)] = 1.0
+                if gen3_all and (renshaw_l or renshaw_r):
+                    mask[np.ix_(gen3_all, renshaw_l + renshaw_r)] = 0.0
+
+                # Re-assert strict sensory input shield after commissural openings
+                mask[:, self.sensory_and_cpg_nodes] = 0.0
+
             np.fill_diagonal(mask, 0.0)
 
         return mask.flatten()
@@ -1498,10 +1676,11 @@ class OrganismBlueprint:
         return mirror
 
     def _apply_bilateral_mirroring(self, special_nodes):
-        """Copies neuron_type and node_signs from Left hemisphere onto Right mirror partners."""
+        """Copies neuron_type, node_signs, and Renshaw profile from Left hemisphere onto Right mirror partners."""
         id_purkinje = PROFILE_MAP.get("PURKINJE_DUAL_SPIKE", 11)
         id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
         id_lhb = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
+        id_renshaw = PROFILE_MAP.get("RENSHAW_INTERNEURON", 13)
         for n in range(self.num_neurons):
             if self.node_hemisphere[n] != -1:
                 continue
@@ -1517,6 +1696,8 @@ class OrganismBlueprint:
             self.neuron_type[p] = self.neuron_type[n]
             if self.node_biophysics_type[n] != id_lhb and self.node_biophysics_type[p] != id_lhb:
                 self.node_signs[p] = self.node_signs[n]
+            if self.node_biophysics_type[n] == id_renshaw:
+                self.node_biophysics_type[p] = id_renshaw
 
     def get_node_coords_3d(self, node_idx):
         """Returns (x, y, z) 3D coordinate for a given neuron node index."""
@@ -1688,7 +1869,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 34-gene physiological alleles."""
+        """Returns descriptive human labels for the 36-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -1723,6 +1904,8 @@ class OrganismBlueprint:
             "LC Phasic Utility Gain",
             "Alpha2A-GIRK Brake",
             "OCT3 CORT Sensitivity",
-            "Cx43 Ser365 Shield"
+            "Cx43 Ser365 Shield",
+            "iSTDP Target Rate (rho_0)",
+            "Renshaw Feedback Gain"
         ]
         return gene_names

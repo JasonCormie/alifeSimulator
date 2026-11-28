@@ -267,6 +267,7 @@ class MidlineHubWorker:
             idx_amygdala_cea_r=bp.idx_amygdala_cea_r,
             idx_lhb_lateral_r=bp.idx_lhb_lateral_r,
             idx_lhb_medial_r=bp.idx_lhb_medial_r,
+            spinal_domain_mask=getattr(bp, 'spinal_domain_mask', None),
         )
 
         self.activations[~self.midline_node_mask] = 0.0

@@ -360,7 +360,384 @@ def syncytium_step(
                     syncytium_weights[d1, d2] = w_new
                     syncytium_weights[d2, d1] = w_new
 
-@njit(fastmath=True, nogil=True)
+@njit(inline='never', fastmath=True, nogil=True, cache=True)
+def _compute_ecb_dsi_dse(c_2ag, has_ecb, is_spinal_d, is_motor, ip3_d, a1_val):
+    """Region-calibrated CB1R DSI/DSE (30% spinal + astroglial A1R DSE vs 85% hippocampal CCK+)."""
+    dsi_mod = 1.0
+    dse_mod = 1.0
+    if has_ecb and c_2ag > 0.0:
+        if is_spinal_d:
+            dsi_mod = max(0.70, 1.0 - (0.30 * c_2ag))
+            if is_motor:
+                ip3_loc = ip3_d + (0.45 * c_2ag)
+                a1_dse = min(0.35, 0.35 * (ip3_loc / (ip3_loc + 0.30)) * (0.55 + (0.45 * a1_val)))
+                dse_mod = max(0.65, 1.0 - a1_dse)
+            else:
+                dse_mod = max(0.70, 1.0 - (0.30 * c_2ag))
+        else:
+            dsi_mod = max(0.15, 1.0 - (0.85 * c_2ag))
+            dse_mod = max(0.70, 1.0 - (0.30 * c_2ag))
+    elif is_motor and ip3_d > 0.01:
+        a1_dse = min(0.35, 0.35 * (ip3_d / (ip3_d + 0.30)) * (0.55 + (0.45 * a1_val)))
+        dse_mod = max(0.65, 1.0 - a1_dse)
+    return dsi_mod, dse_mod
+
+
+@njit(inline='never', fastmath=True, nogil=True, cache=True)
+def _inhibitory_istdp_step(
+    w, syn_tag, x_pre, y_post, ca_post, eff_da_i, ecb_post, no_post,
+    is_motor_j, is_spinal_j, is_embryonic, is_asleep, is_rem, is_abgc_conn,
+    p_istdp_rho0, worm_lr, eff_lr_mult_d, ach_d, eff_2a_j, tag_ret_d
+):
+    """Vogels/Froemke symmetric homeostatic iSTDP + divergent DA/2-AG/NO/5-HT neuromodulation."""
+    rho_0 = p_istdp_rho0 if is_motor_j else (0.72 * p_istdp_rho0)
+    eta_i = (worm_lr * 0.12) * eff_lr_mult_d * (0.35 if is_embryonic else 1.0)
+
+    if x_pre > 0.05 and not is_asleep:
+        if y_post > rho_0:
+            ca_gate_i = ca_post / (ca_post + 0.35)
+            if eff_da_i <= 0.35:
+                da_istdp = 1.0 + (0.60 * eff_da_i)
+            elif eff_da_i <= 0.50:
+                da_istdp = 1.21 - (1.40 * (eff_da_i - 0.35))
+            else:
+                da_istdp = max(0.15, 1.0 - (1.20 * (eff_da_i - 0.50)))
+            dw_iltp = eta_i * x_pre * (y_post - rho_0) * ca_gate_i * da_istdp
+            if dw_iltp > 1e-7:
+                if w > 0.0:
+                    w += dw_iltp
+                else:
+                    w -= dw_iltp
+                syn_tag = min(1.0, syn_tag + (0.05 * eff_lr_mult_d * x_pre * (y_post - rho_0)))
+        else:
+            dw_iltd = eta_i * x_pre * (rho_0 - y_post)
+            if dw_iltd > 1e-7:
+                if w > 0.0:
+                    w = max(0.005, w - dw_iltd)
+                else:
+                    w = min(-0.005, w + dw_iltd)
+
+        if ecb_post > 0.15:
+            cb1_i_scale = 0.35 if is_spinal_j else 1.0
+            dw_ecb_i = 0.0
+            if eff_da_i > 0.50:
+                dw_ecb_i = 0.25 * eta_i * cb1_i_scale * ecb_post * x_pre * min(1.5, eff_da_i - 0.50)
+            elif (not is_spinal_j) and syn_tag > 0.01 and eff_da_i < 0.20:
+                dw_ecb_i = 0.20 * eta_i * ecb_post * x_pre * (1.0 - (eff_da_i * 5.0))
+            if dw_ecb_i > 1e-7:
+                if w > 0.0:
+                    w = max(0.005, w - dw_ecb_i)
+                else:
+                    w = min(-0.005, w + dw_ecb_i)
+
+        if no_post > 0.15:
+            snitro_ceil = max(0.0, 1.0 - (abs(w) / 1.40))
+            dw_no_i = 0.35 * eta_i * no_post * x_pre * snitro_ceil
+            if dw_no_i > 1e-7:
+                if w > 0.0:
+                    w += dw_no_i
+                else:
+                    w -= dw_no_i
+
+    if is_rem and ach_d > 0.5 and syn_tag > 0.01:
+        rem_iltp = ach_d * syn_tag * (worm_lr * 0.015)
+        if w > 0.0:
+            w += rem_iltp
+        else:
+            w -= rem_iltp
+        syn_tag *= 0.9
+
+    if (not is_spinal_j) and eff_2a_j > 0.25 and abs(w) > 0.70 and eff_da_i < 0.20 and not is_asleep and not is_abgc_conn:
+        rebus_i = (abs(w) - 0.70) * (0.004 * eff_2a_j)
+        if w > 0.0:
+            w = max(0.70, w - rebus_i)
+        else:
+            w = min(-0.70, w + rebus_i)
+
+    syn_tag *= tag_ret_d
+    return w, syn_tag
+
+
+@njit(inline='never', fastmath=True, nogil=True, cache=True)
+def _dg_sparse_shunt_step(
+    num_neurons, num_domains, node_biophysics_type, allowed_node_mask, neuron_health,
+    node_to_domain, dg_excess, dg_refr_pending, next_activations, refractory_timers,
+    neuron_fatigue, adenosine_pool, ambient_gaba, is_asleep
+):
+    """Section 3.5: Domain-local PV+ basket shunting for sparse Dentate Gyrus coding."""
+    dg_living_dom = np.zeros(num_domains, dtype=np.int32)
+    dg_supra_dom = np.zeros(num_domains, dtype=np.int32)
+    dg_rmax_dom = np.zeros(num_domains, dtype=np.float64)
+
+    for i in range(num_neurons):
+        if node_biophysics_type[i] == 3 and allowed_node_mask[i] and neuron_health[i] > 0.0:
+            d_i = node_to_domain[i]
+            dg_living_dom[d_i] += 1
+            ex_i = dg_excess[i]
+            if ex_i > 0.0:
+                dg_supra_dom[d_i] += 1
+                if ex_i > dg_rmax_dom[d_i]:
+                    dg_rmax_dom[d_i] = ex_i
+
+    v_pv_dom = np.zeros(num_domains, dtype=np.float64)
+    for d_idx in range(num_domains):
+        n_liv = dg_living_dom[d_idx]
+        n_sup = dg_supra_dom[d_idx]
+        if n_liv <= 0 or n_sup <= 0:
+            continue
+
+        pv_rheobase = max(2, int(n_liv * 0.095))
+        if pv_rheobase > n_liv:
+            pv_rheobase = n_liv
+
+        if n_sup > pv_rheobase:
+            local_excess = np.empty(n_sup, dtype=np.float64)
+            w_pos = 0
+            for i in range(num_neurons):
+                if node_biophysics_type[i] == 3 and node_to_domain[i] == d_idx:
+                    ex_i = dg_excess[i]
+                    if ex_i > 0.0:
+                        local_excess[w_pos] = ex_i
+                        w_pos += 1
+
+            v_low = 0.0
+            v_high = dg_rmax_dom[d_idx]
+            for _ in range(32):
+                v_mid = 0.5 * (v_low + v_high)
+                active_local = 0
+                for k_ex in range(w_pos):
+                    if local_excess[k_ex] > v_mid:
+                        active_local += 1
+                if active_local > pv_rheobase:
+                    v_low = v_mid
+                else:
+                    v_high = v_mid
+            v_pv_dom[d_idx] = v_high
+
+    for i in range(num_neurons):
+        if node_biophysics_type[i] == 3 and dg_excess[i] > 0.0:
+            d_i = node_to_domain[i]
+            if dg_excess[i] > v_pv_dom[d_i]:
+                next_activations[i] = 1.0
+                refractory_timers[i] = dg_refr_pending[i]
+                neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
+                if not is_asleep:
+                    adenosine_pool[d_i] += 0.05
+                    ambient_gaba[d_i] = min(10.0, ambient_gaba[d_i] + 0.08)
+
+
+@njit(inline='never', fastmath=True, nogil=True, cache=True)
+def _plasticity_capture_step(
+    num_neurons, frames_lived, neuron_health, allowed_node_mask, node_biophysics_type,
+    node_to_domain, resurrected_nodes, is_abgc_domain, is_vis_domain, is_aldoc_domain,
+    is_spinal_domain, protected_nodes_mask, motor_domain_mask, csr_indices, csr_indptr,
+    weights, synaptic_tags, node_signs, activations, calcium, node_traces, refractory_timers,
+    dom_nr2a, dom_bcm_theta, dom_dser_syn_occ, o_5ht1a, o_5ht2a, dopamine, serotonin,
+    acetylcholine, oxt_metabolite, nitric_oxide, domain_ip3, domain_lactate, domain_d_serine,
+    domain_glycine, ecb_2ag, flat_anatomy_mask,
+    is_embryonic, is_juvenile, is_asleep, is_rem, worm_lr, p_cb_ltd_gate, p_gaba_start,
+    p_istdp_rho0, tonic_serotonin
+):
+    """Section 4: Synaptic Tagging, Neo-Hebbian Capture, PF-PC LTD, and Vogels Homeostatic iSTDP."""
+    for i in range(num_neurons):
+        neuron_health[i] = max(0.0, min(1.0, neuron_health[i]))
+
+    for i in range(num_neurons):
+        if neuron_health[i] <= 0.0 or not allowed_node_mask[i]:
+            continue
+
+        is_abgc_i = False
+        if node_biophysics_type[i] == 3:
+            d_i = node_to_domain[i]
+            if resurrected_nodes[i] or (is_juvenile and is_abgc_domain[d_i]):
+                is_abgc_i = True
+
+        start_ptr = csr_indptr[i]
+        end_ptr = csr_indptr[i + 1]
+        for ptr in range(start_ptr, end_ptr):
+            j = csr_indices[ptr]
+            if neuron_health[j] <= 0.0 or not allowed_node_mask[j]:
+                continue
+
+            w_idx = i * num_neurons + j
+            d = node_to_domain[j]
+            w = weights[w_idx]
+
+            if w != 0.0:
+                b_type_j = node_biophysics_type[j]
+                is_abgc_j = False
+                if b_type_j == 3:
+                    if resurrected_nodes[j] or (is_juvenile and is_abgc_domain[d]):
+                        is_abgc_j = True
+                is_abgc_conn = is_abgc_i or is_abgc_j
+
+                tag_ret_d = 0.9999 - (0.0004 * dom_nr2a[d])
+                eff_lr_mult_d = 1.5 - (0.5 * dom_nr2a[d])
+
+                if b_type_j == 3 or b_type_j == 4:
+                    eff_1a_j = o_5ht1a[d] * 1.35
+                    eff_2a_j = o_5ht2a[d] * 0.35
+                elif is_vis_domain[d] or b_type_j == 6 or b_type_j == 7 or b_type_j == 8:
+                    eff_1a_j = o_5ht1a[d] * 0.85
+                    eff_2a_j = o_5ht2a[d] * 1.25
+                else:
+                    eff_1a_j = o_5ht1a[d]
+                    eff_2a_j = o_5ht2a[d] * 0.85
+
+                if b_type_j == 11 and node_biophysics_type[i] == 10:
+                    is_aldoc_j = is_aldoc_domain[d]
+                    g_zebrin = 1.35 if not is_aldoc_j else (0.30 / max(0.20, p_cb_ltd_gate))
+                    cs_active = (calcium[j] > 0.40) or (refractory_timers[j] >= 5.0)
+                    pf_active = (node_traces[i] > 0.05)
+                    no_fac = (0.35 + (0.65 * nitric_oxide[i])) if nitric_oxide is not None else 1.0
+
+                    if cs_active and pf_active:
+                        eta_cf = (worm_lr * 0.15) * p_cb_ltd_gate
+                        ltd_cf = eta_cf * node_traces[i] * g_zebrin * no_fac
+                        if w > 0.0:
+                            w = max(0.01, w - ltd_cf)
+                        else:
+                            w = min(-0.01, w + ltd_cf)
+                    elif pf_active and not cs_active and calcium[j] < 0.25:
+                        target_w = 0.35 if w > 0.0 else -0.35
+                        w += 0.0005 * (target_w - w)
+
+                    weights[w_idx] = w
+                    synaptic_tags[w_idx] *= tag_ret_d
+                    continue
+
+                if node_signs[i] < 0.0:
+                    eff_da_i = dopamine[d]
+                    if oxt_metabolite is not None and oxt_metabolite[d] > 0.01:
+                        eff_da_i = dopamine[d] * (1.0 + (0.80 * oxt_metabolite[d]))
+                    ecb_post_j = ecb_2ag[j] if ecb_2ag is not None else 0.0
+                    no_post_j = nitric_oxide[j] if nitric_oxide is not None else 0.0
+                    w, new_tag = _inhibitory_istdp_step(
+                        w, synaptic_tags[w_idx], node_traces[i], node_traces[j], calcium[j],
+                        eff_da_i, ecb_post_j, no_post_j,
+                        protected_nodes_mask[j] and motor_domain_mask[d],
+                        motor_domain_mask[d] or is_spinal_domain[d],
+                        is_embryonic, is_asleep, is_rem, is_abgc_conn,
+                        p_istdp_rho0, worm_lr, eff_lr_mult_d, acetylcholine[d], eff_2a_j, tag_ret_d
+                    )
+                    synaptic_tags[w_idx] = new_tag
+                    w *= flat_anatomy_mask[w_idx]
+                    weights[w_idx] = max(-2.0, min(2.0, w))
+                    continue
+
+                if node_biophysics_type[i] == 3:
+                    if activations[i] > 0.0 and calcium[i] > 0.15:
+                        tag_boost = 2.2 if is_abgc_i else 1.0
+                        if node_signs[j] > 0.0:
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.12 * eff_lr_mult_d * tag_boost * calcium[i]))
+                        else:
+                            mglur7_ltd = 0.08 * eff_lr_mult_d * calcium[i]
+                            synaptic_tags[w_idx] = max(0.0, synaptic_tags[w_idx] - mglur7_ltd)
+                            if w > 0.0:
+                                w = max(0.01, w - (0.002 * eff_lr_mult_d * (calcium[i] - 0.15)))
+                            elif w < 0.0:
+                                w = min(-0.01, w + (0.002 * eff_lr_mult_d * (calcium[i] - 0.15)))
+                            weights[w_idx] = w
+                else:
+                    no_tag_factor = 1.0
+                    if nitric_oxide is not None:
+                        no_tag_factor += 0.40 * nitric_oxide[j]
+                    d_ip3 = domain_ip3[d] if domain_ip3 is not None else 0.0
+                    local_cb1_boost = (0.50 * ecb_2ag[j]) if ecb_2ag is not None else 0.0
+                    if domain_d_serine is not None:
+                        o_syn_base = dom_dser_syn_occ[d]
+                        o_syn_d = min(1.0, o_syn_base + (0.35 * local_cb1_boost * (1.0 if o_syn_base > 0.10 else 0.0)))
+                        eff_o_syn = max(0.0, (o_syn_d - 0.10) / 0.40)
+                        dser_coag_gate = min(2.50, eff_o_syn * (0.35 + (1.30 * o_syn_d)))
+                        ser_tag_mod = dser_coag_gate * (1.0 + (0.45 * eff_2a_j * min(1.2, 0.35 + d_ip3 + local_cb1_boost))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
+                    else:
+                        ser_tag_mod = (1.0 + (0.45 * eff_2a_j * min(1.0, 0.35 + d_ip3 + local_cb1_boost))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
+                    no_tag_factor *= ser_tag_mod
+
+                    theta_m_d = dom_bcm_theta[d]
+                    if is_abgc_j:
+                        abgc_theta = max(0.03, 0.45 * theta_m_d) if domain_d_serine is not None else 0.05
+                        abgc_trophic = (0.75 + (0.50 * dom_dser_syn_occ[d])) if domain_d_serine is not None else 1.0
+                        if node_traces[i] > 0.05 and node_traces[j] > abgc_theta and calcium[j] > (p_gaba_start * 0.25):
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * eff_lr_mult_d * 2.2 * abgc_trophic * no_tag_factor))
+                    else:
+                        if node_traces[i] > 0.1 and node_traces[j] > theta_m_d and calcium[j] > (p_gaba_start * 0.5):
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * eff_lr_mult_d * no_tag_factor))
+
+                if is_embryonic and node_traces[i] > 0.04 and node_traces[j] > 0.04:
+                    synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.06 * eff_lr_mult_d))
+
+                eff_da = dopamine[d]
+                if oxt_metabolite is not None and oxt_metabolite[d] > 0.01:
+                    eff_da = dopamine[d] * (1.0 + (0.80 * oxt_metabolite[d]))
+
+                if synaptic_tags[w_idx] > 0.01:
+                    abgc_mult = 2.2 if is_abgc_conn else 1.0
+                    effective_lr = (worm_lr * 0.05) * acetylcholine[d] * eff_lr_mult_d * abgc_mult * (1.0 + (0.65 * eff_2a_j))
+
+                    if eff_da > 0.05:
+                        lac_consol = 1.0
+                        if domain_lactate is not None:
+                            lac_consol = max(0.75, min(1.35, 1.0 + (0.18 * (domain_lactate[d] - 1.5))))
+                        ltp = eff_da * synaptic_tags[w_idx] * effective_lr * lac_consol
+                        if ltp > 1e-7:
+                            if w > 0: w += ltp
+                            else: w -= ltp
+
+                    supra_tonic = max(0.0, serotonin[d] - (tonic_serotonin + 0.05))
+                    if supra_tonic > 0.0 and o_5ht1a[d] > 0.15 and eff_da < 0.25:
+                        ltd = (1.10 * o_5ht1a[d] * min(1.5, supra_tonic)) * synaptic_tags[w_idx] * effective_lr * (1.0 - (eff_da * 4.0))
+                        if ltd > 1e-7:
+                            if w > 0.0: w = max(0.0, w - ltd)
+                            else: w = min(0.0, w + ltd)
+
+                    if is_rem and acetylcholine[d] > 0.5:
+                        rem_ltp = acetylcholine[d] * synaptic_tags[w_idx] * (worm_lr * 0.02)
+                        if w > 0: w += rem_ltp
+                        else: w -= rem_ltp
+                        synaptic_tags[w_idx] *= 0.9
+
+                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and node_traces[i] > 0.1 and eff_da < 0.20:
+                        ecb_ltd = (ecb_2ag[j] * 0.5) * node_traces[i] * effective_lr * (1.0 - (eff_da * 5.0))
+                        if ecb_ltd > 0.00005:
+                            if w > 0.0: w = max(0.0, w - ecb_ltd)
+                            else: w = min(0.0, w + ecb_ltd)
+
+                elif domain_d_serine is not None and not is_embryonic and not is_asleep and node_traces[i] > 0.15 and node_traces[j] >= 0.02 and node_traces[j] < dom_bcm_theta[d] and eff_da < 0.20:
+                    x_tr = node_traces[i]
+                    y_tr = node_traces[j]
+                    theta_m_d = dom_bcm_theta[d]
+                    dser_d = domain_d_serine[d]
+                    gly_d = domain_glycine[d] if domain_glycine is not None else 0.20
+                    dser_ltd_occ = dser_d / (dser_d + 0.20)
+                    gly_ltd_occ = gly_d / (gly_d + 0.25)
+                    glun2b_ltd_fac = 0.55 + (0.45 * (1.0 - (0.50 * dom_nr2a[d])))
+                    coag_ltd = gly_ltd_occ * (0.35 + (0.65 * dser_ltd_occ)) * glun2b_ltd_fac
+                    bcm_ltd = 0.60 * worm_lr * x_tr * y_tr * (theta_m_d - y_tr) * coag_ltd * (1.0 - (eff_da * 5.0))
+                    if bcm_ltd > 1e-7:
+                        if w > 0.0: w = max(0.0, w - bcm_ltd)
+                        else: w = min(0.0, w + bcm_ltd)
+
+                elif frames_lived > 100 and node_traces[i] > 0.1 and node_traces[j] < 0.01:
+                    penalty = 0.0005 * eff_da
+                    if w > 0.0: w = max(0.0, w - penalty)
+                    else: w = min(0.0, w + penalty)
+
+                if eff_2a_j > 0.25 and abs(w) > 0.55 and eff_da < 0.20 and not is_asleep and not is_abgc_conn:
+                    excess_prior = abs(w) - 0.55
+                    rebus_relax = excess_prior * (0.008 * eff_2a_j)
+                    if w > 0.0:
+                        w = max(0.55, w - rebus_relax)
+                    else:
+                        w = min(-0.55, w + rebus_relax)
+
+                synaptic_tags[w_idx] *= tag_ret_d
+
+            w *= flat_anatomy_mask[w_idx]
+            weights[w_idx] = max(-2.0, min(2.0, w))
+
+
+@njit(fastmath=True, nogil=True, cache=True)
 def brain_step(
     # --- CONTEXT ---
     frames_lived,
@@ -456,7 +833,8 @@ def brain_step(
     idx_amygdala_bla_r=-1,
     idx_amygdala_cea_r=-1,
     idx_lhb_lateral_r=-1,
-    idx_lhb_medial_r=-1
+    idx_lhb_medial_r=-1,
+    spinal_domain_mask=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -491,6 +869,8 @@ def brain_step(
     p_alpha2_brake       = physio_dna[31] if (len(physio_dna) > 31 and physio_dna[31] > 0.0) else 1.00 # Gene 31: Alpha2A-GIRK Brake
     p_oct3_cort_sens     = physio_dna[32] if (len(physio_dna) > 32 and physio_dna[32] > 0.0) else 1.00 # Gene 32: OCT3 CORT Sensitivity
     p_cx43_shield        = physio_dna[33] if (len(physio_dna) > 33 and physio_dna[33] > 0.0) else 1.00 # Gene 33: Cx43 Ser365 Shield
+    p_istdp_rho0         = physio_dna[34] if (len(physio_dna) > 34 and physio_dna[34] > 0.0) else 0.25 # Gene 34: iSTDP Target Rate rho_0
+    p_renshaw_gain       = physio_dna[35] if (len(physio_dna) > 35 and physio_dna[35] > 0.0) else 1.00 # Gene 35: Renshaw Feedback Gain
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
@@ -609,6 +989,20 @@ def brain_step(
     if aldoc_domains_mask is not None:
         for d_idx_m in range(min(num_domains, len(aldoc_domains_mask))):
             is_aldoc_domain[d_idx_m] = aldoc_domains_mask[d_idx_m]
+
+    is_spinal_domain = np.zeros(num_domains, dtype=np.bool_)
+    if spinal_domain_mask is not None:
+        for d_idx_m in range(min(num_domains, len(spinal_domain_mask))):
+            is_spinal_domain[d_idx_m] = spinal_domain_mask[d_idx_m]
+    else:
+        for d_idx_m in range(num_domains):
+            m_start = domain_offsets[d_idx_m]
+            m_end = domain_offsets[d_idx_m + 1] if (d_idx_m + 1) < len(domain_offsets) else len(flat_domains)
+            for k_m in range(m_start, m_end):
+                n_m = flat_domains[k_m]
+                if 0 <= n_m < num_neurons and (node_biophysics_type[n_m] == 5 or node_biophysics_type[n_m] == 13):
+                    is_spinal_domain[d_idx_m] = True
+                    break
 
     is_intero_domain = np.zeros(num_domains, dtype=np.bool_)
     if 0 <= idx_hunger_hypothalamus < num_neurons:
@@ -1409,13 +1803,20 @@ def brain_step(
             elif b_type == 12:
                 # DCN_VESTIBULAR_COMPARATOR: Deep cerebellar nuclei comparator calcium
                 calcium[i] += calcium_spike * 0.40
+            elif b_type == 13:
+                # RENSHAW_INTERNEURON: Fast-spiking recurrent collateral calcium influx
+                calcium[i] += calcium_spike * 0.45
             elif protected_nodes_mask[i] or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp:
                 # Primary Sensory Transducers, Interoceptors & Neuromuscular Motor Actuators: Low continuous calcium turnover preventing excitotoxic apoptotic cascade
                 calcium[i] += calcium_spike * 0.20
             else:
                 calcium[i] += calcium_spike
 
-        calcium[i] *= calcium_decay 
+        if b_type == 13:
+            # Slow 3a:2b nAChR (tau2=124.8ms) / NMDAR spillover envelope on Renshaw interneurons
+            calcium[i] *= min(0.95, calcium_decay + 0.06)
+        else:
+            calcium[i] *= calcium_decay 
 
         # RETROGRADE GAS MESSENGER: NITRIC OXIDE (nNOS) KINETICS
         # Neuronal Nitric Oxide Synthase (nNOS) is Ca2+/calmodulin-dependent.
@@ -1437,18 +1838,27 @@ def brain_step(
         # RETROGRADE LIPID MESSENGER: 2-ARACHIDONOYLGLYCEROL (2-AG) ENDOCANNABINOID KINETICS
         # On-demand postsynaptic synthesis catalyzed by PLCbeta and DAGLalpha (Gene 20).
         # Rapid enzymatic hydrolysis by presynaptic and astrocytic MAGL (Gene 21).
+        # In ventral-horn spinal/motor domains, presynaptic MAGL is sparse (cleared more slowly via
+        # astroglial MAGL/ABHD6/FAAH) and motor 2-AG recruits perisynaptic astroglial CB1R -> IP3.
         if ecb_2ag is not None:
-            # Presynaptic and glial MAGL clearance
-            ecb_2ag[i] *= (1.0 - p_magl_decay)
+            is_spinal_d2 = motor_domain_mask[d] or is_spinal_domain[d]
+            eff_magl_decay = (0.40 * p_magl_decay) if is_spinal_d2 else p_magl_decay
+            ecb_2ag[i] *= (1.0 - eff_magl_decay)
             # Postsynaptic on-demand synthesis upon depolarization and calcium influx
             # Gq/11-coupled 5-HT2A & OXTR activation amplifies PLCbeta -> DAG -> 2-AG mobilization
             oxt_ecb_boost = (0.35 * oxytocin[d]) if (oxytocin is not None and oxytocin[d] > 0.05 and (is_dg_domain[d] or is_intero_domain[d] or node_signs[i] > 0)) else 0.0
-            if activations[i] > 0.0 and calcium[i] > 0.12:
-                dagl_synth = p_dagl_rate * (1.0 + (0.30 * o_5ht2a[d]) + oxt_ecb_boost) * activations[i] * ((calcium[i] - 0.12) / (calcium[i] + 0.35))
+            ca_ecb_thresh = 0.08 if is_spinal_d2 else 0.12
+            if activations[i] > 0.0 and calcium[i] > ca_ecb_thresh:
+                dagl_synth = p_dagl_rate * (1.0 + (0.30 * o_5ht2a[d]) + oxt_ecb_boost) * activations[i] * ((calcium[i] - ca_ecb_thresh) / (calcium[i] + 0.35))
+                if is_spinal_d2:
+                    # Basal tonic + Gq (5-HT2A) PLCbeta coincidence tone on spinal motoneurons/CPGs
+                    dagl_synth += 0.008 * p_dagl_rate * (1.0 + (0.40 * o_5ht2a[d]))
                 ecb_2ag[i] = min(1.0, ecb_2ag[i] + dagl_synth)
                 # Astrocytic IP3 / ANLS Lactate recruitment via perisynaptic astroglial CB1 receptors
+                # Mammalian ventral-horn astrocytes couple motor 2-AG strongly to IP3 -> ATP/A1R DSE
                 if domain_ip3 is not None:
-                    domain_ip3[d] = min(2.0, domain_ip3[d] + (0.005 * ecb_2ag[i]))
+                    ip3_ecb_gain = 0.012 if motor_domain_mask[d] else 0.005
+                    domain_ip3[d] = min(2.0, domain_ip3[d] + (ip3_ecb_gain * ecb_2ag[i]))
                     if domain_lactate is not None and domain_ip3[d] > 0.1:
                         domain_lactate[d] = min(5.0, domain_lactate[d] + (0.002 * domain_ip3[d]))
             elif oxt_ecb_boost > 0.0:
@@ -1497,6 +1907,11 @@ def brain_step(
                 # LHB_ANTIREWARD_BURST: High-gain VGLUT2+ burst facilitation onto RMTg and DRN
                 u_lhb = min(0.95, vesicle_depletion_rate * (1.40 + 1.40 * calcium[i]))
                 release_attempt = activations[i] * u_lhb * vesicles[i]
+            elif b_type == 13:
+                # RENSHAW_INTERNEURON: Low baseline Pr (U0=0.25) with ~2x Ca2+-driven facilitation
+                # scaled by Gene 35 (p_renshaw_gain).
+                u_rc = (0.25 + 0.55 * (calcium[i] / (calcium[i] + 0.35))) * p_renshaw_gain
+                release_attempt = activations[i] * min(1.0, u_rc) * vesicles[i]
             else:
                 potentiation = 1.0 + calcium[i]
                 release_attempt = activations[i] * vesicle_depletion_rate * vesicles[i] * potentiation
@@ -1808,6 +2223,10 @@ def brain_step(
             # Neuromuscular Alpha-Motoneuron Effectors: Exempt from cortical lateral inhibition,
             # presynaptic A1 attenuation, and phantom baseline noise to prevent spontaneous resting twitches
             signal_in = inputs[i]
+        elif b_type == 13:
+            # Ventral-horn Renshaw interneurons: Exempt from cortical lateral inhibition & phantom
+            # baseline noise so resting motor pools are not randomly clamped in the absence of motor drive
+            signal_in = inputs[i]
         else:
             signal_in = (inputs[i] + noise_val - dom_inhib[d]) * a1_attenuation
         
@@ -1819,6 +2238,9 @@ def brain_step(
         msi_vis_exc = 0.0
         msi_nonvis_exc = 0.0
         transcallosal_ihi = 0.0
+        is_spinal_d = motor_domain_mask[d] or is_spinal_domain[d]
+        motor_exc_sum = 0.0
+        motor_inh_mag = 0.0
         if gaba_b_clamp is not None:
             # Slow metabotropic GABA-B / GIRK decay (tau ~ 6 frames ~ 100 ms; Palmer et al. 2012)
             gaba_b_clamp[i] *= 0.85
@@ -1837,10 +2259,10 @@ def brain_step(
 
                     # Rule 2: Deterministic cross-hemispheric axonal conduction delay (tau_callosum)
                     # Intrahemispheric and midline-hub synapses deliver in 1 tick; myelinated splenial
-                    # visual seam & premotor IHI use tau_callosum_fast; general L<->R WM uses tau_callosum.
+                    # visual seam, premotor IHI & ventral spinal commissure (V0d/V0v CINs) use tau_callosum_fast.
                     sig_j_raw = signals[j]
                     if has_callosal_delay and (node_hemisphere[j] * node_hemisphere[i] == -1):
-                        is_fast_comm = (b_type == 7 and b_type_j == 7)
+                        is_fast_comm = (b_type == 7 and b_type_j == 7) or (is_spinal_domain[d_src] and is_spinal_d)
                         if not is_fast_comm and splenial_seam_mask is not None:
                             if splenial_seam_mask[i] and splenial_seam_mask[j]:
                                 is_fast_comm = True
@@ -1884,23 +2306,30 @@ def brain_step(
                             zn_antagonism = 1.0 / (1.0 + (cleft_zn * 1.8 * dom_nr2a[d]))
                             sig_j = sig_j_raw * zn_antagonism
 
+                        # High-Pr (~0.62) ACh+Glu motor collateral onto Renshaw interneuron undergoes >50% STD
+                        # during sustained motor tetanus without depleting neuromuscular effector drive.
+                        if b_type == 13 and protected_nodes_mask[j] and motor_domain_mask[d_src]:
+                            sig_j *= max(0.40, 1.0 - (0.65 * node_traces[j]))
+
                         # Apply GABA_C shunting to visual domain interneuron transmission
                         if is_vis_domain[d_src]:
                             sig_j *= gaba_c_shunt
 
-                        dsi_mod = 1.0
-                        dse_mod = 1.0
-                        if ecb_2ag is not None and ecb_2ag[i] > 0.0:
-                            c_2ag = ecb_2ag[i]
-                            # DSI: Up to 85% suppression of incoming GABA current (transient disinhibition)
-                            dsi_mod = max(0.15, 1.0 - (0.85 * c_2ag))
-                            # DSE: Up to 30% suppression of incoming Glutamate current (homeostatic negative feedback)
-                            dse_mod = max(0.70, 1.0 - (0.30 * c_2ag))
+                        has_ecb_i = (ecb_2ag is not None)
+                        c_2ag_i = ecb_2ag[i] if has_ecb_i else 0.0
+                        ip3_d_i = domain_ip3[d] if domain_ip3 is not None else 0.0
+                        dsi_mod, dse_mod = _compute_ecb_dsi_dse(c_2ag_i, has_ecb_i, is_spinal_d, is_motor, ip3_d_i, a1_val)
 
                         if node_signs[j] < 0.0:
                             # Inhibitory transmission (mIPSC) modulated by 5a,3a-THPROG and 2-AG DSI
-                            inh_post = sig_j * w * (1.0 + (0.8 * thprog_level)) * dsi_mod
-                            signal_in += inh_post
+                            if is_motor:
+                                # Frequency-dependent alpha1 GlyR desensitization under sustained high-rate firing
+                                glyr_desens = max(0.80, 1.0 - (0.50 * max(0.0, node_traces[j] - 0.60)))
+                                inh_post = sig_j * w * (1.0 + (0.8 * thprog_level)) * dsi_mod * glyr_desens
+                                motor_inh_mag += abs(inh_post)
+                            else:
+                                inh_post = sig_j * w * (1.0 + (0.8 * thprog_level)) * dsi_mod
+                                signal_in += inh_post
                             # Rule 5 (CC-Parv Direct Transcallosal Inhibition): cross-midline GABAergic
                             # axons also recruit slower extrasynaptic GABA-B dendritic suppression
                             if gaba_b_clamp is not None and node_hemisphere is not None and (node_hemisphere[j] * node_hemisphere[i] == -1):
@@ -1922,7 +2351,10 @@ def brain_step(
                                 ser_syn_gain = (1.0 + (0.35 * eff_2a)) * dom_nmda_epsc_gain[d]
                             # Excitatory transmission modulated by retrograde Nitric Oxide gas, 2-AG DSE, and 5-HT1B/2A/D-serine gain
                             exc_post = sig_j * w * retrograde_gain * dse_mod * ser_syn_gain
-                            signal_in += exc_post
+                            if is_motor:
+                                motor_exc_sum += exc_post
+                            else:
+                                signal_in += exc_post
                             # Rule 5 (Disynaptic Layer-1 Feedforward Premotor IHI): contralateral premotor
                             # burst recruits Layer-1 GABA-B clamp to suppress mirror-movement thruster conflict
                             if gaba_b_clamp is not None and node_hemisphere is not None and b_type == 7 and b_type_j == 7:
@@ -2005,15 +2437,23 @@ def brain_step(
                 excitotox_mult = 1.0 + min(1.5, coag_spill)
             metabolic_waste[i] += (p_excitotox_dmg * excitotox_mult)
 
-        # Single source of truth: Neuromuscular Somatic Shunting & Attenuation
+        # Single source of truth: Neuromuscular Conductance-Based Perisomatic Shunting & Attenuation
         if is_motor or (idx_bite >= 0 and i == idx_bite):
+            # Spinal 5-HT2A phosphorylates KCC2 Ser940 (strengthening inhibitory Cl- driving force),
+            # bounded by a strict Cl- load floor (>= 0.70) preventing pathological Cl- inversion.
+            cl_load_floor = max(0.70, 1.0 - (0.20 * max(0.0, calcium[i] - 0.80)))
+            kcc2_gain = (1.0 + (0.35 * eff_2a)) * cl_load_floor
+            inh_eff = motor_inh_mag * kcc2_gain
+            g_rem_shunt = 0.80 if is_rem else 0.0
             if idx_bite >= 0 and i == idx_bite:
-                # Masticatory jaw motoneuron: CCK satiety attenuation
+                # Masticatory jaw motoneuron: perisomatic shunting + CCK satiety attenuation
+                signal_in = (signal_in + motor_exc_sum - (0.45 * inh_eff)) / (1.0 + (0.65 * inh_eff) + g_rem_shunt)
                 if satiety_cck is not None:
                     signal_in *= max(0.2, 1.0 - (satiety_cck[0] * 0.6))
             else:
-                # Locomotor motoneurons: Saturating 5-HT1A AIS shunting (allosterically uncoupled by 5-HT2A during crisis escape)
-                signal_in = signal_in / (1.0 + (0.65 * o_5ht1a[d]))
+                # Locomotor alpha-motoneurons: divisive F-type conductance shunting (-20% to -44% R_in)
+                # + saturating 5-HT1A AIS shunting (expands push-pull gain while taming PIC saturation)
+                signal_in = (signal_in + motor_exc_sum - (0.45 * inh_eff)) / (1.0 + (0.65 * inh_eff) + (0.65 * o_5ht1a[d]) + g_rem_shunt)
 
         # Aston-Jones / Cohen Adaptive LC Gain Control (g):
         # Sharpens signal gain in associative / integrative cortex & hippocampus during phasic
@@ -2387,6 +2827,26 @@ def brain_step(
                 if cb_state is not None and len(cb_state) >= 12:
                     cb_state[side_dcn] = max(0.10, cb_state[side_dcn] * 0.98)
 
+        elif b_type == 13:
+            # --- RENSHAW_INTERNEURON (Ventral-Horn Recurrent Negative Feedback) ---
+            # Opposing monoaminergic gain switch:
+            # - Serotonin (5-HT2A) ENHANCES Renshaw stabilization (pairing PIC boost with damping brake)
+            # - Noradrenaline (LC/NE) SUPPRESSES Renshaw braking (releasing peak escape/sprint thrust)
+            # - REM sleep suppresses 85% of Renshaw activity while direct GiV shunting clamps alpha-MNs
+            rc_5ht_boost = 1.0 + (0.55 * eff_2a)
+            rc_ne_brake = max(0.30, 1.0 - (0.60 * min(1.0, max(0.0, norepinephrine[d] - 0.20))))
+            rc_rem_gate = 0.15 if is_rem else 1.0
+            rc_drive = signal_in * rc_5ht_boost * rc_ne_brake * rc_rem_gate * p_renshaw_gain
+            signals_in[i] = rc_drive
+            rc_thresh = 0.18 + (neuron_fatigue[i] * 0.20)
+            if rc_drive > rc_thresh and not is_asleep:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 1.0
+                neuron_fatigue[i] = min(0.30, neuron_fatigue[i] + 0.025)
+                adenosine_pool[d] += 0.03
+            else:
+                next_activations[i] = 0.0
+
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
             if is_sensory:
@@ -2427,310 +2887,29 @@ def brain_step(
 
     # ====================================================================
     # 3.5 DENTATE GYRUS SPARSE PRINCIPAL CODING (Domain-Local PV+ Basket Shunting)
-    # Biophysical Sub-Frame Perisomatic Inhibition (No Global Top-K Sorting)
     # ====================================================================
-    # Within a single 16.6 ms simulation frame (~1 gamma cycle), mossy-fiber
-    # collaterals from depolarized granule cells recruit local fast-spiking PV+
-    # basket interneurons (~1-2 ms latency) strictly within their own astrocyte
-    # microcircuit domain (decoupling CORE1 and CORE2). Local PV+ recruitment
-    # establishes a domain-specific perisomatic Cl- shunting potential v_pv_dom[d]
-    # proportional to suprathreshold somatic excess (signal_in - dg_threshold),
-    # without inspecting locked/dead blueprint nodes or retroactively erasing
-    # neurotransmitter release.
-    dg_living_dom = np.zeros(num_domains, dtype=np.int32)
-    dg_supra_dom = np.zeros(num_domains, dtype=np.int32)
-    dg_rmax_dom = np.zeros(num_domains, dtype=np.float64)
+    _dg_sparse_shunt_step(
+        num_neurons, num_domains, node_biophysics_type, allowed_node_mask, neuron_health,
+        node_to_domain, dg_excess, dg_refr_pending, next_activations, refractory_timers,
+        neuron_fatigue, adenosine_pool, ambient_gaba, is_asleep
+    )
 
-    for i in range(num_neurons):
-        if node_biophysics_type[i] == 3 and allowed_node_mask[i] and neuron_health[i] > 0.0:
-            d_i = node_to_domain[i]
-            dg_living_dom[d_i] += 1
-            ex_i = dg_excess[i]
-            if ex_i > 0.0:
-                dg_supra_dom[d_i] += 1
-                if ex_i > dg_rmax_dom[d_i]:
-                    dg_rmax_dom[d_i] = ex_i
-
-    v_pv_dom = np.zeros(num_domains, dtype=np.float64)
-    for d_idx in range(num_domains):
-        n_liv = dg_living_dom[d_idx]
-        n_sup = dg_supra_dom[d_idx]
-        if n_liv <= 0 or n_sup <= 0:
-            continue
-
-        # Local PV+ basket-cell synaptic recruitment rheobase:
-        # Requires at least 2 convergent mossy-fiber collateral spikes to cross
-        # fast-spiking interneuron rheobase in small developing cohorts, scaling
-        # with local active microcircuit size (~9.5% local recruitment equilibrium)
-        # so mature DG domains emergently remain <= 10% sparse without blueprint peeking.
-        pv_rheobase = max(2, int(n_liv * 0.095))
-        if pv_rheobase > n_liv:
-            pv_rheobase = n_liv
-
-        if n_sup > pv_rheobase:
-            local_excess = np.empty(n_sup, dtype=np.float64)
-            w_pos = 0
-            for i in range(num_neurons):
-                if node_biophysics_type[i] == 3 and node_to_domain[i] == d_idx:
-                    ex_i = dg_excess[i]
-                    if ex_i > 0.0:
-                        local_excess[w_pos] = ex_i
-                        w_pos += 1
-
-            # Capacitive sub-frame negative-feedback equilibrium for local perisomatic shunt
-            v_low = 0.0
-            v_high = dg_rmax_dom[d_idx]
-            for _ in range(32):
-                v_mid = 0.5 * (v_low + v_high)
-                active_local = 0
-                for k_ex in range(w_pos):
-                    if local_excess[k_ex] > v_mid:
-                        active_local += 1
-                if active_local > pv_rheobase:
-                    v_low = v_mid
-                else:
-                    v_high = v_mid
-            v_pv_dom[d_idx] = v_high
-
-    # Commit spikes, adaptation, adenosine, and slow ambient GABA feedback
-    # strictly for granule cells whose somatic excess overcomes local PV+ shunting
-    for i in range(num_neurons):
-        if node_biophysics_type[i] == 3 and dg_excess[i] > 0.0:
-            d_i = node_to_domain[i]
-            if dg_excess[i] > v_pv_dom[d_i]:
-                next_activations[i] = 1.0
-                refractory_timers[i] = dg_refr_pending[i]
-                neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
-                if not is_asleep:
-                    adenosine_pool[d_i] += 0.05
-                    # Granule cell local collateral feedback onto basket cells:
-                    ambient_gaba[d_i] = min(10.0, ambient_gaba[d_i] + 0.08)
-                
     # ====================================================================
     # 4. SYNAPTIC TAGGING & NEO-HEBBIAN CAPTURE (3-FACTOR PLASTICITY)
     # ====================================================================
-    for i in range(num_neurons):
-        neuron_health[i] = max(0.0, min(1.0, neuron_health[i]))
-
-    # NR2B (slow decay, wide coincidence) -> NR2A (fast decay, high precision)
     base_tag_retention = 0.9999 - (0.0004 * nr2a_maturation)
     effective_lr_mult = 1.5 - (0.5 * nr2a_maturation)
-
-    for i in range(num_neurons):
-        if neuron_health[i] <= 0.0 or not allowed_node_mask[i]:
-            continue
-            
-        is_abgc_i = False
-        if node_biophysics_type[i] == 3:
-            d_i = node_to_domain[i]
-            if resurrected_nodes[i] or (is_juvenile and is_abgc_domain[d_i]):
-                is_abgc_i = True
-
-        # --- CSR SPARSE MATH: Find all targets 'j' for source 'i' ---
-        start_ptr = csr_indptr[i]
-        end_ptr = csr_indptr[i + 1]
-        for ptr in range(start_ptr, end_ptr):
-            j = csr_indices[ptr]
-            if neuron_health[j] <= 0.0 or not allowed_node_mask[j]:
-                continue
-                
-            w_idx = i * num_neurons + j
-            d = node_to_domain[j]
-            w = weights[w_idx] 
-            
-            if w != 0.0:
-                b_type_j = node_biophysics_type[j]
-                is_abgc_j = False
-                if b_type_j == 3:
-                    if resurrected_nodes[j] or (is_juvenile and is_abgc_domain[d]):
-                        is_abgc_j = True
-                is_abgc_conn = is_abgc_i or is_abgc_j
-
-                tag_ret_d = 0.9999 - (0.0004 * dom_nr2a[d])
-                eff_lr_mult_d = 1.5 - (0.5 * dom_nr2a[d])
-
-                if b_type_j == 3 or b_type_j == 4:
-                    eff_1a_j = o_5ht1a[d] * 1.35
-                    eff_2a_j = o_5ht2a[d] * 0.35
-                elif is_vis_domain[d] or b_type_j == 6 or b_type_j == 7 or b_type_j == 8:
-                    eff_1a_j = o_5ht1a[d] * 0.85
-                    eff_2a_j = o_5ht2a[d] * 1.25
-                else:
-                    eff_1a_j = o_5ht1a[d]
-                    eff_2a_j = o_5ht2a[d] * 0.85
-
-                if b_type_j == 11 and node_biophysics_type[i] == 10:
-                    # Inverted Cerebellar Plasticity: Parallel Fiber to Purkinje Cell Synapses (Type 10 -> Type 11)
-                    is_aldoc_j = is_aldoc_domain[d]
-                    # Zebrin II / EAAT4 zoning: PLCb4+ has high LTD sensitivity (1.35x); Aldoc+ is LTD-resistant (0.30x / p_cb_ltd_gate)
-                    g_zebrin = 1.35 if not is_aldoc_j else (0.30 / max(0.20, p_cb_ltd_gate))
-                    cs_active = (calcium[j] > 0.40) or (refractory_timers[j] >= 5.0)
-                    pf_active = (node_traces[i] > 0.05)
-                    no_fac = (0.35 + (0.65 * nitric_oxide[i])) if nitric_oxide is not None else 1.0
-
-                    if cs_active and pf_active:
-                        # Conjunctive PF + CF + nNOS heterosynaptic LTD:
-                        eta_cf = (worm_lr * 0.15) * p_cb_ltd_gate
-                        ltd_cf = eta_cf * node_traces[i] * g_zebrin * no_fac
-                        if w > 0.0:
-                            w = max(0.01, w - ltd_cf)
-                        else:
-                            w = min(-0.01, w + ltd_cf)
-                    elif pf_active and not cs_active and calcium[j] < 0.25:
-                        # Restorative PF-PC LTP (slowly restores depressed weights toward operating baseline ~0.35):
-                        target_w = 0.35 if w > 0.0 else -0.35
-                        w += 0.0005 * (target_w - w)
-
-                    weights[w_idx] = w
-                    synaptic_tags[w_idx] *= tag_ret_d
-                    continue
-
-                if node_biophysics_type[i] == 3:
-                    # MOSSY FIBER TARGET-SPECIFIC DETONATOR PLASTICITY:
-                    # Target-specific divergence: Pyramidal CI-AMPAR synapses (node_signs[j] > 0)
-                    # undergo presynaptic cAMP/PKA LTP tagging, while Interneuron CP-AMPAR synapses
-                    # (node_signs[j] < 0) undergo presynaptic mGluR7-mediated LTD.
-                    if activations[i] > 0.0 and calcium[i] > 0.15:
-                        tag_boost = 2.2 if is_abgc_i else 1.0
-                        if node_signs[j] > 0.0:
-                            # Pyramidal target: Presynaptic LTP tagging (facilitated by high Ca2+ bursts)
-                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.12 * eff_lr_mult_d * tag_boost * calcium[i]))
-                        else:
-                            # Inhibitory interneuron target (SLIN/Basket): Presynaptic mGluR7 LTD
-                            # High-frequency bursts depress feedforward inhibition
-                            mglur7_ltd = 0.08 * eff_lr_mult_d * calcium[i]
-                            synaptic_tags[w_idx] = max(0.0, synaptic_tags[w_idx] - mglur7_ltd)
-                            if w > 0.0:
-                                w = max(0.01, w - (0.002 * eff_lr_mult_d * (calcium[i] - 0.15)))
-                            elif w < 0.0:
-                                w = min(-0.01, w + (0.002 * eff_lr_mult_d * (calcium[i] - 0.15)))
-                            weights[w_idx] = w
-                else:
-                    # Postsynaptic BCM Sliding-Threshold STDP Coincidence Tagging:
-                    # Astrocytic D-serine occupancy on synaptic GluN1/GluN2A shifts theta_m(d) leftward
-                    # during theta-band exploration (cognitive flexibility) and promotes abGC spine capture.
-                    no_tag_factor = 1.0
-                    if nitric_oxide is not None:
-                        no_tag_factor += 0.40 * nitric_oxide[j]
-                    d_ip3 = domain_ip3[d] if domain_ip3 is not None else 0.0
-                    local_cb1_boost = (0.50 * ecb_2ag[j]) if ecb_2ag is not None else 0.0
-                    if domain_d_serine is not None:
-                        # Perisynaptic Astrocytic CB1R Microdomain Coupling:
-                        # Postsynaptic 2-AG spillover binds ensheathing PAP astrocytic CB1 receptors,
-                        # triggering localized SNARE D-serine exocytosis directly into cleft microdomain 'j'.
-                        o_syn_base = dom_dser_syn_occ[d]
-                        o_syn_d = min(1.0, o_syn_base + (0.35 * local_cb1_boost * (1.0 if o_syn_base > 0.10 else 0.0)))
-                        # GlyT1 Cleft Scavenging Boundary: synaptic GluN2A NMDARs are gated strictly by D-serine.
-                        # GlyT1 prevents ambient glycine from substituting for D-serine at the synaptic cleft.
-                        # Normalizes to 1.00 at baseline tonic (o_syn ~ 0.50) and clamps strictly to 0 when D-serine is depleted (< 0.10).
-                        eff_o_syn = max(0.0, (o_syn_d - 0.10) / 0.40)
-                        dser_coag_gate = min(2.50, eff_o_syn * (0.35 + (1.30 * o_syn_d)))
-                        ser_tag_mod = dser_coag_gate * (1.0 + (0.45 * eff_2a_j * min(1.2, 0.35 + d_ip3 + local_cb1_boost))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
-                    else:
-                        ser_tag_mod = (1.0 + (0.45 * eff_2a_j * min(1.0, 0.35 + d_ip3 + local_cb1_boost))) * max(0.72, 1.0 - (0.20 * eff_1a_j))
-                    no_tag_factor *= ser_tag_mod
-
-                    theta_m_d = dom_bcm_theta[d]
-                    if is_abgc_j:
-                        abgc_theta = max(0.03, 0.45 * theta_m_d) if domain_d_serine is not None else 0.05
-                        abgc_trophic = (0.75 + (0.50 * dom_dser_syn_occ[d])) if domain_d_serine is not None else 1.0
-                        if node_traces[i] > 0.05 and node_traces[j] > abgc_theta and calcium[j] > (p_gaba_start * 0.25):
-                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * eff_lr_mult_d * 2.2 * abgc_trophic * no_tag_factor))
-                    else:
-                        # Standard postsynaptic BCM-STDP coincidence tagging (y_j > theta_m(d))
-                        if node_traces[i] > 0.1 and node_traces[j] > theta_m_d and calcium[j] > (p_gaba_start * 0.5):
-                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.08 * eff_lr_mult_d * no_tag_factor))
-
-                # Coordinated embryonic co-activation builds astrocyte eligibility tags
-                if is_embryonic and node_traces[i] > 0.04 and node_traces[j] > 0.04:
-                    synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + (0.06 * eff_lr_mult_d))
-
-                # MIF-1 Bioactive Fragment Positive Allosteric Modulation of Dopamine D2/D4:
-                eff_da = dopamine[d]
-                if oxt_metabolite is not None and oxt_metabolite[d] > 0.01:
-                    eff_da = dopamine[d] * (1.0 + (0.80 * oxt_metabolite[d]))
-
-                if synaptic_tags[w_idx] > 0.01:
-                    abgc_mult = 2.2 if is_abgc_conn else 1.0
-                    effective_lr = (worm_lr * 0.05) * acetylcholine[d] * eff_lr_mult_d * abgc_mult * (1.0 + (0.65 * eff_2a_j))
-                    
-                    if eff_da > 0.05:
-                        lac_consol = 1.0
-                        if domain_lactate is not None:
-                            # Beta2-AR astrocytic L-lactate shifts NADH/NAD+ ratio to boost NMDAR LTP consolidation
-                            lac_consol = max(0.75, min(1.35, 1.0 + (0.18 * (domain_lactate[d] - 1.5))))
-                        ltp = eff_da * synaptic_tags[w_idx] * effective_lr * lac_consol
-                        if ltp > 1e-7:
-                            if w > 0: w += ltp
-                            else: w -= ltp
-                                
-                    # Supra-tonic 5-HT1A unrewarded pruning:
-                    # Preserves daytime-tagged engrams at calm baseline tonic 5-HT for reward/REM capture,
-                    # while pruning unrewarded tagged synapses during moderate aversive stress.
-                    supra_tonic = max(0.0, serotonin[d] - (tonic_serotonin + 0.05))
-                    if supra_tonic > 0.0 and o_5ht1a[d] > 0.15 and eff_da < 0.25:
-                        ltd = (1.10 * o_5ht1a[d] * min(1.5, supra_tonic)) * synaptic_tags[w_idx] * effective_lr * (1.0 - (eff_da * 4.0))
-                        if ltd > 1e-7:
-                            if w > 0.0: w = max(0.0, w - ltd)
-                            else: w = min(0.0, w + ltd)
-                                
-                    if is_rem and acetylcholine[d] > 0.5:
-                        rem_ltp = acetylcholine[d] * synaptic_tags[w_idx] * (worm_lr * 0.02)
-                        if w > 0: w += rem_ltp
-                        else: w -= rem_ltp
-                        synaptic_tags[w_idx] *= 0.9
-
-                    # eCB-LTD: Endocannabinoid-Mediated Long-Term Depression
-                    # Sustained postsynaptic 2-AG with coincident presynaptic activity (node_traces[i] > 0.1)
-                    # during non-reward periods recruits calcineurin (PP2B) to dephosphorylate
-                    # active-zone scaffolding RIM1alpha, depressing unreinforced active synapses
-                    # while sparing silent daytime-tagged engrams.
-                    if ecb_2ag is not None and ecb_2ag[j] > 0.15 and node_traces[i] > 0.1 and eff_da < 0.20:
-                        ecb_ltd = (ecb_2ag[j] * 0.5) * node_traces[i] * effective_lr * (1.0 - (eff_da * 5.0))
-                        if ecb_ltd > 0.00005:
-                            if w > 0.0: w = max(0.0, w - ecb_ltd)
-                            else: w = min(0.0, w + ecb_ltd)
-
-                # Cooperative Homosynaptic BCM-LTD (0.02 <= y_j < theta_m(d)):
-                # Sub-threshold postsynaptic depolarization with active presynaptic firing (x_i > 0.15)
-                # recruits extrasynaptic GluN1/GluN2B (GlyT1 glycine) + synaptic co-agonist signaling.
-                elif domain_d_serine is not None and not is_embryonic and not is_asleep and node_traces[i] > 0.15 and node_traces[j] >= 0.02 and node_traces[j] < dom_bcm_theta[d] and eff_da < 0.20:
-                    x_tr = node_traces[i]
-                    y_tr = node_traces[j]
-                    theta_m_d = dom_bcm_theta[d]
-                    dser_d = domain_d_serine[d]
-                    gly_d = domain_glycine[d] if domain_glycine is not None else 0.20
-                    dser_ltd_occ = dser_d / (dser_d + 0.20)
-                    gly_ltd_occ = gly_d / (gly_d + 0.25)
-                    glun2b_ltd_fac = 0.55 + (0.45 * (1.0 - (0.50 * dom_nr2a[d])))
-                    coag_ltd = gly_ltd_occ * (0.35 + (0.65 * dser_ltd_occ)) * glun2b_ltd_fac
-                    bcm_ltd = 0.60 * worm_lr * x_tr * y_tr * (theta_m_d - y_tr) * coag_ltd * (1.0 - (eff_da * 5.0))
-                    if bcm_ltd > 1e-7:
-                        if w > 0.0: w = max(0.0, w - bcm_ltd)
-                        else: w = min(0.0, w + bcm_ltd)
-
-                # THE HARROWING: Preserved for discrete Stage 1 culmination audit (apply_the_harrowing).
-                # Continuous STDP and heterosynaptic depression govern active plasticity.
-                elif frames_lived > 100 and node_traces[i] > 0.1 and node_traces[j] < 0.01:
-                    penalty = 0.0005 * eff_da
-                    if w > 0.0: w = max(0.0, w - penalty)
-                    else: w = min(0.0, w + penalty)
-
-                # REBUS (Relaxed Beliefs Under High 5-HT2A Entropy):
-                # Crisis-level 5-HT2A signaling softens rigid, over-committed unrewarded priors (|w| > 0.55)
-                # toward flexible mid-range weights without erasing newly formed or moderate engrams.
-                if eff_2a_j > 0.25 and abs(w) > 0.55 and eff_da < 0.20 and not is_asleep and not is_abgc_conn:
-                    excess_prior = abs(w) - 0.55
-                    rebus_relax = excess_prior * (0.008 * eff_2a_j)
-                    if w > 0.0:
-                        w = max(0.55, w - rebus_relax)
-                    else:
-                        w = min(-0.55, w + rebus_relax)
-                        
-                synaptic_tags[w_idx] *= tag_ret_d
-                        
-            w *= flat_anatomy_mask[w_idx]
-            weights[w_idx] = max(-2.0, min(2.0, w))
+    _plasticity_capture_step(
+        num_neurons, frames_lived, neuron_health, allowed_node_mask, node_biophysics_type,
+        node_to_domain, resurrected_nodes, is_abgc_domain, is_vis_domain, is_aldoc_domain,
+        is_spinal_domain, protected_nodes_mask, motor_domain_mask, csr_indices, csr_indptr,
+        weights, synaptic_tags, node_signs, activations, calcium, node_traces, refractory_timers,
+        dom_nr2a, dom_bcm_theta, dom_dser_syn_occ, o_5ht1a, o_5ht2a, dopamine, serotonin,
+        acetylcholine, oxt_metabolite, nitric_oxide, domain_ip3, domain_lactate, domain_d_serine,
+        domain_glycine, ecb_2ag, flat_anatomy_mask,
+        is_embryonic, is_juvenile, is_asleep, is_rem, worm_lr, p_cb_ltd_gate, p_gaba_start,
+        p_istdp_rho0, tonic_serotonin
+    )
 
     # ====================================================================
     # 5. RETROGRADE TARGET NEUROTROPHIN COMPETITION & WIRING ECONOMY

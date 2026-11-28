@@ -110,6 +110,16 @@ def audit_tier0_seed(species_path_or_dict, seed):
     else:
         motor_inhib_frac = 0.0
 
+    # Diagnostic census of ventral-horn Renshaw cells & contralateral inhibitory V0d/dI6 CINs in Tier 0
+    renshaw_count = int(np.sum(bp.node_biophysics_type[unlocked] == 13)) if hasattr(bp, 'node_biophysics_type') else 0
+    contra_inhib_cins = 0
+    if hasattr(bp, 'node_hemisphere') and motor_l and motor_r:
+        hemi_u = bp.node_hemisphere[unlocked]
+        for idx_u in range(num_unlocked):
+            if signs[idx_u] < 0.0 and bp.neuron_type[unlocked[idx_u]] == 1:
+                if (hemi_u[idx_u] == -1 and A[idx_u, motor_r].sum() > 0) or (hemi_u[idx_u] == 1 and A[idx_u, motor_l].sum() > 0):
+                    contra_inhib_cins += 1
+
     total_paths = paths_l + paths_r
     asymmetry = abs(paths_l - paths_r) / max(1.0, max(paths_l, paths_r))
 
@@ -118,12 +128,20 @@ def audit_tier0_seed(species_path_or_dict, seed):
         red_flags.append("DISCONNECTED_SENSORIMOTOR")
     if contra_l == 0 and contra_r == 0:
         red_flags.append("NO_CONTRALATERAL_ROUTING")
+    is_spinal_arch = bool(getattr(bp, 'spinal_inhibition_architecture', False))
+    inhib_hi = 0.48 if is_spinal_arch else 0.35
     if inhib_ratio < 0.12:
         red_flags.append(f"GABA_STARVED ({inhib_ratio*100:.1f}%)")
-    elif inhib_ratio > 0.35:
+    elif inhib_ratio > inhib_hi:
         red_flags.append(f"GABA_DROWNED ({inhib_ratio*100:.1f}%)")
-    if motor_inhib_frac > 0.35:
-        red_flags.append(f"MOTOR_INHIB_CHOKED ({motor_inhib_frac*100:.1f}%)")
+    if is_spinal_arch:
+        if motor_inhib_frac < 0.18:
+            red_flags.append(f"MOTOR_INHIB_STARVED ({motor_inhib_frac*100:.1f}%)")
+        elif motor_inhib_frac > 0.65:
+            red_flags.append(f"MOTOR_INHIB_CHOKED ({motor_inhib_frac*100:.1f}%)")
+    else:
+        if motor_inhib_frac > 0.35:
+            red_flags.append(f"MOTOR_INHIB_CHOKED ({motor_inhib_frac*100:.1f}%)")
     if proj_ratio < 0.12:
         red_flags.append(f"PROJECTION_STARVED ({proj_ratio*100:.1f}%)")
     if total_paths < 300:
@@ -131,9 +149,14 @@ def audit_tier0_seed(species_path_or_dict, seed):
 
     # Composite score (0 to 100)
     score = 100.0
-    score -= min(35.0, abs(inhib_ratio - 0.24) * 150.0)
+    inhib_target = 0.35 if is_spinal_arch else 0.24
+    score -= min(35.0, abs(inhib_ratio - inhib_target) * 140.0)
     score -= min(25.0, abs(proj_ratio - 0.30) * 80.0)
-    score -= min(20.0, motor_inhib_frac * 50.0)
+    if is_spinal_arch:
+        # Reward balanced ventral-horn perisomatic + commissural inhibitory stoichiometry (~38%)
+        score -= min(20.0, abs(motor_inhib_frac - 0.38) * 60.0)
+    else:
+        score -= min(20.0, motor_inhib_frac * 50.0)
     score -= min(20.0, asymmetry * 40.0)
     if total_paths < 600:
         score -= min(20.0, (600 - total_paths) / 20.0)
@@ -157,6 +180,8 @@ def audit_tier0_seed(species_path_or_dict, seed):
         'total_paths': total_paths,
         'contra_paths': contra_l + contra_r,
         'motor_inhib_frac': motor_inhib_frac,
+        'renshaw_count': renshaw_count,
+        'contra_inhib_cins': contra_inhib_cins,
         'asymmetry': asymmetry,
         'red_flags': red_flags
     }
