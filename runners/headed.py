@@ -177,23 +177,72 @@ if __name__ == "__main__":
 
 
 # STREAMING_CHUNK:Defining synapse drawing routines... 
-def draw_directional_synapse(surface, color, start_pos, end_pos, thickness):
-    x1, y1 = start_pos
-    x2, y2 = end_pos
+def draw_directional_synapse(surface, color, start_pos, end_pos, thickness, offset_px=0.0):
+    x1, y1 = float(start_pos[0]), float(start_pos[1])
+    x2, y2 = float(end_pos[0]), float(end_pos[1])
     dx = x2 - x1
     dy = y2 - y1
     distance = math.hypot(dx, dy)
-    if distance < 30: 
+    if distance < 6.0:
         return
+    if offset_px != 0.0:
+        nx = -dy / distance
+        ny = dx / distance
+        x1 += nx * offset_px
+        y1 += ny * offset_px
+        x2 += nx * offset_px
+        y2 += ny * offset_px
     angle = math.atan2(dy, dx)
-    end_x = x2 - 15 * math.cos(angle)
-    end_y = y2 - 15 * math.sin(angle)
-    pygame.draw.line(surface, color, (x1, y1), (end_x, end_y), thickness)
-    arrow_length = 10
-    arrow_angle = math.pi / 6 
+    pullback = min(15.0, max(3.5, distance * 0.28))
+    end_x = x2 - pullback * math.cos(angle)
+    end_y = y2 - pullback * math.sin(angle)
+    pygame.draw.line(surface, color, (int(x1), int(y1)), (int(end_x), int(end_y)), thickness)
+    arrow_length = min(10.0, max(4.0, distance * 0.30))
+    arrow_angle = math.pi / 6
     p1 = (end_x - arrow_length * math.cos(angle - arrow_angle), end_y - arrow_length * math.sin(angle - arrow_angle))
     p2 = (end_x - arrow_length * math.cos(angle + arrow_angle), end_y - arrow_length * math.sin(angle + arrow_angle))
-    pygame.draw.polygon(surface, color, [(end_x, end_y), p1, p2]) 
+    pygame.draw.polygon(surface, color, [(end_x, end_y), p1, p2])
+
+
+def _get_synapse_color(blueprint, i, is_active, inter_card=False):
+    """Returns sign- and class-aware synapse color (distinguishes inhibitory WM, Renshaw, and GM)."""
+    is_wm = (blueprint.neuron_type[i] == 1)
+    is_exc = (blueprint.node_signs[i] > 0)
+    b_type_i = int(blueprint.node_biophysics_type[i]) if hasattr(blueprint, 'node_biophysics_type') else 0
+    if inter_card:
+        if is_exc:
+            return (255, 215, 80) if is_active else (105, 92, 68)
+        return (255, 85, 165) if is_active else (115, 40, 78)
+    if b_type_i == 13:
+        # Renshaw recurrent inhibitory interneuron (amber-orange)
+        return (255, 145, 45) if is_active else (130, 65, 25)
+    if is_wm:
+        if is_exc:
+            return (245, 250, 255) if is_active else (75, 85, 105)
+        # Inhibitory white matter (V0d/dI6 CINs, GiA/GiV descending brakes, Purkinje)
+        return (255, 75, 145) if is_active else (115, 35, 68)
+    if is_exc:
+        return (100, 255, 100) if is_active else (22, 82, 22)
+    return (255, 95, 95) if is_active else (95, 28, 28)
+
+
+def _get_renshaw_node_color(env, blueprint, i, activations):
+    """Computes live Renshaw cell color reflecting 5-HT2A boost, LC-NE brake, and REM suppression."""
+    d = int(blueprint.node_to_domain[i]) if hasattr(blueprint, 'node_to_domain') else (
+        int(env.node_to_domain[i]) if (env is not None and hasattr(env, 'node_to_domain') and i < len(env.node_to_domain)) else -1
+    )
+    if env is not None and hasattr(env, 'vlpo_state') and len(env.vlpo_state) > 0 and env.vlpo_state[0] == 2:
+        return (105, 80, 130)  # REM -85% suppressed
+    if activations[i] > 0.5:
+        return (255, 175, 40)  # Active Renshaw recurrent burst
+    if env is not None and d >= 0:
+        ne_d = float(env.norepinephrine[d]) if (hasattr(env, 'norepinephrine') and d < len(env.norepinephrine)) else 0.1
+        ser_d = float(env.serotonin[d]) if (hasattr(env, 'serotonin') and d < len(env.serotonin)) else 0.2
+        if ne_d > 0.65:
+            return (135, 155, 175)  # LC/NE suppressed (sprint/escape disinhibition)
+        if ser_d > 0.60:
+            return (245, 185, 75)   # 5-HT2A enhanced stabilization
+    return (225, 130, 45)  # Resting Renshaw interneuron
 
 # STREAMING_CHUNK:Defining gap junction syncytium renderer... 
 def draw_gap_junctions(surface, env, blueprint, margin_x, margin_y, spacing_x, spacing_y):
@@ -469,10 +518,15 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
         pygame.draw.rect(screen, domain_color, rect, width=2, border_radius=12) 
 
     # 2. Synaptic Highways
+    motor_set_2d = set(blueprint.motor_nodes)
     for i in range(blueprint.num_neurons): 
+        b_type_i = int(blueprint.node_biophysics_type[i]) if hasattr(blueprint, 'node_biophysics_type') else 0
         for j in range(blueprint.num_neurons): 
             weight = weights[i * blueprint.num_neurons + j]
-            if abs(weight) > 0.3:
+            b_type_j = int(blueprint.node_biophysics_type[j]) if hasattr(blueprint, 'node_biophysics_type') else 0
+            is_spinal_loop = (b_type_i == 13 or b_type_j == 13 or (blueprint.node_signs[i] < 0 and j in motor_set_2d))
+            w_thresh = 0.12 if is_spinal_loop else 0.30
+            if abs(weight) > w_thresh:
                 c_i, r_i = i // grid_size, i % grid_size
                 c_j, r_j = j // grid_size, j % grid_size
                 x_i = margin_x + c_i * spacing_x
@@ -482,44 +536,42 @@ def draw_network(screen, neuron_health, activations, weights, margin_x, margin_y
                 
                 thickness = max(1, min(8, int(abs(weight) * 3)))
                 is_active = activations[i] > 0.5 
-                
-                if blueprint.neuron_type[i] == 1:
-                    color = (255, 255, 255) if is_active else (75, 80, 95)
-                else:
-                    if blueprint.node_signs[i] > 0:
-                        color = (100, 255, 100) if is_active else (20, 80, 20)
-                    else:
-                        color = (255, 100, 100) if is_active else (90, 25, 25)
-                        
-                draw_directional_synapse(screen, color, (x_i, y_i), (x_j, y_j), thickness)      
+                color = _get_synapse_color(blueprint, i, is_active, inter_card=False)
+                off_px = 3.0 if (b_type_i == 13 and j in motor_set_2d) else (-3.0 if (i in motor_set_2d and b_type_j == 13) else 0.0)
+                draw_directional_synapse(screen, color, (x_i, y_i), (x_j, y_j), thickness, offset_px=off_px)      
 
     # 3. Neuron Nodes & Anatomical Badges
+    idx_bla_set_2d = {n for n in (getattr(env.blueprint, 'idx_amygdala_bla', -1), getattr(env.blueprint, 'idx_amygdala_bla_r', -1)) if n >= 0}
+    idx_cea_set_2d = {n for n in (getattr(env.blueprint, 'idx_amygdala_cea', -1), getattr(env.blueprint, 'idx_amygdala_cea_r', -1)) if n >= 0}
+    idx_lhb_lat_set_2d = {n for n in (getattr(env.blueprint, 'idx_lhb_lateral', -1), getattr(env.blueprint, 'idx_lhb_lateral_r', -1)) if n >= 0}
+    idx_lhb_med_set_2d = {n for n in (getattr(env.blueprint, 'idx_lhb_medial', -1), getattr(env.blueprint, 'idx_lhb_medial_r', -1)) if n >= 0}
     for i in range(blueprint.num_neurons):
         c, r = i // grid_size, i % grid_size
         x = margin_x + c * spacing_x
         y = margin_y + r * spacing_y
         intensity = max(0, min(255, int(neuron_health[i] * 255)))
+        b_type_i = int(blueprint.node_biophysics_type[i]) if hasattr(blueprint, 'node_biophysics_type') else 0
         
         if i in blueprint.sensory_and_cpg_nodes: 
             base_color = (100, 100, intensity)
         elif i in blueprint.motor_nodes: 
             base_color = (intensity, 128, 128)
+        elif b_type_i == 13:
+            base_color = _get_renshaw_node_color(env, blueprint, i, activations)
         else: 
             base_color = (150, intensity, 150)
             
         tactile_nodes = getattr(env.blueprint, 'tactile_sensor_nodes', np.array([getattr(env.blueprint, 'idx_touch_l', -1), getattr(env.blueprint, 'idx_touch_r', -1)]))
-        idx_lhb_lat = getattr(env.blueprint, 'idx_lhb_lateral', -1)
-        idx_lhb_med = getattr(env.blueprint, 'idx_lhb_medial', -1)
         if i in tactile_nodes and env.inputs[i] > 0.1: 
             base_color = (200, 200, 255) 
         elif hasattr(env.blueprint, 'idx_pain_l') and i in [env.blueprint.idx_pain_l, getattr(env.blueprint, 'idx_pain_r', -1), getattr(env.blueprint, 'idx_stomach_cramp', -1), getattr(env.blueprint, 'idx_pain_int', -1)] and env.inputs[i] > 0.1: 
             base_color = (255, 50, 50)   
-        elif hasattr(env.blueprint, 'idx_amygdala_bla') and i == env.blueprint.idx_amygdala_bla and env.activations[env.blueprint.idx_amygdala_bla] > env.physio_dna[10]: 
+        elif i in idx_bla_set_2d and env.activations[i] > env.physio_dna[10]: 
             base_color = (255, 100, 100) 
-        elif hasattr(env.blueprint, 'idx_amygdala_cea') and i == env.blueprint.idx_amygdala_cea and env.activations[env.blueprint.idx_amygdala_cea] > env.physio_dna[10]: 
+        elif i in idx_cea_set_2d and env.activations[i] > env.physio_dna[10]: 
             base_color = (255, 100, 100) 
-        elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
-            h_t_idx = 4 if i == idx_lhb_lat else 5
+        elif i in idx_lhb_lat_set_2d or i in idx_lhb_med_set_2d:
+            h_t_idx = 4 if i in idx_lhb_lat_set_2d else 5
             h_t_val = float(env.lhb_state[h_t_idx]) if hasattr(env, 'lhb_state') and len(env.lhb_state) > h_t_idx else 0.0
             if activations[i] > 0.5 or env.inputs[i] > 0.25:
                 base_color = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
@@ -1043,20 +1095,34 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
     # 6. Neuron Nodes (Sorted Back-to-Front)
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
-    idx_lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
-    idx_lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
+    idx_bla_set = {n for n in (getattr(blueprint, 'idx_amygdala_bla', -1), getattr(blueprint, 'idx_amygdala_bla_r', -1)) if n >= 0}
+    idx_cea_set = {n for n in (getattr(blueprint, 'idx_amygdala_cea', -1), getattr(blueprint, 'idx_amygdala_cea_r', -1)) if n >= 0}
+    idx_lhb_lat_set = {n for n in (getattr(blueprint, 'idx_lhb_lateral', -1), getattr(blueprint, 'idx_lhb_lateral_r', -1)) if n >= 0}
+    idx_lhb_med_set = {n for n in (getattr(blueprint, 'idx_lhb_medial', -1), getattr(blueprint, 'idx_lhb_medial_r', -1)) if n >= 0}
+    spinal_dom_mask = getattr(blueprint, 'spinal_domain_mask', None)
+    motor_set_iso = set(blueprint.motor_nodes)
     env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
-    physio_dna = getattr(env, 'physio_dna', np.full(26, 0.5)) if env is not None else np.full(26, 0.5)
+    physio_dna = getattr(env, 'physio_dna', np.full(36, 0.5)) if env is not None else np.full(36, 0.5)
 
     for depth, i in node_depths:
         if not is_node_visible(i): continue
         u, v = proj_coords[i]
         intensity = max(0, min(255, int(neuron_health[i] * 255)))
+        b_type_i = int(blueprint.node_biophysics_type[i]) if hasattr(blueprint, 'node_biophysics_type') else 0
+        d_i_iso = int(env.node_to_domain[i]) if (env is not None and hasattr(env, 'node_to_domain') and i < len(env.node_to_domain)) else -1
+        is_cin_inh = (
+            spinal_dom_mask is not None and 0 <= d_i_iso < len(spinal_dom_mask)
+            and spinal_dom_mask[d_i_iso] and blueprint.neuron_type[i] == 1 and blueprint.node_signs[i] < 0
+        )
 
         if i in blueprint.sensory_and_cpg_nodes:
             base_color = (100, 100, intensity)
-        elif i in blueprint.motor_nodes:
+        elif i in motor_set_iso:
             base_color = (intensity, 128, 128)
+        elif b_type_i == 13:
+            base_color = _get_renshaw_node_color(env, blueprint, i, activations)
+        elif is_cin_inh:
+            base_color = (min(255, int(intensity * 0.90)), int(intensity * 0.38), int(intensity * 0.60))
         else:
             base_color = (150, intensity, 150)
 
@@ -1064,12 +1130,12 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             base_color = (200, 200, 255)
         elif hasattr(blueprint, 'idx_pain_l') and i in [blueprint.idx_pain_l, getattr(blueprint, 'idx_pain_r', -1), getattr(blueprint, 'idx_stomach_cramp', -1), getattr(blueprint, 'idx_pain_int', -1)] and env_inputs[i] > 0.1:
             base_color = (255, 50, 50)
-        elif hasattr(blueprint, 'idx_amygdala_bla') and i == blueprint.idx_amygdala_bla and activations[blueprint.idx_amygdala_bla] > physio_dna[10]:
+        elif i in idx_bla_set and activations[i] > physio_dna[10]:
             base_color = (255, 100, 100)
-        elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
+        elif i in idx_cea_set and activations[i] > physio_dna[10]:
             base_color = (255, 100, 100)
-        elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
-            h_t_idx = 4 if i == idx_lhb_lat else 5
+        elif i in idx_lhb_lat_set or i in idx_lhb_med_set:
+            h_t_idx = 4 if i in idx_lhb_lat_set else 5
             h_t_val = float(env.lhb_state[h_t_idx]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > h_t_idx) else 0.0
             if activations[i] > 0.5 or env_inputs[i] > 0.25:
                 base_color = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
@@ -1079,6 +1145,9 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                 base_color = (195, 115, 210)  # Resting LHb (Rose-Violet)
 
         pygame.draw.circle(surface, base_color, (u, v), node_rad)
+        if b_type_i == 13:
+            # Amber diamond/ring marker for ventral-horn Renshaw interneuron
+            pygame.draw.circle(surface, (255, 180, 60), (u, v), node_rad + 1, width=1)
 
         if activations[i] > 0.5 or env_inputs[i] > 0.5:
             pygame.draw.circle(surface, (255, 255, 255), (u, v), max(1, node_rad // 2))
@@ -1113,28 +1182,28 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                 if h > 0:
                     pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
 
-    # 8. Synaptic Highways (Synapses rendered on top of nodes)
+    # 8. Synaptic Highways (Synapses rendered on top of nodes; sign-coded WM & compact Renshaw loops)
     for i in range(blueprint.num_neurons):
         if not is_node_visible(i): continue
+        b_type_i = int(blueprint.node_biophysics_type[i]) if hasattr(blueprint, 'node_biophysics_type') else 0
         for j in range(blueprint.num_neurons):
             if not is_node_visible(j): continue
             w = weights[i * blueprint.num_neurons + j]
-            if abs(w) > 0.35:
+            b_type_j = int(blueprint.node_biophysics_type[j]) if hasattr(blueprint, 'node_biophysics_type') else 0
+            is_spinal_loop = (b_type_i == 13 or b_type_j == 13 or (blueprint.node_signs[i] < 0 and j in motor_set_iso))
+            w_thresh = 0.12 if is_spinal_loop else 0.35
+            if abs(w) > w_thresh:
                 thickness = max(1, min(6, int(abs(w) * 3)))
                 is_active = activations[i] > 0.5
-                if blueprint.neuron_type[i] == 1:
-                    col = (255, 255, 255) if is_active else (75, 80, 95)
-                else:
-                    if blueprint.node_signs[i] > 0:
-                        col = (100, 255, 100) if is_active else (20, 80, 20)
-                    else:
-                        col = (255, 100, 100) if is_active else (90, 25, 25)
-                draw_directional_synapse(surface, col, proj_coords[i], proj_coords[j], thickness)
+                col = _get_synapse_color(blueprint, i, is_active, inter_card=False)
+                off_px = 3.0 if (b_type_i == 13 and j in motor_set_iso) else (-3.0 if (i in motor_set_iso and b_type_j == 13) else 0.0)
+                draw_directional_synapse(surface, col, proj_coords[i], proj_coords[j], thickness, offset_px=off_px)
 
     # 9. Anatomical Badges & Labels
     labels_dict = blueprint.get_node_labels()
     for depth, i in node_depths:
         if not is_node_visible(i): continue
+        b_type_i = int(blueprint.node_biophysics_type[i]) if hasattr(blueprint, 'node_biophysics_type') else 0
         if i in labels_dict:
             u, v = proj_coords[i]
             lbl_text = labels_dict[i]
@@ -1151,6 +1220,10 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             y_offset = (15 if ISO_COLLAPSE_ALL else 12) if "out" in lbl_text else (-19 if ISO_COLLAPSE_ALL else -16)
             lbl_surf = lbl_font_iso.render(lbl_text, True, col)
             surface.blit(lbl_surf, (u - lbl_surf.get_width() // 2, v + y_offset))
+        elif b_type_i == 13:
+            u, v = proj_coords[i]
+            rc_surf = lbl_font_iso.render("RC", True, (255, 185, 65))
+            surface.blit(rc_surf, (u - rc_surf.get_width() // 2, v - 14))
 
     # 7. Forensic Top Ribbon HUD
     hud_rect = pygame.Rect(20, 125, surface.get_width() - 40, 32)
@@ -1171,7 +1244,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     leg_rect = pygame.Rect(20, surface.get_height() - 65, surface.get_width() - 40, 32)
     pygame.draw.rect(surface, (22, 28, 38), leg_rect, border_radius=6)
     pygame.draw.rect(surface, (45, 60, 80), leg_rect, width=1, border_radius=6)
-    leg_text = "LEGEND: [Square] = 16-Pin Bus | (Dot) = Spike + Ca2+ + 2-AG Gold Ring | LHb = Magenta(Burst)/Violet(Primed)"
+    leg_text = "LEGEND: WM=Wht(Exc)/Rose(Inh CIN/Gi) | GM=Grn/Red | RC=Amber(Renshaw) | Gold=2-AG | LHb=Mag/Vio"
     leg_s = font_mono.render(leg_text, True, (160, 180, 200))
     surface.blit(leg_s, (leg_rect.centerx - leg_s.get_width() // 2, leg_rect.centery - leg_s.get_height() // 2))
 
@@ -1560,22 +1633,36 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     # 5. Neuron Nodes & Calcium Halos
     node_rad = 8 if ISO_COLLAPSE_ALL else 5
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
-    idx_lhb_lat = getattr(blueprint, 'idx_lhb_lateral', -1)
-    idx_lhb_med = getattr(blueprint, 'idx_lhb_medial', -1)
+    idx_bla_set_f = {n for n in (getattr(blueprint, 'idx_amygdala_bla', -1), getattr(blueprint, 'idx_amygdala_bla_r', -1)) if n >= 0}
+    idx_cea_set_f = {n for n in (getattr(blueprint, 'idx_amygdala_cea', -1), getattr(blueprint, 'idx_amygdala_cea_r', -1)) if n >= 0}
+    idx_lhb_lat_set_f = {n for n in (getattr(blueprint, 'idx_lhb_lateral', -1), getattr(blueprint, 'idx_lhb_lateral_r', -1)) if n >= 0}
+    idx_lhb_med_set_f = {n for n in (getattr(blueprint, 'idx_lhb_medial', -1), getattr(blueprint, 'idx_lhb_medial_r', -1)) if n >= 0}
+    spinal_dom_mask_f = getattr(blueprint, 'spinal_domain_mask', None)
+    motor_set_f = set(blueprint.motor_nodes)
     labels_dict = blueprint.get_node_labels()
     env_inputs = getattr(env, 'inputs', np.zeros(blueprint.num_neurons)) if env is not None else np.zeros(blueprint.num_neurons)
-    physio_dna = getattr(env, 'physio_dna', np.full(26, 0.5)) if env is not None else np.full(26, 0.5)
+    physio_dna = getattr(env, 'physio_dna', np.full(36, 0.5)) if env is not None else np.full(36, 0.5)
 
     for i in range(blueprint.num_neurons):
         card = blueprint.get_node_card(i)
         if not board_configs.get(card, {}).get("active", True): continue
         x, y = node_screen_pos[i]
         intensity = max(0, min(255, int(neuron_health[i] * 255)))
+        b_type_i = int(blueprint.node_biophysics_type[i]) if hasattr(blueprint, 'node_biophysics_type') else 0
+        d_i_f = int(env.node_to_domain[i]) if (env is not None and hasattr(env, 'node_to_domain') and i < len(env.node_to_domain)) else -1
+        is_cin_inh_f = (
+            spinal_dom_mask_f is not None and 0 <= d_i_f < len(spinal_dom_mask_f)
+            and spinal_dom_mask_f[d_i_f] and blueprint.neuron_type[i] == 1 and blueprint.node_signs[i] < 0
+        )
 
         if i in blueprint.sensory_and_cpg_nodes:
             base_col = (100, 100, intensity)
-        elif i in blueprint.motor_nodes:
+        elif i in motor_set_f:
             base_col = (intensity, 128, 128)
+        elif b_type_i == 13:
+            base_col = _get_renshaw_node_color(env, blueprint, i, activations)
+        elif is_cin_inh_f:
+            base_col = (min(255, int(intensity * 0.90)), int(intensity * 0.38), int(intensity * 0.60))
         else:
             base_col = (150, intensity, 150)
 
@@ -1583,12 +1670,12 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             base_col = (200, 200, 255)
         elif hasattr(blueprint, 'idx_pain_l') and i in [blueprint.idx_pain_l, getattr(blueprint, 'idx_pain_r', -1), getattr(blueprint, 'idx_stomach_cramp', -1), getattr(blueprint, 'idx_pain_int', -1)] and env_inputs[i] > 0.1:
             base_col = (255, 50, 50)
-        elif hasattr(blueprint, 'idx_amygdala_bla') and i == blueprint.idx_amygdala_bla and activations[blueprint.idx_amygdala_bla] > physio_dna[10]:
+        elif i in idx_bla_set_f and activations[i] > physio_dna[10]:
             base_col = (255, 100, 100)
-        elif hasattr(blueprint, 'idx_amygdala_cea') and i == blueprint.idx_amygdala_cea and activations[blueprint.idx_amygdala_cea] > physio_dna[10]:
+        elif i in idx_cea_set_f and activations[i] > physio_dna[10]:
             base_col = (255, 100, 100)
-        elif i >= 0 and i in (idx_lhb_lat, idx_lhb_med):
-            h_t_idx = 4 if i == idx_lhb_lat else 5
+        elif i in idx_lhb_lat_set_f or i in idx_lhb_med_set_f:
+            h_t_idx = 4 if i in idx_lhb_lat_set_f else 5
             h_t_val = float(env.lhb_state[h_t_idx]) if (env is not None and hasattr(env, 'lhb_state') and len(env.lhb_state) > h_t_idx) else 0.0
             if activations[i] > 0.5 or env_inputs[i] > 0.25:
                 base_col = (255, 65, 185)   # Anti-Reward Bursting (Crimson-Magenta)
@@ -1598,6 +1685,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
                 base_col = (195, 115, 210)  # Resting LHb (Rose-Violet)
 
         pygame.draw.circle(surface, base_col, (x, y), node_rad)
+        if b_type_i == 13:
+            pygame.draw.circle(surface, (255, 180, 60), (x, y), node_rad + 1, width=1)
 
         if activations[i] > 0.5 or env_inputs[i] > 0.5:
             pygame.draw.circle(surface, (255, 255, 255), (x, y), max(1, node_rad // 2))
@@ -1629,40 +1718,36 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
                 if h > 0:
                     pygame.draw.rect(surface, chem_colors[k], (pod_x + k * (bar_w + 1), pod_y + (max_h - h), bar_w, h))
 
-    # 7. Synaptic Highways (Intra-board and Inter-board rendered on top of nodes)
+    # 7. Synaptic Highways (Intra-board and Inter-board rendered on top of nodes; sign-coded WM & Renshaw loops)
     for i in range(blueprint.num_neurons):
         card_i = blueprint.get_node_card(i)
         if not board_configs.get(card_i, {}).get("active", True): continue
+        b_type_i = int(blueprint.node_biophysics_type[i]) if hasattr(blueprint, 'node_biophysics_type') else 0
         for j in range(blueprint.num_neurons):
             w = weights[i * blueprint.num_neurons + j]
-            if abs(w) > 0.35:
+            b_type_j = int(blueprint.node_biophysics_type[j]) if hasattr(blueprint, 'node_biophysics_type') else 0
+            is_spinal_loop = (b_type_i == 13 or b_type_j == 13 or (blueprint.node_signs[i] < 0 and j in motor_set_f))
+            w_thresh = 0.12 if is_spinal_loop else 0.35
+            if abs(w) > w_thresh:
                 card_j = blueprint.get_node_card(j)
                 if not board_configs.get(card_j, {}).get("active", True): continue
                 thickness = max(1, min(4, int(abs(w) * 2.5)))
                 is_active = activations[i] > 0.5
-                if blueprint.neuron_type[i] == 1:
-                    col = (255, 255, 255) if is_active else (75, 80, 95)
-                else:
-                    if blueprint.node_signs[i] > 0:
-                        col = (100, 255, 100) if is_active else (25, 85, 25)
-                    else:
-                        col = (255, 100, 100) if is_active else (95, 30, 30)
-
-                if card_i != card_j:
-                    if is_active:
-                        col = (255, 215, 80)
-                        thickness = max(2, thickness)
-                    else:
-                        col = (100, 90, 70)
+                is_inter = (card_i != card_j)
+                col = _get_synapse_color(blueprint, i, is_active, inter_card=is_inter)
+                if is_inter and is_active:
+                    thickness = max(2, thickness)
+                off_px = 3.0 if (b_type_i == 13 and j in motor_set_f) else (-3.0 if (i in motor_set_f and b_type_j == 13) else 0.0)
 
                 p1 = node_screen_pos[i]
                 p2 = node_screen_pos[j]
-                draw_directional_synapse(surface, col, p1, p2, thickness)
+                draw_directional_synapse(surface, col, p1, p2, thickness, offset_px=off_px)
 
-    # 8. Anatomical Badges Pass (with vertical staggering)
+    # 8. Anatomical Badges Pass (with vertical staggering + Renshaw RC tags)
     for i in range(blueprint.num_neurons):
         card = blueprint.get_node_card(i)
         if not board_configs.get(card, {}).get("active", True): continue
+        b_type_i = int(blueprint.node_biophysics_type[i]) if hasattr(blueprint, 'node_biophysics_type') else 0
         if i in labels_dict:
             x, y = node_screen_pos[i]
             lbl_text = labels_dict[i]
@@ -1685,12 +1770,24 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             badge_bg = pygame.Rect(x - lbl_surf.get_width() // 2 - 2, y + y_offset - 1, lbl_surf.get_width() + 4, lbl_surf.get_height() + 2)
             pygame.draw.rect(surface, (14, 18, 25), badge_bg, border_radius=2)
             surface.blit(lbl_surf, (x - lbl_surf.get_width() // 2, y + y_offset))
+        elif b_type_i == 13:
+            x, y = node_screen_pos[i]
+            y_off_rc = -14 if ISO_COLLAPSE_ALL else -11
+            rc_surf = f_node_lbl.render("RC", True, (255, 185, 65))
+            badge_bg = pygame.Rect(x - rc_surf.get_width() // 2 - 2, y + y_off_rc - 1, rc_surf.get_width() + 4, rc_surf.get_height() + 2)
+            pygame.draw.rect(surface, (14, 18, 25), badge_bg, border_radius=2)
+            surface.blit(rc_surf, (x - rc_surf.get_width() // 2, y + y_off_rc))
 
     # 9. Bottom Legend Ribbon
     leg_rect = pygame.Rect(20, 958, surface.get_width() - 40, 26)
     pygame.draw.rect(surface, (20, 26, 36), leg_rect, border_radius=5)
     pygame.draw.rect(surface, (45, 60, 80), leg_rect, width=1, border_radius=5)
-    leg_text = "MOTHERBOARD ZOOMED (16x16) | [0] Restore 4-Board View | [I] 3D Iso | Gold Halo=2-AG | LHb=Magenta/Violet" if ISO_COLLAPSE_ALL else "4 BOARDS (16x16 EACH) | [I] 3D Iso | [1/2/3] Toggle Cards | [0] Zoom Motherboard | Gold Halo=2-AG"
+    num_boards = len(board_configs)
+    leg_text = (
+        f"MOTHERBOARD ZOOMED (16x16) | [0] Restore {num_boards}-Board | [I] 3D Iso | WM:Wht/Rose | RC:Amber | Gold:2-AG"
+        if ISO_COLLAPSE_ALL
+        else f"{num_boards} BOARDS | [I] 3D Iso | [1-5] Toggle Cards | [0] Zoom MB | WM:Wht(Exc)/Rose(Inh) | RC:Amber | Gold:2-AG"
+    )
     leg_surf = f_mono_sub.render(leg_text, True, (160, 190, 215))
     surface.blit(leg_surf, (leg_rect.centerx - leg_surf.get_width() // 2, leg_rect.centery - leg_surf.get_height() // 2))
 
@@ -1871,8 +1968,15 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
             cpg_history.append(cpg_osc)
             if len(cpg_history) > 60:
                 cpg_history.pop(0)
-        cpg_drive_l = 0.25 * max(0.0, cpg_osc)
-        cpg_drive_r = 0.25 * max(0.0, -cpg_osc)
+        cpg_node_act = max(0.0, cpg_osc)
+        rc_l_act, rc_r_act = 0.0, 0.0
+        rc_switch_lbl, rc_switch_col = "BASAL (1.0x)", (140, 175, 210)
+        g34_rho0, g35_rc = 0.25, 1.00
+        tr_ml, tr_mr = 0.0, 0.0
+        cin_l_act, cin_r_act = 0.0, 0.0
+        mot_2ag, mot_a1_dse, kcc2_gain = 0.0, 0.0, 1.0
+        shunt_l, shunt_r = 0.0, 0.0
+        exc_l_drv, exc_r_drv = 0.0, 0.0
         
         touch_l = bool(sensory[11] > 0.5)
         touch_r = bool(sensory[12] > 0.5)
@@ -1998,11 +2102,62 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         sun_int_env = float(getattr(env, 'sun_intensity', scn_sig_disp))
         scn_is_night = (sun_int_env <= 0.001 and scn_sig_disp < 0.2) or (scn_sig_disp < 0.2 and mel_disp > 0.15)
         
-        cpg_period = int(getattr(env, 'cpg_period', 16))
+        cpg_period = max(1, int(getattr(env, 'worm_cpg', getattr(env, 'cpg_period', 16))))
         cpg_phase = env.frames_lived * (2.0 * math.pi / float(cpg_period))
         cpg_osc = math.sin(cpg_phase)
-        cpg_drive_l = 0.25 * max(0.0, cpg_osc)
-        cpg_drive_r = 0.25 * max(0.0, -cpg_osc)
+        idx_cpg_node = getattr(blueprint, 'idx_cpg_pacemaker', -1)
+        cpg_node_act = float(env.activations[idx_cpg_node]) if (idx_cpg_node >= 0 and idx_cpg_node < len(env.activations)) else 0.0
+
+        # Ventral-horn Renshaw, V0d CIN, spinal 2-AG / A1R DSE, KCC2, and Vogels iSTDP telemetry
+        g34_rho0 = float(env.physio_dna[34]) if (hasattr(env, 'physio_dna') and len(env.physio_dna) > 34 and env.physio_dna[34] > 0.0) else 0.25
+        g35_rc = float(env.physio_dna[35]) if (hasattr(env, 'physio_dna') and len(env.physio_dna) > 35 and env.physio_dna[35] > 0.0) else 1.00
+        btypes = getattr(blueprint, 'node_biophysics_type', None)
+        out_l_dom_nodes = list(named_doms.get('OUT_L', []))
+        out_r_dom_nodes = list(named_doms.get('OUT_R', []))
+        rc_l_nodes = [n for n in out_l_dom_nodes if btypes is not None and int(btypes[n]) == 13]
+        rc_r_nodes = [n for n in out_r_dom_nodes if btypes is not None and int(btypes[n]) == 13]
+        rc_l_act = float(np.mean([max(env.activations[n], env.node_traces[n]) for n in rc_l_nodes])) if rc_l_nodes else 0.0
+        rc_r_act = float(np.mean([max(env.activations[n], env.node_traces[n]) for n in rc_r_nodes])) if rc_r_nodes else 0.0
+
+        mot_dom_indices = [d for d in range(blueprint.num_domains) if hasattr(blueprint, 'motor_domain_mask') and blueprint.motor_domain_mask[d]]
+        mot_ser = float(np.mean([env.serotonin[d] for d in mot_dom_indices])) if (mot_dom_indices and hasattr(env, 'serotonin')) else s_mean
+        mot_ne = float(np.mean([env.norepinephrine[d] for d in mot_dom_indices])) if (mot_dom_indices and hasattr(env, 'norepinephrine')) else 0.1
+        mot_occ_2a = min(1.5, g_2a * ((mot_ser * mot_ser) / ((mot_ser * mot_ser) + 1.8225)))
+        kcc2_gain = 1.0 + (0.35 * mot_occ_2a * 0.85)
+        if hasattr(env, 'vlpo_state') and env.vlpo_state[0] == 2:
+            rc_switch_lbl, rc_switch_col = "REM ATONIA (-85%)", (185, 130, 255)
+        elif mot_ne > 0.65:
+            rc_switch_lbl, rc_switch_col = "LC-NE BRAKE (SPRINT)", (80, 225, 255)
+        elif mot_occ_2a > 0.25:
+            rc_switch_lbl, rc_switch_col = "5-HT2A BOOST (STAB)", (255, 185, 65)
+        else:
+            rc_switch_lbl, rc_switch_col = "BASAL (1.0x)", (140, 175, 210)
+
+        tr_ml = float(np.mean(env.node_traces[blueprint.motor_l])) if len(blueprint.motor_l) > 0 else 0.0
+        tr_mr = float(np.mean(env.node_traces[blueprint.motor_r])) if len(blueprint.motor_r) > 0 else 0.0
+
+        sr_l_cin = [n for n in named_doms.get('SPINAL_REFLEX_L', []) if blueprint.neuron_type[n] == 1 and blueprint.node_signs[n] < 0]
+        sr_r_cin = [n for n in named_doms.get('SPINAL_REFLEX_R', []) if blueprint.neuron_type[n] == 1 and blueprint.node_signs[n] < 0]
+        cin_l_act = float(np.mean([max(env.activations[n], env.node_traces[n]) for n in sr_l_cin])) if sr_l_cin else 0.0
+        cin_r_act = float(np.mean([max(env.activations[n], env.node_traces[n]) for n in sr_r_cin])) if sr_r_cin else 0.0
+
+        mot_nodes_all = list(blueprint.motor_nodes)
+        mot_2ag = float(np.mean([env.ecb_2ag[n] for n in mot_nodes_all])) if (mot_nodes_all and hasattr(env, 'ecb_2ag')) else 0.0
+        mot_ip3 = float(np.mean([env.domain_ip3[d] for d in mot_dom_indices])) if (mot_dom_indices and hasattr(env, 'domain_ip3')) else 0.0
+        mot_ado = float(np.mean([env.adenosine_pool[d] for d in mot_dom_indices])) if (mot_dom_indices and hasattr(env, 'adenosine_pool')) else 0.0
+        mot_a1 = mot_ado / (mot_ado + 60.0)
+        ip3_eff_m = mot_ip3 + (0.45 * mot_2ag)
+        mot_a1_dse = min(0.35, 0.35 * (ip3_eff_m / (ip3_eff_m + 0.30)) * (0.55 + (0.45 * mot_a1))) if ip3_eff_m > 0.01 else 0.0
+
+        # Instantaneous incoming excitatory vs inhibitory drive onto OUT_L_1/2 and OUT_R_1/2
+        w_mat = env.weights.reshape((blueprint.num_neurons, blueprint.num_neurons))
+        sig_arr = getattr(env, 'signals', np.zeros(blueprint.num_neurons))
+        inh_sigs = np.where(blueprint.node_signs < 0, np.abs(sig_arr), 0.0)
+        exc_sigs = np.where(blueprint.node_signs > 0, np.abs(sig_arr), 0.0)
+        shunt_l = float(np.mean([np.dot(inh_sigs, np.abs(w_mat[:, m])) for m in blueprint.motor_l])) * kcc2_gain if len(blueprint.motor_l) > 0 else 0.0
+        shunt_r = float(np.mean([np.dot(inh_sigs, np.abs(w_mat[:, m])) for m in blueprint.motor_r])) * kcc2_gain if len(blueprint.motor_r) > 0 else 0.0
+        exc_l_drv = float(np.mean([np.dot(exc_sigs, np.abs(w_mat[:, m])) for m in blueprint.motor_l])) if len(blueprint.motor_l) > 0 else 0.0
+        exc_r_drv = float(np.mean([np.dot(exc_sigs, np.abs(w_mat[:, m])) for m in blueprint.motor_r])) if len(blueprint.motor_r) > 0 else 0.0
         
         idx_tl = getattr(blueprint, 'idx_touch_l', -1)
         idx_tr = getattr(blueprint, 'idx_touch_r', -1)
@@ -2133,30 +2288,65 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
 
     # Panel 3: MOTOR HUB
     p3_rect = pygame.Rect(10, 674, width - 20, 296)
-    draw_card_frame(dash_surface, p3_rect, "🦾 PANEL 3: MOTOR HUB (CPG OSCILLATOR, SPINAL REFLEXES & ACTUATORS)", "PORT 5558 | CPG PACEMAKER SINE WAVE | OLIGOSYNAPTIC REFLEX BYPASS")
-    dash_surface.blit(sub_font.render("CPG PACEMAKER (LOCOMOTION OSCILLATOR)", True, (180, 215, 255)), (28, 712))
-    draw_oscilloscope(dash_surface, 28, 734, 260, 85, cpg_history)
-    dash_surface.blit(small_font.render(f"Period: {cpg_period} Ticks | Phase: {cpg_phase % (2*math.pi):.2f} rad", True, (140, 180, 220)), (28, 826))
-    draw_metric_bar(dash_surface, 28, 848, 125, 14, cpg_drive_l, 0.25, (0, 240, 220), f"CPG L: {cpg_drive_l:.2f}")
-    draw_metric_bar(dash_surface, 163, 848, 125, 14, cpg_drive_r, 0.25, (0, 240, 220), f"CPG R: {cpg_drive_r:.2f}")
+    draw_card_frame(dash_surface, p3_rect, "🦾 PANEL 3: MOTOR HUB (VENTRAL HORN, RENSHAW, SPINAL E:I & ACTUATORS)", "PORT 5558 | EVOLVED CPG | V0d CIN | RENSHAW + VOGELS iSTDP")
 
-    dash_surface.blit(sub_font.render("SPINAL REFLEX ARC (GREY MATTER BYPASS)", True, (180, 215, 255)), (mid_x, 712))
-    draw_reflex_chip(dash_surface, mid_x, 736, 120, 24, "WHISKER L", touch_l, (0, 240, 255))
-    draw_reflex_chip(dash_surface, mid_x + 130, 736, 120, 24, "WHISKER R", touch_r, (0, 240, 255))
-    draw_reflex_chip(dash_surface, mid_x, 768, 120, 24, "PAIN L", pain_l, (255, 60, 60))
-    draw_reflex_chip(dash_surface, mid_x + 130, 768, 120, 24, "PAIN R", pain_r, (255, 60, 60))
-    draw_reflex_chip(dash_surface, mid_x, 800, 250, 24, "PREDATOR ESCAPE BYPASS", bird_strike, (255, 50, 80))
-    dash_surface.blit(small_font.render("Latency: < 0.05 ms (Bypasses Slow Cognitive Cortex)", True, (100, 230, 140)), (mid_x, 840))
+    # Left Column: CPG Pacemaker + Renshaw Loop + Vogels iSTDP Target Rate
+    dash_surface.blit(sub_font.render("CPG PACEMAKER & RENSHAW LOOP", True, (180, 215, 255)), (28, 710))
+    draw_oscilloscope(dash_surface, 28, 730, 246, 62, cpg_history)
+    cpg_state_txt = f"Period: {cpg_period}f | CPG_NODE: {'FIRE' if cpg_node_act > 0.5 else 'IDLE'} (Evolved)"
+    dash_surface.blit(small_font.render(cpg_state_txt, True, (140, 180, 220)), (28, 798))
+    dash_surface.blit(sub_font.render(f"RENSHAW BRAKE (G35:{g35_rc:.2f})", True, (255, 195, 100)), (28, 818))
+    draw_metric_bar(dash_surface, 28, 836, 118, 15, rc_l_act, 1.0, (255, 155, 45), f"RC L: {rc_l_act*100:.0f}%")
+    draw_metric_bar(dash_surface, 154, 836, 120, 15, rc_r_act, 1.0, (255, 155, 45), f"RC R: {rc_r_act*100:.0f}%")
+    draw_pill(dash_surface, 28, 858, 246, 22, f"RC SWITCH: {rc_switch_lbl}", rc_switch_col)
 
-    dash_surface.blit(sub_font.render("NEUROMUSCULAR ACTUATION & REPRODUCTION", True, (180, 215, 255)), (r_x, 712))
-    draw_metric_bar(dash_surface, r_x, 736, 140, 16, motor_l, 1.0, (80, 200, 255), f"Thrust L: {motor_l*100:.1f}%")
-    draw_metric_bar(dash_surface, r_x + 150, 736, 140, 16, motor_r, 1.0, (80, 200, 255), f"Thrust R: {motor_r*100:.1f}%")
-    draw_bite_meter(dash_surface, r_x, 764, 290, 18, bite_val)
+    tr_col = (100, 245, 150) if (abs(tr_ml - g34_rho0) < 0.22 and abs(tr_mr - g34_rho0) < 0.22) else ((255, 145, 70) if max(tr_ml, tr_mr) > g34_rho0 + 0.22 else (130, 195, 245))
+    dash_surface.blit(small_font.render(f"Vogels iSTDP ρ₀(G34): {g34_rho0:.2f} | Tr L:{tr_ml:.2f} R:{tr_mr:.2f}", True, tr_col), (28, 888))
+    draw_metric_bar(dash_surface, 28, 906, 118, 14, tr_ml, 1.0, (90, 215, 165), f"Tr L: {tr_ml:.2f}")
+    draw_metric_bar(dash_surface, 154, 906, 120, 14, tr_mr, 1.0, (90, 215, 165), f"Tr R: {tr_mr:.2f}")
+    # Red target-rate ticks on both motor trace bars showing Gene 34 rho_0 equilibrium
+    for bx_t, bw_t in ((28, 118), (154, 120)):
+        tx_rho = bx_t + int(bw_t * max(0.0, min(1.0, g34_rho0)))
+        pygame.draw.line(dash_surface, (255, 85, 85), (tx_rho, 904), (tx_rho, 922), 2)
+    dash_surface.blit(small_font.render("iSTDP: Ca2+ iLTP Above ρ₀ | Uncond. Floor Below", True, (115, 140, 170)), (28, 928))
+
+    # Middle Column: Spinal Reflex Arc + V0d/dI6 Commissural & Spinal 2-AG
+    dash_surface.blit(sub_font.render("SPINAL REFLEX & COMMISSURAL (V0d)", True, (180, 215, 255)), (mid_x, 710))
+    draw_reflex_chip(dash_surface, mid_x, 732, 120, 23, "WHISKER L", touch_l, (0, 240, 255))
+    draw_reflex_chip(dash_surface, mid_x + 130, 732, 120, 23, "WHISKER R", touch_r, (0, 240, 255))
+    draw_reflex_chip(dash_surface, mid_x, 761, 120, 23, "PAIN L", pain_l, (255, 60, 60))
+    draw_reflex_chip(dash_surface, mid_x + 130, 761, 120, 23, "PAIN R", pain_r, (255, 60, 60))
+    draw_reflex_chip(dash_surface, mid_x, 790, 250, 23, "PREDATOR ESCAPE BYPASS", bird_strike, (255, 50, 80))
+
+    dash_surface.blit(sub_font.render("LAMINA VIII V0d CIN & SPINAL 2-AG", True, (255, 130, 185)), (mid_x, 822))
+    draw_metric_bar(dash_surface, mid_x, 840, 120, 15, cin_l_act, 1.0, (255, 80, 150), f"V0d L->R:{cin_l_act*100:.0f}%")
+    draw_metric_bar(dash_surface, mid_x + 130, 840, 120, 15, cin_r_act, 1.0, (255, 80, 150), f"V0d R->L:{cin_r_act*100:.0f}%")
+    dash_surface.blit(small_font.render(f"Motor 2-AG: {mot_2ag:.2f} (Spinal CB1R DSI <= 30%)", True, (255, 215, 110)), (mid_x, 864))
+    dash_surface.blit(small_font.render(f"Astro A1R DSE: {mot_a1_dse*100:.0f}% | 5-HT2A KCC2: {kcc2_gain:.2f}x", True, (150, 225, 210)), (mid_x, 884))
+    has_sp_arch = bool(getattr(blueprint, 'spinal_inhibition_architecture', False))
+    arch_pill_txt = "SPINAL ARCH: V0d + RC + DIV SHUNT" if has_sp_arch else "LEGACY v10 MOTOR ARCH"
+    arch_pill_col = (100, 235, 185) if has_sp_arch else (140, 160, 185)
+    draw_pill(dash_surface, mid_x, 906, 250, 22, arch_pill_txt, arch_pill_col)
+    dash_surface.blit(small_font.render("Ventral Commissure: tau=1f | OUT_BITE: No RC", True, (115, 140, 170)), (mid_x, 936))
+
+    # Right Column: Neuromuscular Actuation + Divisive Perisomatic Shunting
+    dash_surface.blit(sub_font.render("NEUROMUSCULAR ACTUATION & SHUNTING", True, (180, 215, 255)), (r_x, 710))
+    draw_metric_bar(dash_surface, r_x, 732, 140, 16, motor_l, 1.0, (80, 200, 255), f"Thrust L: {motor_l*100:.1f}%")
+    draw_metric_bar(dash_surface, r_x + 150, 732, 140, 16, motor_r, 1.0, (80, 200, 255), f"Thrust R: {motor_r*100:.1f}%")
+    draw_bite_meter(dash_surface, r_x, 756, 290, 18, bite_val)
+
+    dash_surface.blit(sub_font.render("PERISOMATIC DIVISIVE SHUNT (F-TYPE + RC)", True, (255, 150, 140)), (r_x, 782))
+    draw_metric_bar(dash_surface, r_x, 800, 140, 15, shunt_l, 2.5, (255, 95, 110), f"Shunt L: {shunt_l:.2f}")
+    draw_metric_bar(dash_surface, r_x + 150, 800, 140, 15, shunt_r, 2.5, (255, 95, 110), f"Shunt R: {shunt_r:.2f}")
+    dash_surface.blit(small_font.render(f"Live Exc/Inh Drive  L:{exc_l_drv:.2f}/{shunt_l:.2f}  |  R:{exc_r_drv:.2f}/{shunt_r:.2f}", True, (195, 210, 230)), (r_x, 822))
+
     ovi_ready = bool(stomach >= 0.7 * max_stomach)
     ovi_col = (255, 215, 0) if ovi_ready else (100, 140, 180)
     ovi_txt = f"🥚 OVIPOSITION UNLOCKED (Clutch: {total_eggs} | 35% ATP Tax)" if ovi_ready else f"🥚 OVIPOSITION GATED (Stomach: {stm_pct:.1f}% / Req: 70%)"
-    draw_pill(dash_surface, r_x, 796, 290, 22, ovi_txt, ovi_col)
-    dash_surface.blit(small_font.render("Biomechanical Feeding: Passive Disabled | Bite > 0.08 Required", True, (120, 145, 175)), (r_x, 836))
+    draw_pill(dash_surface, r_x, 846, 290, 22, ovi_txt, ovi_col)
+    dash_surface.blit(small_font.render("Biomechanical Feeding: Passive Disabled | Bite > 0.08", True, (120, 145, 175)), (r_x, 878))
+    dash_surface.blit(small_font.render("OUT_L/R: 70% Local Inh + Divisive Shunt + Renshaw", True, (115, 145, 175)), (r_x, 898))
+    dash_surface.blit(small_font.render("OUT_BITE: Masticatory 56% Inh (CCK Satiety, No RC)", True, (115, 145, 175)), (r_x, 918))
 
     # Footer Hotkeys
     dash_surface.blit(small_font.render("Hotkeys:  [3 / P] Toggle 3-Panel vs Network  |  [V] Retinotopic Mode  |  [F] Fast Sim  |  [ESC] Exit", True, (130, 150, 180)), (20, 978))
@@ -2424,30 +2614,41 @@ def run_main_visualizer():
                         rem_state = "AWAKE"
 
 
-                     # Format Astro Demands safely
+                    # Format Astro Demands & dynamic sensor indices safely
                     astro_demands_list = [f"{d:.2f}" for d in env.ambient_gaba]
                     astro_demands_str = "[" + ", ".join(astro_demands_list) + "]"
+                    amap = getattr(blueprint, 'anatomy_map', {})
+                    sf_l1 = amap.get('SMELL_FOOD_L_1', 16)
+                    sf_l2 = amap.get('SMELL_FOOD_L_2', 17)
+                    sf_r1 = amap.get('SMELL_FOOD_R_1', 40)
+                    sf_r2 = amap.get('SMELL_FOOD_R_2', 41)
+                    rc_nodes_dbg = [n for n in range(blueprint.num_neurons) if hasattr(blueprint, 'node_biophysics_type') and int(blueprint.node_biophysics_type[n]) == 13]
+                    rc_act_dbg = float(np.mean(env.activations[rc_nodes_dbg])) if rc_nodes_dbg else 0.0
+                    g34_dbg = float(env.physio_dna[34]) if len(env.physio_dna) > 34 else 0.25
+                    g35_dbg = float(env.physio_dna[35]) if len(env.physio_dna) > 35 else 1.00
+                    tr_l_dbg = float(np.mean(env.node_traces[blueprint.motor_l])) if len(blueprint.motor_l) > 0 else 0.0
+                    tr_r_dbg = float(np.mean(env.node_traces[blueprint.motor_r])) if len(blueprint.motor_r) > 0 else 0.0
                     log_str = f"""
     [Gen {generation} | Frame {env.frames_lived:04d}] --- DEEP STATE DUMP ---
       Inputs Fired : {active_inputs.tolist()}
       Position     : Worm_X={env.worm_x[0]:.1f} | Foods_X={env.foods_x[:5]}...
       Stomach      : {env.stomach[0]:.2f} / {env.max_stomach:.2f}
       Vesicles     : Avg {np.mean(env.vesicles):.2f} / {env.max_vesicle_pool:.2f} / 1.00 | Min: {np.min(env.vesicles):.2f}
-      Calcium (STP): Avg {np.mean(env.calcium):.3f} | Max: {np.max(env.calcium):.3f} | Max: {np.max(env.calcium):.3f}   <-- Working Memory
+      Calcium (STP): Avg {np.mean(env.calcium):.3f} | Max: {np.max(env.calcium):.3f}   <-- Working Memory
       Activations  : {np.sum(env.activations > 0.5)}/{blueprint.num_neurons} nodes firing | Max Signal: {np.max(env.activations):.4f}
       Traces       : Mean: {np.mean(env.node_traces):.4f} | Max: {np.max(env.node_traces):.4f}
       Sleep Tags   : Mean: {np.mean(env.synaptic_tags):.4f} | Max: {np.max(env.synaptic_tags):.4f}
       Health       : Min: {np.min(env.neuron_health):.4f} | Max: {np.max(env.neuron_health):.4f} | Dead: {np.sum(env.neuron_health <= 0)}/{blueprint.num_neurons}
-      Astro Demands: [f"{astro_demands_str}" for dom in blueprint.astrocyte_domains]
-      Weights      : Min: {np.min(env.weights):.4f} | Max: {np.max(env.weights):.4f} | Mean: {np.mean(env.weights):.4f}"
+      Astro Demands: {astro_demands_str}
+      Weights      : Min: {np.min(env.weights):.4f} | Max: {np.max(env.weights):.4f} | Mean: {np.mean(env.weights):.4f}
 
       --- SENSOR DEBUG ---
 
                       value              health
-      smell_food_l_1: {env.inputs[16]}   {env.neuron_health[16]}
-      smell_food_l_2: {env.inputs[17]}   {env.neuron_health[17]}
-      smell_food_r_1: {env.inputs[40]}   {env.neuron_health[40]}
-      smell_food_r_2: {env.inputs[41]}   {env.neuron_health[41]}
+      smell_food_l_1: {env.inputs[sf_l1]:.4f}   {env.neuron_health[sf_l1]:.4f}
+      smell_food_l_2: {env.inputs[sf_l2]:.4f}   {env.neuron_health[sf_l2]:.4f}
+      smell_food_r_1: {env.inputs[sf_r1]:.4f}   {env.neuron_health[sf_r1]:.4f}
+      smell_food_r_2: {env.inputs[sf_r2]:.4f}   {env.neuron_health[sf_r2]:.4f}
 
       🧪 --- CHEMICAL COMPASS ---
       State        : Asleep: {is_asleep_str} | Phase: {rem_state}
@@ -2461,6 +2662,7 @@ def run_main_visualizer():
       D-Ser / Gly  : D-Ser Mean/Max: {np.mean(env.domain_d_serine):.3f}/{np.max(env.domain_d_serine):.3f} | Glycine Mean: {np.mean(env.domain_glycine):.3f}
       LHb Anti-Rwd : V_expect: {env.lhb_state[0]:.3f} | h_T: {env.lhb_state[1]:.3f} | R_recent: {env.lhb_state[2]:.3f} | [K+]o Min/Max: {np.min(env.domain_potassium):.2f}/{np.max(env.domain_potassium):.2f} mM
       CB Forward   : Cancel: {env.cb_state[10]:.3f} | M_prop: {env.cb_state[7]:.3f} | SPE L/R: {env.cb_state[8]:.2f}/{env.cb_state[9]:.2f} | W_BG: {env.cb_state[6]:.2f}
+      Spinal E:I   : Renshaw Act: {rc_act_dbg:.2f} (G35:{g35_dbg:.2f}) | Motor Trace L/R: {tr_l_dbg:.2f}/{tr_r_dbg:.2f} (iSTDP rho_0 G34:{g34_dbg:.2f})
     """
                     f.write(log_str)
                     f.write("-" * 50 + "\n")
