@@ -138,7 +138,7 @@ def test_iprgc_melanopsin_photic_entrainment_and_shadow_invariance():
     print("\n--- Test 1: ipRGC Melanopsin Photic Entrainment & Shadow Invariance ---")
     bp, env = _build_test_env()
 
-    assert env.iprgc_melanopsin.shape == (1,), f"iprgc_melanopsin must be shape (1,), got {env.iprgc_melanopsin.shape}"
+    assert env.iprgc_melanopsin.shape == (2,), f"iprgc_melanopsin must be shape (2,), got {env.iprgc_melanopsin.shape}"
     assert env.iprgc_melanopsin[0] == 0.0, "Initial ipRGC melanopsin irradiance should be 0.0"
 
     # Step 1: Sustained daylight (sun_intensity = 0.90 for 30 steps)
@@ -182,8 +182,8 @@ def test_type2_permissive_sleep_initiation():
     print("\n--- Test 2: Type-2 Permissive Sleep Initiation (A2A + 5-HT2C) ---")
     bp, env = _build_test_env()
 
-    assert env.vlpo_state.shape == (3,), f"vlpo_state must have shape (3,), got {env.vlpo_state.shape}"
-    assert np.all(env.vlpo_state == 0), "Initially awake: all 3 registers must be 0"
+    assert env.vlpo_state.shape == (5,), f"vlpo_state must have shape (5,), got {env.vlpo_state.shape}"
+    assert np.all(env.vlpo_state == 0), "Initially awake: all 5 registers must be 0"
 
     # Low adenosine & awake: Type-2 should be inactive
     env.adenosine_pool.fill(10.0)
@@ -290,8 +290,8 @@ def test_live_simulation_execution():
         assert not np.isnan(env.worm_health[0]), f"NaN encountered in worm_health at step {step}"
         assert not np.isnan(env.iprgc_melanopsin[0]), f"NaN encountered in iprgc_melanopsin at step {step}"
 
-    assert env.vlpo_state.shape == (3,), f"env.vlpo_state shape must be (3,), got {env.vlpo_state.shape}"
-    assert env.iprgc_melanopsin.shape == (1,), f"env.iprgc_melanopsin shape must be (1,), got {env.iprgc_melanopsin.shape}"
+    assert env.vlpo_state.shape == (5,), f"env.vlpo_state shape must be (5,), got {env.vlpo_state.shape}"
+    assert env.iprgc_melanopsin.shape == (2,), f"env.iprgc_melanopsin shape must be (2,), got {env.iprgc_melanopsin.shape}"
     print(f"  30 steps successfully completed.")
     print(f"  Final state: vlpo_state={env.vlpo_state.tolist()}, iprgc_melanopsin={env.iprgc_melanopsin[0]:.4f}, frames_lived={env.frames_lived}")
     print("  ✅ Live WormEnvironment simulation execution verified.")

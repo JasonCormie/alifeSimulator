@@ -42,6 +42,8 @@ PHYSIO_GENE_UNLOCK_TIER = np.array([
     0,  # 33: Cx43 Ser365 Shield
     0,  # 34: iSTDP Target Rate rho_0 (motor/spinal homeostatic E:I active Tier 0)
     0,  # 35: Renshaw Feedback Gain (ipsilateral thruster Renshaw loop active Tier 0)
+    0,  # 36: Homeostatic Buildup tau_i (Borbely Process S waking buildup constant active Tier 0)
+    0,  # 37: Circadian Process C Amplitude (Daan 5-harmonic alerting amplitude active Tier 0)
 ], dtype=np.int32)
 
 # =====================================================================

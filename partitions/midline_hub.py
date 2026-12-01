@@ -110,7 +110,7 @@ class MidlineHubWorker:
         self.sac_gaba = np.zeros(N, dtype=np.float64)
         self.vlpo_state = np.zeros(5, dtype=np.int32)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
-        self.rem_ach = np.zeros(1, dtype=np.float64)
+        self.rem_ach = np.array([0.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.satiety_cck = np.zeros(1, dtype=np.float64)
         self.satiety_leptin = np.full(1, 0.5, dtype=np.float64)
         self.satiety_ghrelin = np.zeros(1, dtype=np.float64)
@@ -129,7 +129,7 @@ class MidlineHubWorker:
         self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.oxytocin = np.zeros(D, dtype=np.float64)
         self.oxt_metabolite = np.zeros(D, dtype=np.float64)
-        self.iprgc_melanopsin = np.zeros(1, dtype=np.float64)
+        self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
         self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0], dtype=np.float64)
         self.cx43_state = np.zeros((D, 4), dtype=np.float64)
         self.cx43_state[:, 0] = 0.75
@@ -286,6 +286,10 @@ class MidlineHubWorker:
                 else:
                     d_nodes = bp.astrocyte_domains[d]
                     self.domain_activity[d] = float(np.mean(self.node_traces[d_nodes])) if d_nodes else 0.0
+            dom_active_sync = np.array(
+                [any(self.allowed_node_mask[bp.astrocyte_domains[d]]) if d < len(bp.astrocyte_domains) else False for d in range(self.num_domains)],
+                dtype=np.bool_
+            )
             syncytium_step(
                 self.num_domains, bp.syncytium_adjacency,
                 self.dopamine, self.serotonin, self.norepinephrine, self.acetylcholine,
@@ -293,7 +297,8 @@ class MidlineHubWorker:
                 6, self.domain_calcium, bp.seizure_threshold,
                 self.domain_potassium, self.domain_lactate, self.domain_ip3,
                 self.domain_d_serine, self.cx43_state,
-                self.syncytium_weights, self.domain_activity, bp.domain_hemisphere
+                self.syncytium_weights, self.domain_activity, bp.domain_hemisphere,
+                dom_active_sync
             )
 
         # Synthesize final motor egress vector for client_gateway.py

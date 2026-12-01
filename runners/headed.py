@@ -1909,6 +1909,110 @@ def draw_pill(surface, x, y, w, h, text, border_col):
     t_surf = f_pill.render(text, True, border_col)
     surface.blit(t_surf, (x + (w - t_surf.get_width()) // 2, y + (h - t_surf.get_height()) // 2))
 
+
+def _compute_active_sleep_telemetry(env, blueprint):
+    """Computes active-domain Process S/C sleep telemetry aligned with core/physiology_engine.py."""
+    num_doms = getattr(blueprint, 'num_domains', len(env.adenosine_pool))
+    dom_list = getattr(blueprint, 'astrocyte_domains', [])
+    allowed = getattr(env, 'allowed_node_mask', None)
+    act_doms = []
+    for d in range(min(num_doms, len(env.adenosine_pool))):
+        if d < len(dom_list) and allowed is not None:
+            if any(allowed[n] for n in dom_list[d] if 0 <= n < len(allowed)):
+                act_doms.append(d)
+        else:
+            act_doms.append(d)
+    if not act_doms:
+        act_doms = list(range(len(env.adenosine_pool)))
+
+    act_ado = float(np.mean(env.adenosine_pool[act_doms])) if len(env.adenosine_pool) > 0 else 0.0
+    a1_act = float(np.mean(env.a1_receptors[act_doms])) if (hasattr(env, 'a1_receptors') and len(env.a1_receptors) > 0) else 0.0
+    mel = float(env.melatonin[0]) if (hasattr(env, 'melatonin') and len(env.melatonin) > 0) else 0.0
+    phi = float(env.circadian_phase[0]) if (hasattr(env, 'circadian_phase') and len(env.circadian_phase) > 0) else 0.0
+
+    psi_c = phi + 1.8305
+    c_alert = -(
+        0.97 * math.sin(psi_c)
+        + 0.22 * math.sin(2.0 * psi_c)
+        + 0.07 * math.sin(3.0 * psi_c)
+        + 0.03 * math.sin(4.0 * psi_c)
+        + 0.001 * math.sin(5.0 * psi_c)
+    )
+    dna = getattr(env, 'physio_dna', blueprint.physio_start)
+    emb_dur = max(1.0, float(dna[18]))
+    juv_dur = max(1.0, float(dna[19]))
+    p_circ_amp = float(dna[37]) if (len(dna) > 37 and dna[37] > 0.0) else float(blueprint.physio_start[37])
+    circ_mid = emb_dur + (0.5 * juv_dur)
+    circ_k = 6.0 / max(100.0, juv_dur)
+    t_lived = float(getattr(env, 'frames_lived', 0))
+    m_circ = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, circ_k * (t_lived - circ_mid)))))
+    circ_scale = (p_circ_amp / 0.12) * (0.25 + (0.75 * m_circ))
+
+    circ_wake_pos = max(0.0, 0.50 + (0.50 * c_alert))
+    circ_orexin = (0.25 + (0.75 * m_circ)) * 0.55 * circ_wake_pos * (1.0 - (0.80 * mel))
+    ghr = float(env.satiety_ghrelin[0]) if (hasattr(env, 'satiety_ghrelin') and len(env.satiety_ghrelin) > 0) else 0.0
+    lep = float(env.satiety_leptin[0]) if (hasattr(env, 'satiety_leptin') and len(env.satiety_leptin) > 0) else 0.5
+    cck = float(env.satiety_cck[0]) if (hasattr(env, 'satiety_cck') and len(env.satiety_cck) > 0) else 0.0
+    emg_orx = float(env.iprgc_melanopsin[1]) if (hasattr(env, 'iprgc_melanopsin') and len(env.iprgc_melanopsin) >= 2) else 0.0
+    metab_orexin = (ghr * 0.65) + ((1.0 - lep) * 0.35) - (cck * 0.25)
+    orexin_lvl = max(0.0, min(1.0, max(circ_orexin, (0.35 * circ_orexin) + metab_orexin) + emg_orx))
+
+    eff_c_alert = (c_alert * (1.0 - (0.35 * mel))) - (0.30 * mel)
+    p_sleep = float(getattr(blueprint, 'sleep_threshold', 50.0))
+    hist_lvl = min(1.0, 0.40 * (1.0 - mel) + 0.60 * orexin_lvl)
+    h_upper = max(25.0, p_sleep + (16.0 * circ_scale * eff_c_alert) + (orexin_lvl * 40.0) + (hist_lvl * 30.0) - (mel * 26.0))
+    h_lower = max(7.5, 18.0 + (12.0 * circ_scale * c_alert) - (6.0 * mel))
+
+    a2a_drive = ((act_ado * act_ado) / ((act_ado * act_ado) + (42.0 * 42.0))) * 100.0 if act_ado > 0.0 else 0.0
+    mean_5ht = float(np.mean(env.serotonin)) if (hasattr(env, 'serotonin') and len(env.serotonin) > 0) else 0.0
+    type2_drive = a2a_drive * (1.0 + (0.40 * min(1.0, mean_5ht)))
+    pressure_pct = max(0.0, min(1.0, max(act_ado, type2_drive) / max(25.0, h_upper)))
+
+    phi_mod = phi % (2.0 * math.pi)
+    if c_alert >= 0.75:
+        phase_tag = "WMZ (EVENING)"
+    elif c_alert <= -0.75:
+        phase_tag = "CBTmin (NIGHT)"
+    elif phi_mod < 0.52:
+        phase_tag = "DAWN"
+    elif 2.85 <= phi_mod < 3.65:
+        phase_tag = "DUSK"
+    elif phi_mod >= math.pi:
+        phase_tag = "NIGHT"
+    else:
+        phase_tag = "DAY"
+
+    vlpo = getattr(env, 'vlpo_state', np.zeros(5, dtype=np.int32))
+    if len(vlpo) > 0 and vlpo[0] == 2:
+        state_lbl = "BI-REM"
+    elif len(vlpo) > 0 and vlpo[0] == 1:
+        state_lbl = "BI-NREM"
+    elif len(vlpo) >= 5 and vlpo[3] > 0:
+        state_lbl = "USWS:L"
+    elif len(vlpo) >= 5 and vlpo[4] > 0:
+        state_lbl = "USWS:R"
+    else:
+        state_lbl = "AWAKE"
+
+    rem_arr = getattr(env, 'rem_ach', None)
+    inos_val = float(rem_arr[3]) if (rem_arr is not None and len(rem_arr) >= 6) else 0.0
+    a1_upreg = float(rem_arr[4]) if (rem_arr is not None and len(rem_arr) >= 6) else 0.0
+
+    return {
+        "act_ado": act_ado,
+        "a1_act": a1_act,
+        "h_upper": h_upper,
+        "h_lower": h_lower,
+        "pressure_pct": pressure_pct,
+        "c_alert": c_alert,
+        "phase_tag": phase_tag,
+        "state_lbl": state_lbl,
+        "mel": mel,
+        "inos": inos_val,
+        "a1_upreg": a1_upreg,
+        "n_act_doms": len(act_doms),
+    }
+
 def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm_ctx=None, shm_slot=0, cpg_history=None):
     dash_surface.fill((14, 18, 25))
     
@@ -2095,10 +2199,11 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         g_2a = float(env.physio_dna[25]) if (hasattr(env, 'physio_dna') and len(env.physio_dna) > 25 and env.physio_dna[25] > 0.0) else 1.0
         occ_2a = min(1.5, g_2a * ((s_mean * s_mean) / ((s_mean * s_mean) + 1.8225)))
         occ_1a = min(1.5, g_1a * (s_mean / (s_mean + 0.22)) * max(0.20, 1.0 - (0.65 * occ_2a)))
-        sleep_pressure = min(1.0, float(np.mean(env.adenosine_pool)) / 200.0)
+        sleep_tel = _compute_active_sleep_telemetry(env, blueprint)
+        sleep_pressure = sleep_tel["pressure_pct"]
         scn_phase_val = float(env.circadian_phase[0]) if (hasattr(env, 'circadian_phase') and len(env.circadian_phase) > 0) else 0.0
         scn_sig_disp = max(0.0, math.sin(scn_phase_val))
-        mel_disp = float(env.melatonin[0]) if (hasattr(env, 'melatonin') and len(env.melatonin) > 0) else 0.0
+        mel_disp = sleep_tel["mel"]
         sun_int_env = float(getattr(env, 'sun_intensity', scn_sig_disp))
         scn_is_night = (sun_int_env <= 0.001 and scn_sig_disp < 0.2) or (scn_sig_disp < 0.2 and mel_disp > 0.15)
         
@@ -2255,8 +2360,14 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     draw_metric_bar(dash_surface, mid_x, 432, 250, 16, mc_spikes / 16.0, 1.0, (160, 120, 255), f"Mossy Cell Activity: {mc_spikes}/16 Cells")
     draw_metric_bar(dash_surface, mid_x, 466, 250, 16, basket_gaba, 1.0, (255, 100, 160), f"Basket GABA Feedback: {basket_gaba*100:.1f}%")
     dash_surface.blit(sub_font.render("CIRCADIAN CLOCK & SLEEP GATE", True, (180, 215, 255)), (mid_x, 502))
-    draw_metric_bar(dash_surface, mid_x, 526, 250, 16, sleep_pressure, 1.0, (100, 180, 255), f"Adenosine Somnogen: {sleep_pressure*100:.1f}%")
-    dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if scn_is_night else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
+    if shm_ctx is None and 'sleep_tel' in locals():
+        ado_lbl = f"Process S: {sleep_pressure*100:.0f}% ({sleep_tel['act_ado']:.1f}/{sleep_tel['h_upper']:.0f}uM)"
+        draw_metric_bar(dash_surface, mid_x, 526, 250, 16, sleep_pressure, 1.0, (100, 180, 255), ado_lbl)
+        dash_surface.blit(small_font.render(f"Process C: {sleep_tel['phase_tag']} (C={sleep_tel['c_alert']:+.2f} | Mel={sleep_tel['mel']:.2f})", True, (140, 175, 210)), (mid_x, 548))
+        dash_surface.blit(small_font.render(f"A1R:{sleep_tel['a1_act']:.2f} (+{sleep_tel['a1_upreg']*100:.0f}%) | iNOS:{sleep_tel['inos']:.2f} | H-:{sleep_tel['h_lower']:.0f}", True, (125, 160, 195)), (mid_x, 566))
+    else:
+        draw_metric_bar(dash_surface, mid_x, 526, 250, 16, sleep_pressure, 1.0, (100, 180, 255), f"Adenosine Somnogen: {sleep_pressure*100:.1f}%")
+        dash_surface.blit(small_font.render(f"SCN Pacemaker Phase: {'NIGHT (Melatonin Active)' if scn_is_night else 'DAY (Photosensitive)'}", True, (140, 165, 195)), (mid_x, 552))
 
     dash_surface.blit(sub_font.render("LIMBIC AFFECT, LHb ANTI-REWARD & GLIOTRANSMISSION", True, (180, 215, 255)), (r_x, 408))
     draw_metric_bar(dash_surface, r_x, 430, 290, 15, max(bla_val, cea_val), 1.0, (255, 90, 60), f"Amygdala BLA/CeA: {bla_val*100:.0f}% / {cea_val*100:.0f}%")
@@ -2602,16 +2713,12 @@ def run_main_visualizer():
                     ne = np.mean(env.norepinephrine)
                     ach = np.mean(env.acetylcholine)
                     mel = np.mean(env.melatonin)
-                    sleep_pressure = np.mean(env.adenosine_pool)
+                    sleep_tel_log = _compute_active_sleep_telemetry(env, blueprint)
+                    sleep_pressure = sleep_tel_log["act_ado"]
                     # Determine Sleep State
                     is_asleep_bool = bool(env.vlpo_state[0] > 0)
                     is_asleep_str = "YES" if is_asleep_bool else "NO"
-                    if env.vlpo_state[0] == 2:
-                        rem_state = "REM"
-                    elif env.vlpo_state[0] == 1:
-                        rem_state = "NREM"
-                    else:
-                        rem_state = "AWAKE"
+                    rem_state = sleep_tel_log["state_lbl"]
 
 
                     # Format Astro Demands & dynamic sensor indices safely
@@ -2651,8 +2758,8 @@ def run_main_visualizer():
       smell_food_r_2: {env.inputs[sf_r2]:.4f}   {env.neuron_health[sf_r2]:.4f}
 
       🧪 --- CHEMICAL COMPASS ---
-      State        : Asleep: {is_asleep_str} | Phase: {rem_state}
-      Adenosine    : {sleep_pressure:.2f} (Sleep Pressure)
+      State        : Asleep: {is_asleep_str} | Phase: {rem_state} | Circadian: {sleep_tel_log['phase_tag']} (C={sleep_tel_log['c_alert']:+.2f})
+      Adenosine    : {sleep_pressure:.2f} uM / H+:{sleep_tel_log['h_upper']:.1f} (H-:{sleep_tel_log['h_lower']:.1f}, {sleep_tel_log['pressure_pct']*100:.0f}% active [{sleep_tel_log['n_act_doms']} doms], A1R:{sleep_tel_log['a1_act']:.2f}, iNOS:{sleep_tel_log['inos']:.2f})
       Melatonin    : {mel:.3f} (Darkness)
       Acetylcholine: {ach:.3f} (Focus/Learning)
       Dopamine     : {da:.3f} (Reward/LTP)
@@ -2854,13 +2961,15 @@ def run_main_visualizer():
                 pygame.draw.rect(dash_surface, (200, 200, 200), (bar_x, v_bar_y, bar_width, bar_height), 2, border_radius=5)
                 dash_surface.blit(lbl_font.render(f"VESICLES: {int(vesicle_pct*100)}%", True, (255, 255, 255)), (bar_x, v_bar_y + 22))
 
-                # Sleep Pressure (Adenosine) & Health Bars
-                sleep_pressure_pct = min(1.0, np.mean(env.adenosine_pool) / 200.0)
+                # Sleep Pressure (Active-Domain Process S normalized to Process C H_upper) & Health Bars
+                hud_sleep_tel = _compute_active_sleep_telemetry(env, blueprint)
+                sleep_pressure_pct = hud_sleep_tel["pressure_pct"]
                 a_bar_x = bar_x - bar_width - 15
                 pygame.draw.rect(dash_surface, (50, 50, 50), (a_bar_x, bar_y, bar_width, bar_height), border_radius=5)
-                pygame.draw.rect(dash_surface, (100, 200, 255), (a_bar_x, bar_y, int(bar_width * sleep_pressure_pct), bar_height), border_radius=5)
+                s_bar_col = (195, 135, 255) if hud_sleep_tel["state_lbl"] == "BI-REM" else ((115, 220, 255) if hud_sleep_tel["state_lbl"].startswith("USWS") else (100, 200, 255))
+                pygame.draw.rect(dash_surface, s_bar_col, (a_bar_x, bar_y, int(bar_width * sleep_pressure_pct), bar_height), border_radius=5)
                 pygame.draw.rect(dash_surface, (200, 200, 200), (a_bar_x, bar_y, bar_width, bar_height), 2, border_radius=5)
-                dash_surface.blit(lbl_font.render(f"SLEEP PRESSURE: {int(sleep_pressure_pct*100)}%", True, (255, 255, 255)), (a_bar_x, bar_y + 22))
+                dash_surface.blit(lbl_font.render(f"SLEEP: {int(sleep_pressure_pct*100)}% ({hud_sleep_tel['act_ado']:.0f}/{hud_sleep_tel['h_upper']:.0f}) [{hud_sleep_tel['state_lbl']}]", True, (255, 255, 255)), (a_bar_x, bar_y + 22))
 
                 hp_pct = max(0.0, min(1.0, env.worm_health[0] / 100.0))
                 pygame.draw.rect(dash_surface, (50, 50, 50), (a_bar_x, v_bar_y, bar_width, bar_height), border_radius=5)

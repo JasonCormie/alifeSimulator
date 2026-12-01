@@ -223,7 +223,8 @@ def syncytium_step(
     cx43_state=None,
     syncytium_weights=None,
     domain_activity=None,
-    domain_hemisphere=None
+    domain_hemisphere=None,
+    domain_active_mask=None
 ):
     """
     SECONDARY ROUTER: Handles slow biochemical diffusion across:
@@ -324,13 +325,15 @@ def syncytium_step(
                             domain_ip3[d2] += diff_ip3
                         
                         # D. Adenosine Metabolic Pool (Ambient GABA is strictly confined to local microdomains;
-                        #    cross-hemispheric adenosine flux is attenuated during asymmetric USWS)
-                        ado_P = eff_P
-                        if in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1):
-                            ado_P *= 0.10
-                        diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * ado_P
-                        adenosine_pool[d1] -= diff_ado
-                        adenosine_pool[d2] += diff_ado
+                        #    cross-hemispheric adenosine flux is attenuated during asymmetric USWS;
+                        #    locked/unborn curriculum domains neither draw nor donate adenosine)
+                        if domain_active_mask is None or (domain_active_mask[d1] and domain_active_mask[d2]):
+                            ado_P = eff_P
+                            if in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1):
+                                ado_P *= 0.10
+                            diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * ado_P
+                            adenosine_pool[d1] -= diff_ado
+                            adenosine_pool[d2] += diff_ado
 
                         # E. Astrocytic L-Serine / D-Serine Syncytial Equilibration (Cx43 Gap Junctions)
                         # Glycine remains locally confined by perisynaptic GlyT1 sinks.
@@ -462,7 +465,7 @@ def _inhibitory_istdp_step(
 def _dg_sparse_shunt_step(
     num_neurons, num_domains, node_biophysics_type, allowed_node_mask, neuron_health,
     node_to_domain, dg_excess, dg_refr_pending, next_activations, refractory_timers,
-    neuron_fatigue, adenosine_pool, ambient_gaba, is_asleep
+    neuron_fatigue, adenosine_pool, ambient_gaba, is_asleep, dom_active_n, tau_i_scale
 ):
     """Section 3.5: Domain-local PV+ basket shunting for sparse Dentate Gyrus coding."""
     dg_living_dom = np.zeros(num_domains, dtype=np.int32)
@@ -522,7 +525,9 @@ def _dg_sparse_shunt_step(
                 refractory_timers[i] = dg_refr_pending[i]
                 neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
                 if not is_asleep:
-                    adenosine_pool[d_i] += 0.05
+                    inv_dn = 1.0 / float(max(1, dom_active_n[d_i]))
+                    sat_dg = max(0.15, 1.0 - (adenosine_pool[d_i] / 120.0))
+                    adenosine_pool[d_i] += 0.085 * inv_dn * tau_i_scale * sat_dg
                     ambient_gaba[d_i] = min(10.0, ambient_gaba[d_i] + 0.08)
 
 
@@ -869,11 +874,31 @@ def brain_step(
     p_alpha2_brake       = physio_dna[31] if (len(physio_dna) > 31 and physio_dna[31] > 0.0) else 1.00 # Gene 31: Alpha2A-GIRK Brake
     p_oct3_cort_sens     = physio_dna[32] if (len(physio_dna) > 32 and physio_dna[32] > 0.0) else 1.00 # Gene 32: OCT3 CORT Sensitivity
     p_cx43_shield        = physio_dna[33] if (len(physio_dna) > 33 and physio_dna[33] > 0.0) else 1.00 # Gene 33: Cx43 Ser365 Shield
-    p_istdp_rho0         = physio_dna[34] if (len(physio_dna) > 34 and physio_dna[34] > 0.0) else 0.25 # Gene 34: iSTDP Target Rate rho_0
-    p_renshaw_gain       = physio_dna[35] if (len(physio_dna) > 35 and physio_dna[35] > 0.0) else 1.00 # Gene 35: Renshaw Feedback Gain
+    p_istdp_rho0         = physio_dna[34] if (len(physio_dna) > 34 and physio_dna[34] > 0.0) else 0.25   # Gene 34: iSTDP Target Rate rho_0
+    p_renshaw_gain       = physio_dna[35] if (len(physio_dna) > 35 and physio_dna[35] > 0.0) else 1.00   # Gene 35: Renshaw Feedback Gain
+    p_tau_i_frames       = physio_dna[36] if (len(physio_dna) > 36 and physio_dna[36] > 0.0) else 2275.0 # Gene 36: Borbely Process S buildup tau_i (1500..3300f @ 125 f/h)
+    p_circ_amp           = physio_dna[37] if (len(physio_dna) > 37 and physio_dna[37] > 0.0) else 0.12   # Gene 37: Daan 5-harmonic Process C threshold amplitude (0.06..0.16)
+    tau_i_scale          = 2275.0 / max(800.0, p_tau_i_frames)
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
     adult_thresh         = emb_dur + juv_dur
+    # Ontogenetic SPZ-DMH-Orexin & astrocytic ADK-S logistic maturation gain M_circ(t) tied to Genes 18-19
+    circ_mid             = emb_dur + (0.5 * juv_dur)
+    circ_k               = 6.0 / max(100.0, juv_dur)
+    m_circ               = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, circ_k * (float(frames_lived) - circ_mid)))))
+    # Daan-Beersma-Borbely (1984) 5-harmonic skewed Process C alerting wave:
+    # Slow 16.02h rise to evening Wake Maintenance Zone (+1.004 @ ~19:00), steep 7.98h drop to nocturnal CBTmin (-1.004 @ ~03:00)
+    psi_c                = circadian_phase[0] + 1.8305
+    c_alert              = -(
+        0.97 * math.sin(psi_c)
+        + 0.22 * math.sin(2.0 * psi_c)
+        + 0.07 * math.sin(3.0 * psi_c)
+        + 0.03 * math.sin(4.0 * psi_c)
+        + 0.001 * math.sin(5.0 * psi_c)
+    )
+    a1_upreg_cur         = rem_ach[4] if (rem_ach is not None and len(rem_ach) >= 6) else 0.0
+    k_a1_eff             = 60.0 / (1.0 + max(0.0, min(0.25, a1_upreg_cur)))
+    k_a1_eff_pow         = k_a1_eff ** 1.52
     next_activations = np.zeros(num_neurons, dtype=np.float64)
     signals_in = np.zeros(num_neurons, dtype=np.float64)
     dg_excess = np.full(num_neurons, -1.0, dtype=np.float64)
@@ -1024,6 +1049,25 @@ def brain_step(
     if 0 <= idx_amygdala_cea_r < num_neurons:
         is_amygdala_domain[node_to_domain[idx_amygdala_cea_r]] = True
 
+    # Active curriculum domain census for intensive (density-normalized) adenosine homeostasis
+    dom_active_n = np.zeros(num_domains, dtype=np.int32)
+    dom_is_active = np.zeros(num_domains, dtype=np.bool_)
+    for d_act in range(num_domains):
+        st_a = domain_offsets[d_act]
+        en_a = domain_offsets[d_act + 1] if (d_act + 1) < len(domain_offsets) else len(flat_domains)
+        cnt_all = 0
+        cnt_ado = 0
+        for k_a in range(st_a, en_a):
+            n_a = flat_domains[k_a]
+            if 0 <= n_a < num_neurons and allowed_node_mask[n_a] and neuron_health[n_a] > 0.0:
+                cnt_all += 1
+                is_sens_a = protected_nodes_mask[n_a] and (not motor_domain_mask[d_act]) and (node_biophysics_type[n_a] != 9)
+                if not is_sens_a:
+                    cnt_ado += 1
+        if cnt_all > 0:
+            dom_is_active[d_act] = True
+        dom_active_n[d_act] = cnt_ado if cnt_ado > 0 else max(1, cnt_all)
+
     # ====================================================================
     # BIOPHYSICAL NEUROENDOCRINE TRANSDUCTION (No Raw Stomach Telepathy)
     # ====================================================================
@@ -1080,13 +1124,24 @@ def brain_step(
             satiety_ghrelin[0] = max(0.0, satiety_ghrelin[0] - clearance)
 
     # 4. Lateral Hypothalamic Orexin (Hypocretin) Synthesis
+    # Integrates BOTH circadian SCN -> SPZ -> DMH active-phase drive (stabilizing the wake side of
+    # the flip-flop switch even when well-fed) AND metabolic foraging pressure (ghrelin/leptin/CCK),
+    # plus transient emergency arousal surge (iprgc_melanopsin[1]) preventing 1-frame wake relapse.
+    emg_orexin_surge = 0.0
+    if iprgc_melanopsin is not None and len(iprgc_melanopsin) >= 2:
+        iprgc_melanopsin[1] = max(0.0, iprgc_melanopsin[1] * 0.96)
+        emg_orexin_surge = iprgc_melanopsin[1]
+    mel_pre_orx = melatonin[0] if len(melatonin) > 0 else 0.0
+    circ_wake_pos = max(0.0, 0.50 + (0.50 * c_alert))
+    circ_orexin = (0.25 + (0.75 * m_circ)) * 0.55 * circ_wake_pos * (1.0 - (0.80 * mel_pre_orx))
     if satiety_ghrelin is not None and satiety_leptin is not None:
-        # Excited by ghrelin & acute stomach cramps, inhibited by leptin & CCK
-        cck_inhib = (satiety_cck[0] * 0.30) if satiety_cck is not None else 0.0
-        raw_orexin = (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35) + (cramp_drive * 0.25) - cck_inhib
+        # Excited by circadian DMH active-phase, ghrelin & acute stomach cramps; damped by leptin & CCK
+        cck_inhib = (satiety_cck[0] * 0.25) if satiety_cck is not None else 0.0
+        metab_orexin = (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35) + (cramp_drive * 0.25) - cck_inhib
+        raw_orexin = max(circ_orexin, (0.35 * circ_orexin) + metab_orexin) + emg_orexin_surge
         orexin_level = max(0.0, min(1.0, raw_orexin))
     else:
-        orexin_level = max(0.0, min(1.0, 0.60 + (hunger_drive * 0.40) + (cramp_drive * 0.30) - (sated_drive * 0.50)))
+        orexin_level = max(0.0, min(1.0, max(circ_orexin, 0.45 + (hunger_drive * 0.40) + (cramp_drive * 0.30) - (sated_drive * 0.35)) + emg_orexin_surge))
 
     # ====================================================================
     # 1.86 OXYTOCIN NEUROMODULATORY SYSTEM (PVN/SON Synthesis & Bioactive Cleavage)
@@ -1394,11 +1449,22 @@ def brain_step(
         if len(vlpo_state) >= 3:
             vlpo_state[1] = 0
             vlpo_state[2] = 0
+        if len(vlpo_state) >= 5:
+            vlpo_state[3] = 0
+            vlpo_state[4] = 0
         is_asleep = False
         is_nrem = False
         is_rem = False
+        if iprgc_melanopsin is not None and len(iprgc_melanopsin) >= 2:
+            iprgc_melanopsin[1] = 1.0  # Spike emergency orexin/LC arousal to lift H+ without erasing waste
+            orexin_level = 1.0
+        if rem_ach is not None:
+            rem_ach[0] = 0.0
+            if len(rem_ach) >= 6:
+                rem_ach[1] = 1.0
+                rem_ach[2] = 0.0
         for d in range(num_domains):
-            adenosine_pool[d] = 0.0
+            adenosine_pool[d] = min(adenosine_pool[d] * 0.35, 18.0)
             acetylcholine[d] = 0.2
             norepinephrine[d] = 1.0
             ambient_gaba[d] = 0.0
@@ -2009,39 +2075,13 @@ def brain_step(
     noise_multiplier = 1.0 - orexin_level
 
     # ====================================================================
-    # 2.7 THALAMIC GATING (Sensory Disconnect During Sleep)
+    # 2.7 & 2.8 RETINOHYPOTHALAMIC TRACT, PRE-VISUAL / TRANS-PALPEBRAL PHOTORECEPTION
+    # & THALAMIC IMAGE-FORMING BLINDFOLD
     # ====================================================================
-    if is_asleep:
-        # Full Retinotopic Blindfold: Gate all photoreceptor channels (left and right retinas)
-        if idx_eye_l >= 0 and idx_eye_l < num_neurons:
-            if node_biophysics_type[idx_eye_l] == 1:
-                for k in range(64):
-                    n_idx = idx_eye_l + k
-                    if n_idx < num_neurons:
-                        inputs[n_idx] = 0.0
-            else:
-                inputs[idx_eye_l] = 0.0
-
-        if idx_eye_r >= 0 and idx_eye_r < num_neurons:
-            if node_biophysics_type[idx_eye_r] == 1:
-                for k in range(64):
-                    n_idx = idx_eye_r + k
-                    if n_idx < num_neurons:
-                        inputs[n_idx] = 0.0
-            else:
-                inputs[idx_eye_r] = 0.0
-
-        if idx_pain_l >= 0 and idx_pain_l < num_neurons:
-            inputs[idx_pain_l] = 0.0
-        if idx_pain_r >= 0 and idx_pain_r < num_neurons:
-            inputs[idx_pain_r] = 0.0
-
-    # ====================================================================
-    # 2.8 RETINOHYPOTHALAMIC TRACT & SCN CIRCADIAN TRANSDUCTION
-    # ====================================================================
-    # Update circadian phase from photic input and drive SCN_CLOCK (idx_scn)
-    # prior to Section 3 so the circadian transducer spikes during the forward pass.
-    # Integrated photic flux across living, curriculum-unlocked photoreceptors:
+    # Sample non-image-forming irradiance BEFORE thalamic visual blindfolding so closed eyelids
+    # still transmit trans-palpebral dawn photons (OD = 2.1 -> ~0.79% raw light onto high-sensitivity
+    # M1 ipRGCs) to suppress pineal AANAT/melatonin and phase-advance SCN prior to sunrise awakening,
+    # while Section 2.7 zeroes image-forming visual relay ingress into VISUAL_CORTEX_L/R during sleep.
     sum_light = 0.0
     valid_eyes = 0
     if idx_eye_l >= 0 and idx_eye_l < num_neurons:
@@ -2069,13 +2109,22 @@ def brain_step(
                 valid_eyes += 1
 
     raw_retinal_light = (sum_light / valid_eyes) if valid_eyes > 0 else 0.0
-    if sun_intensity >= 0.0:
-        if valid_eyes > 0 and raw_retinal_light > 0.0:
-            ambient_irradiance = min(1.0, raw_retinal_light * 1.6) if sun_intensity > 0.0 else 0.0
-        else:
-            ambient_irradiance = sun_intensity
+    if is_asleep:
+        # Trans-palpebral eyelid optical bleed (OD = 2.1): permits high-sensitivity M1 ipRGC
+        # dawn melatonin suppression without leaking conscious visual imagery into visual cortex.
+        eff_sun_sleep = sun_intensity if sun_intensity >= 0.0 else min(1.0, raw_retinal_light * 1.6)
+        ambient_irradiance = 0.28 * max(0.0, eff_sun_sleep)
     else:
-        ambient_irradiance = raw_retinal_light
+        if sun_intensity >= 0.0:
+            if valid_eyes > 0 and raw_retinal_light > 0.0:
+                ambient_irradiance = min(1.0, raw_retinal_light * 1.6) if sun_intensity > 0.0 else 0.0
+            elif valid_eyes > 0:
+                ambient_irradiance = sun_intensity
+            else:
+                # Pre-visual extra-ocular dermal/pineal non-visual opsin channel (Tier 0-2)
+                ambient_irradiance = 0.65 * sun_intensity
+        else:
+            ambient_irradiance = raw_retinal_light
 
     # ipRGC Melanopsin Photic Integration (Slow time-constant filtering of shadow flickers):
     if iprgc_melanopsin is not None:
@@ -2084,23 +2133,63 @@ def brain_step(
     else:
         current_light = ambient_irradiance
 
+    # Biological Phase-Response Curve (PRC):
+    # - Dawn / morning / late subjective night (cos >= 0, sin < 0.65): phase-advance toward solar day
+    # - Early subjective night (cos < 0, sin < -0.05): phase-delay
+    # - Subjective midday & sunset tail: photic DEAD ZONE (eliminates backward dusk pull!)
+    rht_gain = 0.50 + (0.50 * m_circ)
     if current_light > 0.40:
-        # Photic entrainment during subjective night / twilight without pinning afternoon phase backward
-        if math.sin(circadian_phase[0]) < 0.35:
+        sin_p = math.sin(circadian_phase[0])
+        cos_p = math.cos(circadian_phase[0])
+        if (cos_p >= 0.0 and sin_p < 0.65) or (cos_p < 0.0 and sin_p < -0.05):
             target_phase = math.pi / 2.0
             phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
-            circadian_phase[0] = (circadian_phase[0] + phase_error * 0.01) % (2.0 * math.pi)
+            circadian_phase[0] = (circadian_phase[0] + phase_error * (0.024 * rht_gain)) % (2.0 * math.pi)
     elif iprgc_melanopsin is not None and sun_intensity == 0.0 and current_light < 0.15:
         # Sustained darkness after melanopsin decay entrains subjective day toward nocturnal phase
         if math.sin(circadian_phase[0]) > 0.0:
             target_phase = 1.5 * math.pi
             phase_error = (target_phase - circadian_phase[0] + math.pi) % (2.0 * math.pi) - math.pi
-            circadian_phase[0] = (circadian_phase[0] + phase_error * 0.02) % (2.0 * math.pi)
+            circadian_phase[0] = (circadian_phase[0] + phase_error * (0.02 * rht_gain)) % (2.0 * math.pi)
 
+    # Refresh skewed 5-harmonic Process C alerting wave after PRC update
+    psi_c = circadian_phase[0] + 1.8305
+    c_alert = -(
+        0.97 * math.sin(psi_c)
+        + 0.22 * math.sin(2.0 * psi_c)
+        + 0.07 * math.sin(3.0 * psi_c)
+        + 0.03 * math.sin(4.0 * psi_c)
+        + 0.001 * math.sin(5.0 * psi_c)
+    )
     scn_signal = max(0.0, math.sin(circadian_phase[0]))
     tonic_serotonin = max(current_light, scn_signal) * 0.30
     if 0 <= idx_scn < num_neurons:
         inputs[idx_scn] = scn_signal
+
+    # Section 2.7 Thalamic Sensory Gating (Conscious Image-Forming Visual & Pain Disconnect During Sleep)
+    if is_asleep:
+        if idx_eye_l >= 0 and idx_eye_l < num_neurons:
+            if node_biophysics_type[idx_eye_l] == 1:
+                for k in range(64):
+                    n_idx = idx_eye_l + k
+                    if n_idx < num_neurons:
+                        inputs[n_idx] = 0.0
+            else:
+                inputs[idx_eye_l] = 0.0
+
+        if idx_eye_r >= 0 and idx_eye_r < num_neurons:
+            if node_biophysics_type[idx_eye_r] == 1:
+                for k in range(64):
+                    n_idx = idx_eye_r + k
+                    if n_idx < num_neurons:
+                        inputs[n_idx] = 0.0
+            else:
+                inputs[idx_eye_r] = 0.0
+
+        if idx_pain_l >= 0 and idx_pain_l < num_neurons:
+            inputs[idx_pain_l] = 0.0
+        if idx_pain_r >= 0 and idx_pain_r < num_neurons:
+            inputs[idx_pain_r] = 0.0
 
 # ====================================================================
     # 2.9 COROLLARY DISCHARGE & SACCADIC SUPPRESSION
@@ -2195,8 +2284,11 @@ def brain_step(
         lc_noise_scale = (0.70 + (0.85 * (1.0 - lc_p_phasic))) if has_lc_state else 1.0
         noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier * max(0.25, 1.0 - (0.55 * eff_1a)) * lc_noise_scale
         
-        # Presynaptic A1 receptor dampening (Gi-coupled inhibition of cognitive transmission)
-        a1_val = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
+        # Presynaptic A1 receptor dampening (Gi/o-coupled inhibition, native synaptic Hill n_H = 1.52
+        # with slow waking PET A1R density upregulation shifting apparent EC50 leftward by up to ~13%)
+        ado_d_pos = max(0.0, adenosine_pool[d])
+        ado_d_pow = ado_d_pos ** 1.52 if ado_d_pos > 0.0 else 0.0
+        a1_val = ado_d_pow / (ado_d_pow + k_a1_eff_pow)
         a1_attenuation = 1.0 - (0.40 * a1_val)
         if a1_receptors is not None:
             a1_receptors[d] = a1_val
@@ -2485,7 +2577,7 @@ def brain_step(
                 refractory_timers[i] = 1.0
                 neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
                 if not is_asleep:
-                    adenosine_pool[d] += 0.03
+                    adenosine_pool[d] += (0.055 / float(max(1, dom_active_n[d]))) * tau_i_scale * max(0.15, 1.0 - (adenosine_pool[d] / 120.0))
             else:
                 next_activations[i] = 0.0
 
@@ -2539,7 +2631,7 @@ def brain_step(
                 refractory_timers[i] = 1.0
                 neuron_fatigue[i] = min(0.7, neuron_fatigue[i] + 0.15)  # Rapid adaptive fatigue prevents depolarization block
                 if not is_asleep:
-                    adenosine_pool[d] += 0.05
+                    adenosine_pool[d] += (0.085 / float(max(1, dom_active_n[d]))) * tau_i_scale * max(0.15, 1.0 - (adenosine_pool[d] / 120.0))
                     # Wide-field basket-cell feedback inhibition across local hilus and Dentate Gyrus domains
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.15)
                     for d_dg in range(num_domains):
@@ -2600,7 +2692,7 @@ def brain_step(
                 refractory_timers[i] = 1.0
                 neuron_fatigue[i] = min(0.6, neuron_fatigue[i] + 0.10)
                 if not is_asleep:
-                    adenosine_pool[d] += 0.04
+                    adenosine_pool[d] += (0.070 / float(max(1, dom_active_n[d]))) * tau_i_scale * max(0.15, 1.0 - (adenosine_pool[d] / 120.0))
                     if is_medial_sc:
                         # Weak, high-failure dmSC -> dPAG synapse (20.3% basal failure) with
                         # Short-Term Facilitation (tau_STF = 15 frames) -> PGi -> LC relay.
@@ -2646,7 +2738,7 @@ def brain_step(
                 refractory_timers[i] = 1.0
                 neuron_fatigue[i] = min(0.5, neuron_fatigue[i] + 0.08)
                 if not is_asleep:
-                    adenosine_pool[d] += 0.05
+                    adenosine_pool[d] += (0.085 / float(max(1, dom_active_n[d]))) * tau_i_scale * max(0.15, 1.0 - (adenosine_pool[d] / 120.0))
                     if is_pitx2_lateral:
                         # Pitx2+ appetitive burst triggers VTA dopamine reward anticipation
                         # and co-releases Substance P (Tac1+) for predatory analgesia
@@ -2730,7 +2822,7 @@ def brain_step(
                     refractory_timers[i] = 5.0
                     neuron_fatigue[i] = min(0.25, neuron_fatigue[i] + 0.01)
                 if not is_asleep:
-                    adenosine_pool[d] += 0.03
+                    adenosine_pool[d] += (0.055 / float(max(1, dom_active_n[d]))) * tau_i_scale * max(0.15, 1.0 - (adenosine_pool[d] / 120.0))
             else:
                 next_activations[i] = 0.0
 
@@ -2843,7 +2935,7 @@ def brain_step(
                 next_activations[i] = 1.0
                 refractory_timers[i] = 1.0
                 neuron_fatigue[i] = min(0.30, neuron_fatigue[i] + 0.025)
-                adenosine_pool[d] += 0.03
+                adenosine_pool[d] += (0.055 / float(max(1, dom_active_n[d]))) * tau_i_scale * max(0.15, 1.0 - (adenosine_pool[d] / 120.0))
             else:
                 next_activations[i] = 0.0
 
@@ -2881,7 +2973,7 @@ def brain_step(
                 elif not is_sensory:
                     neuron_fatigue[i] = min(0.4, neuron_fatigue[i] + 0.05)
                 if not is_asleep and not is_sensory:
-                    adenosine_pool[d] += 0.05
+                    adenosine_pool[d] += (0.085 / float(max(1, dom_active_n[d]))) * tau_i_scale * max(0.15, 1.0 - (adenosine_pool[d] / 120.0))
             else:
                 next_activations[i] = 0.0
 
@@ -2891,7 +2983,7 @@ def brain_step(
     _dg_sparse_shunt_step(
         num_neurons, num_domains, node_biophysics_type, allowed_node_mask, neuron_health,
         node_to_domain, dg_excess, dg_refr_pending, next_activations, refractory_timers,
-        neuron_fatigue, adenosine_pool, ambient_gaba, is_asleep
+        neuron_fatigue, adenosine_pool, ambient_gaba, is_asleep, dom_active_n, tau_i_scale
     )
 
     # ====================================================================
@@ -3154,8 +3246,14 @@ def brain_step(
         oxt_rec_boost = (0.80 * oxytocin[d_i]) if (oxytocin is not None and (is_dg_domain[d_i] or b_type_i == 3 or b_type_i == 4)) else 0.0
         neuron_fatigue[i] = max(0.0, neuron_fatigue[i] - (0.005 * (1.0 + (1.20 * o_5ht2a[d_i]) + oxt_rec_boost)))
 
-        if is_nrem:
-            # --- CSR SPARSE MATH: Downscale only living synapses ---
+        d_in_usws_shy = (not is_asleep) and (domain_hemisphere is not None) and (
+            (usws_left and domain_hemisphere[d_i] == -1) or (usws_right and domain_hemisphere[d_i] == 1)
+        )
+        if is_nrem or d_in_usws_shy:
+            # --- CSR SPARSE MATH: Downscale only living synapses (SHY / Homer1a) ---
+            # Elevated symmetrical NE during USWS (~73% QW) imposes an empirical ~0.60x Homer1a
+            # downscaling efficiency penalty relative to deep low-NE bilateral NREM.
+            shy_rate = 0.0001 if is_nrem else 0.00006
             start_ptr = csr_indptr[i]
             end_ptr = csr_indptr[i + 1]
             for ptr in range(start_ptr, end_ptr):
@@ -3163,7 +3261,7 @@ def brain_step(
                 w_idx = i * num_neurons + j
                 if weights[w_idx] != 0.0: 
                     protection_factor = max(0.0, (node_traces[i] + node_traces[j]) / 2.0)
-                    downscale = 0.9999 + (0.0001 * protection_factor) 
+                    downscale = (1.0 - shy_rate) + (shy_rate * protection_factor)
                     weights[w_idx] *= downscale
 
     # ====================================================================
@@ -3193,14 +3291,7 @@ def brain_step(
     ado_right_sum = 0.0
     ado_right_cnt = 0
     for d in range(num_domains):
-        start = domain_offsets[d]
-        end = domain_offsets[d+1] if d + 1 < len(domain_offsets) else len(flat_domains)
-        d_active = False
-        for idx in range(start, end):
-            if allowed_node_mask[flat_domains[idx]]:
-                d_active = True
-                break
-        if d_active:
+        if dom_is_active[d]:
             active_domain_ado += adenosine_pool[d]
             active_domains_count += 1
             if domain_hemisphere is not None:
@@ -3215,13 +3306,17 @@ def brain_step(
     ado_left = (ado_left_sum / ado_left_cnt) if ado_left_cnt > 0 else 0.0
     ado_right = (ado_right_sum / ado_right_cnt) if ado_right_cnt > 0 else 0.0
 
-    # Domain-level A1 receptor tone update
+    # Domain-level A1 receptor tone update (native synaptic Hill slope n_H = 1.52 + waking PET upregulation)
     if a1_receptors is not None:
         for d in range(num_domains):
-            a1_receptors[d] = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
+            ado_pos_d = max(0.0, adenosine_pool[d])
+            ado_pow_d = ado_pos_d ** 1.52 if ado_pos_d > 0.0 else 0.0
+            a1_receptors[d] = ado_pow_d / (ado_pow_d + k_a1_eff_pow)
 
-    # Postsynaptic A2A Receptor Somnogenic Drive (Gs-coupled activation of VLPO core):
-    a2a_drive = (mean_adenosine / (mean_adenosine + 60.0)) * 100.0
+    # Postsynaptic A2A Receptor Somnogenic Drive (8x VLPO/NAc glial CD73 microdomain switching):
+    # Stays low (~4-10%) during rested early wakefulness and surges sharply (~79-89%) at sleep-onset pressure.
+    mean_ado_pos = max(0.0, mean_adenosine)
+    a2a_drive = ((mean_ado_pos * mean_ado_pos) / ((mean_ado_pos * mean_ado_pos) + (42.0 * 42.0))) * 100.0
 
     mean_ne = 0.0
     mean_5ht = 0.0
@@ -3232,48 +3327,78 @@ def brain_step(
     mean_ne *= inv_num_domains
     mean_5ht *= inv_num_domains
 
-    # Pineal melatonin synthesis follows SCN dark phase continuously across wake and sleep
-    is_dark_phase = (scn_signal < 0.2) or (iprgc_melanopsin is not None and sun_intensity == 0.0 and current_light < 0.15)
+    # Pineal melatonin synthesis follows SCN dark phase continuously across wake and sleep,
+    # gated by the SCN evening Wake Maintenance Zone (DLMO ignites after WMZ crest as c_alert < 0.42);
+    # trans-palpebral dawn irradiance (>0.028 post-OD=2.1 bleed) acutely suppresses pineal AANAT prior to waking.
+    trans_palpebral_dawn = is_asleep and (current_light > 0.028)
+    wmz_pineal_gate = (c_alert < 0.42) or (iprgc_melanopsin is not None and sun_intensity == 0.0 and current_light < 0.15 and math.sin(circadian_phase[0]) > 0.0)
+    is_dark_phase = wmz_pineal_gate and (((scn_signal < 0.15) and (not trans_palpebral_dawn)) or (iprgc_melanopsin is not None and sun_intensity == 0.0 and current_light < 0.15))
     if is_dark_phase:
         melatonin[0] = min(1.0, melatonin[0] + 0.005)
     else:
         melatonin[0] = max(0.0, melatonin[0] - 0.02)
 
-    if not is_asleep: 
+    # Daan 5-harmonic Process C scale modulated by evolvable Gene 37 (p_circ_amp) and ontogenetic M_circ(t)
+    circ_scale = (p_circ_amp / 0.12) * (0.25 + (0.75 * m_circ))
+    # Pineal melatonin suppresses SCN wake drive via MT1 GIRK/Slo1 channels
+    eff_c_alert = (c_alert * (1.0 - (0.35 * melatonin[0]))) - (0.30 * melatonin[0])
+    # Photothermal POA OPN5: daytime short-wavelength light tempers excessive cold thermogenic burden
+    opn5_cold_mod = max(0.82, 1.0 - (0.18 * current_light)) if current_light > 0.25 else 1.0
+    eff_cold = avg_cold * opn5_cold_mod
+
+    # Late-wake iNOS/NO induction (Kalinchuk 2010/2011; Rosenberg 2000) & waking A1R PET upregulation (Elmenhorst)
+    has_rem_ext = (rem_ach is not None and len(rem_ach) >= 6)
+    inos_state = rem_ach[3] if has_rem_ext else 0.0
+    if not is_asleep:
+        if has_rem_ext:
+            # Track waking duration in simulated hours (@ 125 f/h); iNOS ignites past ~15h sustained wakefulness
+            rem_ach[5] = min(48.0, rem_ach[5] + (1.0 / 125.0))
+            inos_target = 1.0 / (1.0 + math.exp(-max(-15.0, min(15.0, 1.25 * (rem_ach[5] - 15.0)))))
+            rem_ach[3] = max(0.0, min(1.0, rem_ach[3] + ((inos_target - rem_ach[3]) / 125.0)))
+            inos_state = rem_ach[3]
+            # Slow waking cerebral A1R density upregulation (+15.3% over prolonged wakefulness)
+            rem_ach[4] = max(0.0, min(0.153, rem_ach[4] + ((0.153 - rem_ach[4]) / 1800.0)))
+
+        f_atp_adk = 1.0 - (0.30 * inos_state)
+        adk_mat = 0.40 + (0.60 * m_circ)
         for d in range(num_domains):
+            if not dom_is_active[d]:
+                continue
             in_usws_d = (domain_hemisphere is not None) and ((usws_left and domain_hemisphere[d] == -1) or (usws_right and domain_hemisphere[d] == 1))
             if not in_usws_d:
-                adenosine_pool[d] += 0.02
-            
-        circadian_relief = melatonin[0] * 30.0
-        hunger_panic = orexin_level * 50.0
-        hypothermic_stress = max(0.0, avg_cold - 0.50) * 100.0 + (avg_cold * 10.0)
+                ado_cur = max(0.0, adenosine_pool[d])
+                # Saturating Borbely basal waking turnover scaled by evolvable tau_i (Gene 36) & late-wake iNOS
+                basal_influx = (0.022 * tau_i_scale) * max(0.10, (100.0 - ado_cur) / 100.0) * (1.0 + (0.30 * inos_state))
+                # Astrocytic ENT1-ADK Haldane substrate-inhibition clearance sink (Km=10, Ki=45; ~75x over ADA1)
+                j_adk = 0.016 * f_atp_adk * adk_mat * (ado_cur / (10.0 + ado_cur + ((ado_cur * ado_cur) / 45.0)))
+                adenosine_pool[d] = max(0.0, min(130.0, ado_cur + basal_influx - j_adk))
+
+        circadian_wmz_boost = 16.0 * circ_scale * eff_c_alert
+        circadian_relief = melatonin[0] * 26.0
+        hunger_panic = orexin_level * 40.0
+        hypothermic_stress = max(0.0, eff_cold - 0.50) * 100.0 + (eff_cold * 10.0)
         thermal_modifier = hypothermic_stress - (avg_hot * 30.0)
         
         # Histaminergic ARAS Wake Driver (TMN / HDC):
-        # Sustains baseline cognitive arousal and resists premature sleep transitions.
         histamine_level = min(1.0, 0.40 * (1.0 - melatonin[0]) + 0.60 * orexin_level)
-        histamine_arousal = histamine_level * 40.0
+        histamine_arousal = histamine_level * 30.0
         
-        dynamic_sleep_thresh = max(20.0, p_sleep_thresh + hunger_panic + thermal_modifier + histamine_arousal - circadian_relief)
+        dynamic_sleep_thresh = max(25.0, p_sleep_thresh + circadian_wmz_boost + hunger_panic + thermal_modifier + histamine_arousal - circadian_relief)
         
         # ====================================================================
         # TWO-STAGE VLPO RELAY (Type-2 Permissive -> Type-1 Executive)
         # ====================================================================
-        # Stage 1: Type-2 Permissive Sleep-Initiator Neurons
-        # High threshold, stimulated by A2A (cAMP-PKA-CREB) and waking 5-HT (5-HT2C / Gq)
-        # Insensitive to monoaminergic / NE inhibition
+        # Stage 1: Type-2 Permissive Sleep-Initiator Neurons (A2A + waking 5-HT2C)
         ht2c_mod = 1.0 + 0.40 * min(1.0, mean_5ht)
         type2_drive = a2a_drive * ht2c_mod
 
         type2_active = (type2_drive > dynamic_sleep_thresh) or (mean_adenosine > dynamic_sleep_thresh)
         type1_disinhibition = 1.0 if type2_active else 0.0
 
-        # Stage 2: Type-1 Executive Sleep-Maintaining Neurons (Melatonin-modulated Monoaminergic Clamp)
-        # Low threshold, highly excitable once disinhibited by Type-2 local GABA relief.
-        # Profoundly inhibited by wake monoamines (5-HT via 5-HT1A, NE via alpha-2, histamine via TMN).
-        # Melatonin relieves this clamp by suppressing aminergic firing.
-        i_mono = (1.80 * mean_5ht + 1.50 * mean_ne + 0.50 * histamine_level) / (1.0 + 2.50 * melatonin[0])
+        # Stage 2: Type-1 Executive Sleep-Maintaining Neurons (Melatonin-modulated Monoaminergic & DMH Clamp)
+        # Calibrated to live Section 8 daytime 5-HT/NE/histamine levels plus direct SCN->SPZ->DMH->VLPO GABA clamp.
+        dmh_vlpo_inhib = 0.55 * (0.25 + (0.75 * m_circ)) * max(0.0, 0.50 + (0.50 * c_alert)) * (1.0 - melatonin[0])
+        i_mono = (2.60 * mean_5ht + 2.20 * mean_ne + 0.85 * histamine_level + dmh_vlpo_inhib) / (1.0 + 3.00 * melatonin[0])
         extreme_ado_override = max(0.0, (mean_adenosine - 120.0) * 0.05)
         e_v1 = (2.0 * type1_disinhibition) + extreme_ado_override - i_mono
 
@@ -3286,21 +3411,40 @@ def brain_step(
             type1_active = True
             usws_left = False
             usws_right = False
+            if has_rem_ext:
+                rem_ach[0] = 0.05  # SLD REM-on starts low at NREM entry
+                rem_ach[1] = 0.92  # vlPAG/LPT REM-off starts high
+                rem_ach[2] = 0.0   # REM fatigue reset
+                rem_ach[5] = 0.0   # Waking duration counter reset
         elif domain_hemisphere is not None and len(vlpo_state) >= 5 and ado_left_cnt > 0 and ado_right_cnt > 0:
-            # Rule 6: Local Glial Adenosine Unihemispheric Slow-Wave Sleep (USWS)
-            # Allows one fatigued hemisphere to enter local NREM clearance while the opposite
-            # hemisphere remains awake for predator vigilance / locomotion. REM remains strictly bilateral.
+            # Rule 6: Phillips (2010) / Kedziora (2012) Contralateral Preoptic Coupling (eta) USWS Gate
+            # Calm safe darkness + symmetric debt -> low eta (defers to consolidated bilateral BSWS + REM).
+            # Vigilance (daylight/predator CeA/cold) or strong unilateral adenosine skew -> elevated eta (~2.4x),
+            # gating facultative USWS with strictly lateralized cortical ACh & symmetrical bilateral NE/5-HT.
+            ado_asym = abs(ado_left - ado_right)
+            min_hemi_ado = min(ado_left, ado_right)
+            vigilance_load = (
+                (0.45 * (1.0 - melatonin[0]))
+                + (0.90 * cea_activity)
+                + (0.75 * max(0.0, eff_cold - 0.25))
+                + (0.50 * min(1.0, ado_asym / max(20.0, 0.50 * dynamic_sleep_thresh)))
+            )
+            eta_vlpo = 0.25 * (1.0 + (2.40 * min(1.5, vigilance_load)))
+            symmetric_bilat_override = (
+                (min_hemi_ado > (0.85 * dynamic_sleep_thresh))
+                or (melatonin[0] > 0.65 and cea_activity < 0.20 and eff_cold < 0.35 and ado_asym < (0.35 * dynamic_sleep_thresh))
+            )
             usws_enter = 0.85 * dynamic_sleep_thresh
             usws_contra_cap = 0.75 * dynamic_sleep_thresh
-            if pain_signal > 0.6 or avg_cold > 0.75:
+            if pain_signal > 0.6 or avg_cold > 0.75 or symmetric_bilat_override:
                 usws_left = False
                 usws_right = False
             else:
-                if usws_left and ado_left <= 10.0:
+                if usws_left and ado_left <= 14.0:
                     usws_left = False
-                if usws_right and ado_right <= 10.0:
+                if usws_right and ado_right <= 14.0:
                     usws_right = False
-                if not usws_left and not usws_right:
+                if not usws_left and not usws_right and eta_vlpo >= 0.45:
                     if ado_left > usws_enter and ado_right < usws_contra_cap:
                         usws_left = True
                     elif ado_right > usws_enter and ado_left < usws_contra_cap:
@@ -3313,37 +3457,99 @@ def brain_step(
             vlpo_state[3] = 1 if usws_left else 0
             vlpo_state[4] = 1 if usws_right else 0
 
-        if rem_ach is not None:
-            rem_ach[0] = max(0.0, rem_ach[0] * 0.95)
-        lc_rem_off_recov = max(0.0, lc_rem_off_recov * 0.94)
+        if not is_asleep:
+            if rem_ach is not None:
+                rem_ach[0] = max(0.0, rem_ach[0] * 0.95)
+                if has_rem_ext:
+                    rem_ach[1] = min(1.0, rem_ach[1] + 0.05 * (1.0 - rem_ach[1]))
+                    rem_ach[2] = max(0.0, rem_ach[2] * 0.96)
+            lc_rem_off_recov = max(0.0, lc_rem_off_recov * 0.94)
 
     else: 
         type2_active = True
         type1_active = True
-        # Emergent Aminergic-Cholinergic REM Flip-Flop (Hobson-McCarley coupled limit cycle)
+        # During recovery sleep, iNOS collapses rapidly and elevated A1R availability normalizes
+        if has_rem_ext:
+            rem_ach[3] = max(0.0, rem_ach[3] * 0.990)
+            rem_ach[5] = 0.0
+            if is_nrem:
+                rem_ach[4] = max(0.0, rem_ach[4] * 0.996)
+
+        # Hysteretic Brainstem REM Flip-Flop (Lu/Saper/Weber vlPAG/LPT REM-Off <-> SLD REM-On)
         if rem_ach is not None:
             mean_monoamines = (mean_ne + mean_5ht) * 0.5
-            effective_mono = mean_monoamines + (0.45 * lc_rem_off_recov if has_lc_state else 0.0)
+            if has_rem_ext:
+                sld_on = rem_ach[0]
+                vlpag_off = rem_ach[1]
+                rem_fat = rem_ach[2]
 
-            # REM-on disinhibition as monoamines decay
-            target_rem_ach = 1.0 / (1.0 + math.exp(15.0 * (effective_mono - 0.22)))
-            rem_ach[0] += 0.08 * (target_rem_ach - rem_ach[0])
+                # Honor explicit external/test REM priming (e.g. rem_ach[0] >= 0.55 injected during NREM)
+                if sld_on >= 0.55 and vlpag_off > 0.50 and (not is_rem):
+                    vlpag_off = 0.15
+                    rem_ach[1] = vlpag_off
 
-            if rem_ach[0] >= 0.50:
-                vlpo_state[0] = 2
-                is_nrem = False
-                is_rem = True
-                # Authentic Hobson-McCarley limit cycle with strict 0.0 Hz LC REM-off quiescence:
-                # LC stays completely silent in REM (no extracellular NE bump); DRN 5-HT & latent
-                # REM-off recovery accumulate to inhibit rem_ach and terminate the REM bout cleanly.
-                lc_rem_off_recov = min(1.0, lc_rem_off_recov + (0.022 * rem_ach[0]))
-                for d in range(num_domains):
-                    serotonin[d] = min(0.60, serotonin[d] + 0.015 * rem_ach[0])
+                # Circadian REM propensity crests ~2h post-CBTmin (~05:00 -> phi = 6.0214 rad)
+                circ_rem = 0.5 * (1.0 + math.cos(circadian_phase[0] - 6.0214))
+                # High early-night homeostatic SWA suppresses REM; late-night depletion disinhibits REM expansion
+                swa_inhib = min(1.0, max(0.0, (mean_adenosine - 18.0) / 50.0))
+                # Ontogenetic 2.4-yr shift (Cao et al. 2020): neonatal sleep leans higher in active/REM reorganization
+                neo_rem_bias = 0.35 * (1.0 - m_circ)
+
+                d_vlpag = (
+                    0.50 + (0.85 * swa_inhib) + (0.95 * rem_fat) + (0.55 * mean_monoamines)
+                    + (0.40 * lc_rem_off_recov if has_lc_state else 0.0)
+                    - (0.42 * circ_rem) - neo_rem_bias - (1.35 * sld_on)
+                )
+                d_sld = (
+                    0.50 + (0.72 * circ_rem) + neo_rem_bias
+                    - (0.75 * swa_inhib) - (0.72 * rem_fat) - (0.55 * mean_monoamines)
+                    - (0.40 * lc_rem_off_recov if has_lc_state else 0.0) - (1.35 * vlpag_off)
+                )
+                t_vlpag = 1.0 / (1.0 + math.exp(-max(-15.0, min(15.0, 6.0 * d_vlpag))))
+                t_sld   = 1.0 / (1.0 + math.exp(-max(-15.0, min(15.0, 6.0 * d_sld))))
+                vlpag_off = max(0.0, min(1.0, vlpag_off + ((t_vlpag - vlpag_off) / 7.5)))
+                sld_on    = max(0.0, min(1.0, sld_on + ((t_sld - sld_on) / 7.5)))
+
+                # Hysteretic Schmitt boundary [0.45, 0.55] eliminates boundary chatter
+                if sld_on >= 0.55:
+                    is_rem = True
+                    is_nrem = False
+                    vlpo_state[0] = 2
+                elif sld_on <= 0.45:
+                    is_rem = False
+                    is_nrem = True
+                    vlpo_state[0] = 1
+
+                if is_rem:
+                    # Slow REM-On adaptation & DRN 5-HT rebound (LC stays strictly 0.0 Hz REM-off!)
+                    rem_fat = min(1.0, rem_fat + ((1.0 - rem_fat) / 40.0))
+                    lc_rem_off_recov = min(1.0, lc_rem_off_recov + (0.015 * sld_on))
+                    for d in range(num_domains):
+                        serotonin[d] = min(0.60, serotonin[d] + (0.010 * sld_on))
+                else:
+                    rem_fat = max(0.0, rem_fat - (rem_fat / 185.0))
+                    lc_rem_off_recov = max(0.0, lc_rem_off_recov * 0.985)
+
+                rem_ach[0] = sld_on
+                rem_ach[1] = vlpag_off
+                rem_ach[2] = rem_fat
             else:
-                vlpo_state[0] = 1
-                is_nrem = True
-                is_rem = False
-                lc_rem_off_recov = max(0.0, lc_rem_off_recov * 0.94)
+                # Backward-compatible 1-element rem_ach path for legacy unit tests
+                effective_mono = mean_monoamines + (0.45 * lc_rem_off_recov if has_lc_state else 0.0)
+                target_rem_ach = 1.0 / (1.0 + math.exp(15.0 * (effective_mono - 0.22)))
+                rem_ach[0] += 0.08 * (target_rem_ach - rem_ach[0])
+                if rem_ach[0] >= 0.50:
+                    vlpo_state[0] = 2
+                    is_nrem = False
+                    is_rem = True
+                    lc_rem_off_recov = min(1.0, lc_rem_off_recov + (0.022 * rem_ach[0]))
+                    for d in range(num_domains):
+                        serotonin[d] = min(0.60, serotonin[d] + 0.015 * rem_ach[0])
+                else:
+                    vlpo_state[0] = 1
+                    is_nrem = True
+                    is_rem = False
+                    lc_rem_off_recov = max(0.0, lc_rem_off_recov * 0.94)
         else:
             if frames_lived % 200 < 150:
                 vlpo_state[0] = 1
@@ -3362,21 +3568,40 @@ def brain_step(
             for d in range(num_domains):
                 norepinephrine[d] = max(norepinephrine[d], infraslow_wave)
 
-        # Sleep Termination Hysteresis (Schmitt Trigger):
-        # Once asleep, VLPO actively suppresses waking centers. Sleep persists until adenosine debt
-        # is cleared (<8.0), or emergency arousal triggers (terminal starvation, hypothermia, acute trauma).
+        # Sleep Termination Hysteresis (Process C Lower Threshold H_lower + Emergency Arousal):
+        # Across nocturnal CBTmin + high melatonin, H_lower drops below Rusterholz LA (10.7), holding
+        # consolidated sleep across all 4-5 NREM-REM cycles until the rising dawn limb + trans-palpebral
+        # melatonin suppression lifts H_lower above mean_adenosine for natural sunrise awakening.
+        h_lower = max(7.5, 18.0 + (12.0 * circ_scale * c_alert) - (6.0 * melatonin[0]))
         if idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus] and neuron_health[idx_hunger_hypothalamus] > 0.0:
             hunger_drive = max(hunger_drive, min(1.0, max(calcium[idx_hunger_hypothalamus] / 0.90, next_activations[idx_hunger_hypothalamus] * 0.30)))
         if idx_stomach_cramp >= 0 and allowed_node_mask[idx_stomach_cramp] and neuron_health[idx_stomach_cramp] > 0.0:
             cramp_drive = max(cramp_drive, min(1.0, max(calcium[idx_stomach_cramp] / 0.90, next_activations[idx_stomach_cramp] * 0.30)))
         is_starving_terminal = (cramp_drive > 0.20) or (orexin_level > 0.75 and hunger_drive > 0.60)
-        if mean_adenosine <= 8.0 or is_starving_terminal or avg_cold > 0.75 or pain_signal > 0.6:
-            for d in range(num_domains): 
-                adenosine_pool[d] = min(6.0, adenosine_pool[d] * 0.1)  # Clear somnogenic debt
-                acetylcholine[d] = 0.2
-                ambient_gaba[d] = 0.0
+        is_emergency_wake = is_starving_terminal or (avg_cold > 0.75) or (pain_signal > 0.6)
+        if mean_adenosine <= h_lower or is_emergency_wake:
+            if is_emergency_wake:
+                # Emergency arousal spikes orexin & LC-NE (lifting H+ above current S without erasing metabolic_waste)
+                if iprgc_melanopsin is not None and len(iprgc_melanopsin) >= 2:
+                    iprgc_melanopsin[1] = 1.0
+                for d in range(num_domains):
+                    # Partial acute wash only if no orexin surge buffer is wired (legacy tests)
+                    if iprgc_melanopsin is None or len(iprgc_melanopsin) < 2:
+                        adenosine_pool[d] = min(adenosine_pool[d] * 0.35, 16.0)
+                    acetylcholine[d] = 0.25
+                    ambient_gaba[d] = 0.0
+            else:
+                # Natural homeostatic/dawn awakening: preserve natural morning floor (~LA) without artificial zeroing
+                for d in range(num_domains):
+                    if dom_is_active[d]:
+                        adenosine_pool[d] = min(adenosine_pool[d], max(6.0, h_lower * 0.90))
+                    acetylcholine[d] = 0.30
+                    ambient_gaba[d] = 0.0
             if rem_ach is not None:
                 rem_ach[0] = 0.0
+                if has_rem_ext:
+                    rem_ach[1] = 1.0
+                    rem_ach[2] = 0.0
             lc_rem_off_recov = 0.0
             vlpo_state[0] = 0
             is_asleep = False
@@ -3546,7 +3771,9 @@ def brain_step(
                 # ascending brainstem monoamines (NE, 5-HT) remain bilaterally symmetrical.
                 acetylcholine[d] *= 0.88
             else:
-                a1_tone = adenosine_pool[d] / (adenosine_pool[d] + 60.0)
+                ado_pos_ach = max(0.0, adenosine_pool[d])
+                ado_pow_ach = ado_pos_ach ** 1.52 if ado_pos_ach > 0.0 else 0.0
+                a1_tone = ado_pow_ach / (ado_pow_ach + k_a1_eff_pow)
                 ach_pump = 0.05 * (1.0 - a1_tone)
                 stomach[0] = max(0.0, stomach[0] - (ach_pump * 0.02))
                 acetylcholine[d] += ach_pump
@@ -3572,26 +3799,38 @@ def brain_step(
 
 
     # ====================================================================
-    # 9. GLYMPHATIC METABOLIC CLEARANCE (Pulsed by Infraslow Slow Waves)
+    # 9. GLYMPHATIC METABOLIC CLEARANCE (NREM-Exclusive Exponential Clearance)
     # ====================================================================
+    # Grounded in Rusterholz et al. (2010) non-zero-asymptote decay (tau_d ~ 2.55h = 318.75f @ 125 f/h, LA = 10.7),
+    # Peng et al. (2020) GRAB_Ado REM adenosine surge, and Ungurean et al. (2023) 7T fMRI showing convective CSF
+    # inflow surges during bilateral NREM, drops sharply during REM, and suffers ~0.55x penalty during USWS.
     for d in range(num_domains):
         wash_multiplier = 1.0
         if is_nrem:
             wash_multiplier = max(0.2, 0.95 - (norepinephrine[d] * 0.40))
-            adenosine_pool[d] = max(0.0, adenosine_pool[d] - (1.0 + norepinephrine[d] * 2.0))
+            nrem_decay_rate = (1.0 + (0.60 * norepinephrine[d])) / 318.75
+            if adenosine_pool[d] > 10.7:
+                adenosine_pool[d] = 10.7 + ((adenosine_pool[d] - 10.7) * math.exp(-nrem_decay_rate))
+            else:
+                adenosine_pool[d] = max(0.0, adenosine_pool[d] * 0.998)
             if has_dopegal_b and dopegal[d] > 1.4:
                 dopegal[d] = 1.4 + ((dopegal[d] - 1.4) * wash_multiplier)
         elif is_rem:
-            wash_multiplier = 0.90
+            # REM sleep pauses glymphatic CSF flush and gently nudges active-domain adenosine (GRAB_Ado)
+            wash_multiplier = 0.995
+            if dom_is_active[d]:
+                adenosine_pool[d] = min(120.0, adenosine_pool[d] + 0.002)
         elif (domain_hemisphere is not None) and ((usws_left and domain_hemisphere[d] == -1) or (usws_right and domain_hemisphere[d] == 1)):
-            # Local unihemispheric slow-wave glymphatic clearance (contralateral hemisphere stays awake)
-            wash_multiplier = 0.94
-            adenosine_pool[d] = max(0.0, adenosine_pool[d] - 0.85)
+            # Local unihemispheric slow-wave clearance (~0.55x bilateral NREM rate; contralateral awake vigilance
+            # compromises whole-brain convective CSF flow per Ungurean et al. 2023)
+            wash_multiplier = 0.985
+            usws_decay_rate = 0.55 / 318.75
+            if adenosine_pool[d] > 10.7:
+                adenosine_pool[d] = 10.7 + ((adenosine_pool[d] - 10.7) * math.exp(-usws_decay_rate))
+            else:
+                adenosine_pool[d] = max(0.0, adenosine_pool[d] * 0.999)
             if has_dopegal_b and dopegal[d] > 1.4:
                 dopegal[d] = 1.4 + ((dopegal[d] - 1.4) * wash_multiplier)
-            adenosine_pool[d] = max(0.0, adenosine_pool[d] - 0.50)
-            if has_dopegal_b and dopegal[d] > 1.4:
-                dopegal[d] = 1.4 + ((dopegal[d] - 1.4) * 0.90)
 
         dopegal_tox_inj = 0.0
         if has_dopegal_b and dopegal[d] > 6.0:

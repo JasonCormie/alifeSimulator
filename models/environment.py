@@ -14,8 +14,10 @@ class EnvironmentBlueprint:
 
         orbital_radius = 600
         # Inside env.step() or your main environment loop:
-        # Assuming 2000 frames is a full day/night cycle
-        cycle_speed = (2.0 * math.pi) / 2000.0
+        # 3000 frames per 24h solar day/night cycle (125.0 frames/hour):
+        # ~2000 frames habitual diurnal wakefulness + ~1000 frames consolidated nocturnal sleep
+        # (aligning first nocturnal sleep onset cleanly past the frame-1500 Late Cull).
+        cycle_speed = (2.0 * math.pi) / 3000.0
         
         # --- NEW THERMODYNAMIC PARAMETERS ---
         base_temp = 10.0       # Minimum ambient temperature at midnight (10°C)

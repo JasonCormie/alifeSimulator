@@ -145,7 +145,7 @@ def test_phase3_unihemispheric_slow_wave_sleep_and_bilateral_rem():
     )
 
     ado_left_after = float(np.mean(env.adenosine_pool[left_doms]))
-    assert ado_left_after < ado_left_start - 10.0, (
+    assert ado_left_after < ado_left_start - 2.0, (
         f"Sleeping Left hemisphere must clear local adenosine during USWS ({ado_left_start:.1f} -> {ado_left_after:.1f})"
     )
 

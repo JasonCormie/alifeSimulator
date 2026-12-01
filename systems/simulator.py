@@ -855,8 +855,16 @@ def run_amortized_headless_kernel(
                 if domain_activity is not None:
                     domain_activity[d] = a_sum * inv_d
 
-        # Syncytium gap-junction step every 6 frames
+        # Syncytium gap-junction step every 6 frames (skip locked curriculum domains for adenosine flux)
         if current_frame % 6 == 0:
+            dom_active_sync = np.zeros(num_domains, dtype=np.bool_)
+            for d_a in range(num_domains):
+                st_a = domain_offsets[d_a]
+                en_a = domain_offsets[d_a + 1]
+                for idx_a in range(st_a, en_a):
+                    if allowed_node_mask[flat_domains[idx_a]]:
+                        dom_active_sync[d_a] = True
+                        break
             syncytium_step(
                 num_domains, syncytium_adjacency,
                 dopamine, serotonin, norepinephrine, acetylcholine,
@@ -869,7 +877,8 @@ def run_amortized_headless_kernel(
                 cx43_state,
                 syncytium_weights,
                 domain_activity,
-                domain_hemisphere
+                domain_hemisphere,
+                dom_active_sync
             )
 
         # Stage 1 Culmination: The Harrowing
@@ -1019,12 +1028,14 @@ class WormEnvironment:
         self.stomach = np.array([self.starting_yolk], dtype=np.float64)
         self.melatonin = np.zeros(1, dtype=np.float64)
         self.vlpo_state = np.zeros(5, dtype=np.int32)
-        self.iprgc_melanopsin = np.zeros(1, dtype=np.float64)
+        # [0]: slow-adapting M1 ipRGC melanopsin irradiance, [1]: emergency arousal orexin surge
+        self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
         self.coma_counter = np.zeros(2, dtype=np.int64)
         self.worm_health = np.array([100.0], dtype=np.float32)
 
-        # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
-        self.rem_ach = np.zeros(1, dtype=np.float64)
+        # Phase 5.6 / Process S-C Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays:
+        # rem_ach[0]=sld_on, [1]=vlpag_off, [2]=rem_fatigue, [3]=inos_state, [4]=a1_upreg, [5]=wake_hours
+        self.rem_ach = np.array([0.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.satiety_cck = np.zeros(1, dtype=np.float64)
         self.satiety_leptin = np.full(1, 0.5, dtype=np.float64)
         self.satiety_ghrelin = np.zeros(1, dtype=np.float64)
@@ -1322,7 +1333,7 @@ class WormEnvironment:
         self.iprgc_melanopsin.fill(0.0)
         self.coma_counter.fill(0)
         self.circadian_phase.fill(0.0)
-        self.rem_ach.fill(0.0)
+        self.rem_ach[:] = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
         self.satiety_cck.fill(0.0)
         self.satiety_leptin.fill(0.5)
         self.satiety_ghrelin.fill(0.0)
@@ -1728,6 +1739,10 @@ class WormEnvironment:
                 self.domain_activity[d] = float(np.mean(self.node_traces[d_nodes]))
 
         if self.frames_lived % 6 == 0:
+            dom_active_sync = np.array(
+                [any(self.allowed_node_mask[self.blueprint.astrocyte_domains[d]]) if d < len(self.blueprint.astrocyte_domains) else False for d in range(self.num_domains)],
+                dtype=np.bool_
+            )
             syncytium_step(
                 self.num_domains, self.blueprint.syncytium_adjacency,
                 self.dopamine, self.serotonin, self.norepinephrine, self.acetylcholine,
@@ -1740,7 +1755,8 @@ class WormEnvironment:
                 self.cx43_state,
                 self.syncytium_weights,
                 self.domain_activity,
-                getattr(self.blueprint, 'domain_hemisphere', None)
+                getattr(self.blueprint, 'domain_hemisphere', None),
+                dom_active_sync
             )
 
         # ====================================================================

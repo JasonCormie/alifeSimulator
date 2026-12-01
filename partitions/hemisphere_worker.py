@@ -134,7 +134,7 @@ class HemisphereWorker:
         self.sac_gaba = np.zeros(N, dtype=np.float64)
         self.vlpo_state = np.zeros(5, dtype=np.int32)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
-        self.rem_ach = np.zeros(1, dtype=np.float64)
+        self.rem_ach = np.array([0.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.satiety_cck = np.zeros(1, dtype=np.float64)
         self.satiety_leptin = np.full(1, 0.5, dtype=np.float64)
         self.satiety_ghrelin = np.zeros(1, dtype=np.float64)
@@ -150,7 +150,7 @@ class HemisphereWorker:
         self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.oxytocin = np.zeros(D, dtype=np.float64)
         self.oxt_metabolite = np.zeros(D, dtype=np.float64)
-        self.iprgc_melanopsin = np.zeros(1, dtype=np.float64)
+        self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
         self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0], dtype=np.float64)
         self.cx43_state = np.zeros((D, 4), dtype=np.float64)
         self.cx43_state[:, 0] = 0.75

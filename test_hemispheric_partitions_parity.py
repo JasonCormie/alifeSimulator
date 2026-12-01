@@ -195,6 +195,7 @@ def test_lockstep_tau_callosum_parity_monolithic_vs_3worker_shm():
                 idx_amygdala_cea_r=bp.idx_amygdala_cea_r,
                 idx_lhb_lateral_r=bp.idx_lhb_lateral_r,
                 idx_lhb_medial_r=bp.idx_lhb_medial_r,
+                spinal_domain_mask=bp.spinal_domain_mask,
             )
 
             # Step 3 SHM workers in lockstep (L & R publish callosal rings, then Midline relays)

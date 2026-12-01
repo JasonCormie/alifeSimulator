@@ -154,10 +154,10 @@ def test_1_ventral_horn_stoichiometry_and_50_seed_zero_desert():
     bp = OrganismBlueprint(V11_PATH, seed=42)
     assert bp.spinal_inhibition_architecture is True
     assert PROFILE_MAP["RENSHAW_INTERNEURON"] == 13
-    assert len(bp.physio_start) == 36
-    assert len(bp.physio_min) == 36 and len(bp.physio_max) == 36
-    assert len(bp.get_physio_labels()) == 36
-    assert len(PHYSIO_GENE_UNLOCK_TIER) == 36
+    assert len(bp.physio_start) == 38
+    assert len(bp.physio_min) == 38 and len(bp.physio_max) == 38
+    assert len(bp.get_physio_labels()) == 38
+    assert len(PHYSIO_GENE_UNLOCK_TIER) == 38
 
     N = bp.num_neurons
     dist = bp.distance_buffer.reshape((N, N))

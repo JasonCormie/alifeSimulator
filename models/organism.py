@@ -6,7 +6,7 @@ import math
 import json
 
 # =====================================================================
-# 36-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
+# 38-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
 # =====================================================================
 # All physiological, metabolic, and ontogenetic parameters are packed into
 # a 1D float64 array (self.physio_dna) appended to the synaptic weights in DNA.
@@ -50,6 +50,8 @@ import json
 #    33   | Cx43 Ser365 Shield       | PKA/Ezrin Ser365 gap-junction shield vs PKC Ser368/Src Tyr247 closure
 #    34   | iSTDP Target Rate rho_0  | Vogels/Froemke homeostatic motor target firing rate (central = 0.72*rho_0)
 #    35   | Renshaw Feedback Gain    | Ipsilateral locomotor Renshaw recurrent inhibition & 5-HT/NE switch gain
+#    36   | Homeostatic tau_i        | Borbely Process S waking buildup time constant (1500..3300f @ 125 f/h; default 2275f = 18.2h)
+#    37   | Circadian Amplitude      | Daan 5-harmonic Process C threshold amplitude (0.06..0.16; default 0.12)
 # =====================================================================
 
 PROFILE_MAP = {
@@ -903,8 +905,8 @@ class OrganismBlueprint:
 
     def _build_genome_bounds(self):
         """
-        Defines the 36-gene Unified Genome boundaries.
-        Indices 0..35:
+        Defines the 38-gene Unified Genome boundaries.
+        Indices 0..37:
           0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
           5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
          10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
@@ -912,11 +914,11 @@ class OrganismBlueprint:
          20: 2-AG Synth     21: MAGL Decay     22: LHb Omission   23: RMTg Brake     24: 5-HT1A Gain
          25: 5-HT2A Gain    26: Serine Shuttle 27: DAAO/GlyT1 Gate 28: CB Fwd Gain   29: CF LTD/EAAT4
          30: LC Phasic Gain 31: Alpha2A-GIRK   32: OCT3 CORT Sens 33: Cx43 Ser365    34: iSTDP Target rho_0
-         35: Renshaw Gain
+         35: Renshaw Gain   36: Homeostatic tau_i  37: Circadian Amp
         """
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.40, 0.30, 0.20, 0.30, 0.12, 0.30], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 0.45, 2.50], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 0.25, 1.00], dtype=np.float64)
+        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.40, 0.30, 0.20, 0.30, 0.12, 0.30, 1500.0, 0.06], dtype=np.float64)
+        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 0.45, 2.50, 3300.0, 0.16], dtype=np.float64)
+        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 0.25, 1.00, 2275.0, 0.12], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -1869,7 +1871,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 36-gene physiological alleles."""
+        """Returns descriptive human labels for the 38-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -1906,6 +1908,8 @@ class OrganismBlueprint:
             "OCT3 CORT Sensitivity",
             "Cx43 Ser365 Shield",
             "iSTDP Target Rate (rho_0)",
-            "Renshaw Feedback Gain"
+            "Renshaw Feedback Gain",
+            "Homeostatic Buildup (tau_i)",
+            "Circadian Process C Amplitude"
         ]
         return gene_names

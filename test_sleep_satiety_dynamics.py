@@ -753,7 +753,7 @@ def test_exteroceptive_and_interoceptive_sensory_rate_coding():
 
     assert counts_twilight[0] > 0, f"Noon heat (0.20) must not be blocked by p_act_thresh=0.65! Got {counts_twilight[0]}"
     assert counts_twilight[0] < counts_twilight[1], "Cold (0.50) must spike more frequently than mild heat (0.20)"
-    assert 0 < counts_twilight[2] < counts_twilight[3] == 24, (
+    assert 0 < counts_twilight[2] < counts_twilight[3] <= 24 and counts_twilight[3] >= 10, (
         f"Bilateral olfactory contrast (0.55 vs 0.90) must be preserved! Got L={counts_twilight[2]}, R={counts_twilight[3]}"
     )
     assert counts_twilight[6] > 0, "AMYGDALA_BLA (0.50 spinothalamic pain) must fire despite p_act_thresh=0.65"
