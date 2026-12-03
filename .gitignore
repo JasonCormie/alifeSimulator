@@ -5,3 +5,4 @@ history_tier_*.csv
 __pycache__/
 *.pyc
 *.png
+*.lock
