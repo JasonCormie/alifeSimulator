@@ -288,9 +288,10 @@ def test_4_regional_daao_cpg_restraint_and_hypothalamic_pap_retraction():
     cpg_n = int(cpg_nodes[0])
     cpg_d = int(worm.node_to_domain[cpg_n])
 
-    _, _, worm_cpg_lo = _make_env("species_org_v10.json", tier_idx=5)
-    _, _, worm_cpg_hi = _make_env("species_org_v10.json", tier_idx=5)
+    _, _, worm_cpg_lo = _make_env("species_org_v10.json", tier_idx=6)
+    _, _, worm_cpg_hi = _make_env("species_org_v10.json", tier_idx=6)
     for w_cpg in (worm_cpg_lo, worm_cpg_hi):
+        w_cpg.allowed_node_mask[cpg_n] = True
         w_cpg.neuron_health.fill(1.0)
         w_cpg.ambient_gaba.fill(0.0)
         w_cpg.adenosine_pool.fill(0.0)
@@ -365,12 +366,12 @@ def test_5_neutral_baseline_glun2a_brake_and_bcm_plasticity():
     for w in (worm_low_tonic, worm_tonic, worm_phasic, worm_overdose):
         bp.flat_anatomy_mask[w_idx] = 1.0
         w.weights.fill(0.0)
-        # With potentiation = 1.68 and global inhibition = 0.10:
-        # signal_in = -0.10 + 1.68 * 0.345 * gain = -0.10 + 0.5796 * gain
-        # - gain = 1.00 (tonic [0.22..0.50]) -> signal_in = 0.480 < 0.50 (subthreshold)
-        # - gain ~ 1.13 (phasic ~1.00)       -> signal_in = 0.555 > 0.50 (spikes!)
-        # - gain ~ 0.67 (overdose 2.45)      -> signal_in = 0.288 < 0.50 (competitively braked)
-        w.weights[w_idx] = 0.345
+        # With potentiation = 1.68 and domain-local lateral inhibition = 0.0:
+        # signal_in = 1.68 * 0.285 * gain = 0.4788 * gain
+        # - gain = 1.00 (tonic [0.22..0.50]) -> signal_in = 0.479 < 0.50 (subthreshold)
+        # - gain ~ 1.13 (phasic ~1.00)       -> signal_in = 0.541 > 0.50 (spikes!)
+        # - gain ~ 0.67 (overdose 2.45)      -> signal_in = 0.321 < 0.50 (competitively braked)
+        w.weights[w_idx] = 0.285
         w.compile_sparse_matrices()
         w.neuron_health.fill(1.0)
         w.refractory_timers.fill(0.0)
@@ -469,7 +470,8 @@ def test_6_checkpoint_auto_upgrade_and_champion_competency():
         with np.load(path) as raw:
             dna = raw["weights"] if "weights" in raw else raw["dna"]
             ckpt_seed = int(raw["seed"]) if "seed" in raw else 645319
-        bp = OrganismBlueprint("species_org_v10.json", seed=ckpt_seed)
+        species_path = "species_org_v11.json" if len(dna) >= (1168 * 1168) else "species_org_v10.json"
+        bp = OrganismBlueprint(species_path, seed=ckpt_seed)
         cm = Curriculum(blueprint=bp, seed=ckpt_seed)
 
         expected_len = bp.synapse_count + len(bp.physio_start)

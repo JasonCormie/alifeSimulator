@@ -420,15 +420,31 @@ def test_phase5_bergmann_glia_and_crosstalk():
 
 
 def test_phase6_champion_compatibility_and_live_simulation():
-    """Verify loading, upgrading, and live execution of existing evolved champions."""
+    """Verify legacy 1024->1088 bit-parity upgrade and live execution of existing evolved champions."""
     print("\n" + "=" * 70)
     print("🏆 PHASE 6: CHAMPION BACKWARD COMPATIBILITY & LIVE SIMULATION")
     print("=" * 70)
 
-    bp = OrganismBlueprint(V10_PATH)
-    curr = Curriculum(blueprint=bp)
+    bp_v10 = OrganismBlueprint(V10_PATH)
     env_bp = EnvironmentBlueprint()
 
+    # 1. Deterministic bit-parity check for legacy 1024x1024 -> 1088x1088 cerebellar card upgrade
+    rng = np.random.default_rng(2026)
+    old_syn = 1024 * 1024
+    synthetic_1024 = np.concatenate([
+        rng.uniform(-0.2, 0.2, size=old_syn).astype(np.float64),
+        bp_v10.physio_start[:28].copy(),
+    ])
+    upgraded_1088 = _upgrade_physio_tail_if_compatible(synthetic_1024, bp_v10, bp_v10.dna_length)
+    assert len(upgraded_1088) == bp_v10.dna_length, f"Synthetic 1024->1088 length mismatch: {len(upgraded_1088)} != {bp_v10.dna_length}"
+    old_mat = synthetic_1024[:old_syn].reshape((1024, 1024))
+    new_mat = upgraded_1088[:1088 * 1088].reshape((1088, 1088))
+    assert np.array_equal(old_mat, new_mat[:1024, :1024]), "Ancestral 1024x1024 weights must be 100% bit-identical!"
+    assert np.all(new_mat[1024:, :] == 0.0), "Nascent daughtercard outgoing rows must be initialized to 0.0"
+    assert np.all(new_mat[:, 1024:] == 0.0), "Nascent daughtercard incoming columns must be initialized to 0.0"
+    print("  ✅ Synthetic 1024 -> 1088 cerebellar upgrade bit-parity verified.")
+
+    # 2. Live champion checkpoints on disk (dynamically match v11 or v10 blueprint)
     champions = ["tier_0_best.npz", "tier_1_best.npz"]
     champions_dir = os.path.join(os.path.dirname(__file__), "champions")
 
@@ -441,24 +457,19 @@ def test_phase6_champion_compatibility_and_live_simulation():
         data = np.load(champ_path, allow_pickle=True)
         raw_dna = data["dna"] if "dna" in data else data["weights"]
         score = float(data.get("score", 0.0))
-        print(f"\n  Checking champion: {champ_file} (Score: {score:.1f}, Raw length: {len(raw_dna)})...")
+        ckpt_seed = int(data["seed"]) if "seed" in data else 42
+        species_path = "species_org_v11.json" if len(raw_dna) >= (1168 * 1168) else V10_PATH
+        bp = OrganismBlueprint(species_path, seed=ckpt_seed)
+        curr = Curriculum(blueprint=bp, seed=ckpt_seed)
+        print(f"\n  Checking champion: {champ_file} ({species_path}, Score: {score:.1f}, Raw length: {len(raw_dna)})...")
 
-        # Upgrade DNA to 1088-neuron 30-gene format
         upgraded_dna = _upgrade_physio_tail_if_compatible(raw_dna, bp, bp.dna_length)
         assert len(upgraded_dna) == bp.dna_length, f"Upgraded DNA length mismatch: {len(upgraded_dna)} != {bp.dna_length}"
 
-        # Bit-parity verification on ancestral 1024x1024 connectome block
-        old_syn = 1024 * 1024
-        old_mat = raw_dna[:old_syn].reshape((1024, 1024))
-        new_mat = upgraded_dna[:1088 * 1088].reshape((1088, 1088))
-        assert np.array_equal(old_mat, new_mat[:1024, :1024]), "Ancestral 1024x1024 weights must be 100% bit-identical!"
-        assert np.all(new_mat[1024:, :] == 0.0), "Nascent daughtercard outgoing rows must be initialized to 0.0"
-        assert np.all(new_mat[:, 1024:] == 0.0), "Nascent daughtercard incoming columns must be initialized to 0.0"
-
         # Instantiate live environment and simulate 30 frames
         env = WormEnvironment(dna=upgraded_dna, blueprint=bp, curriculum=curr, env_blueprint=env_bp)
-        assert env.weights.shape == (1088 * 1088,)
-        assert env.activations.shape == (1088,)
+        assert env.weights.shape == (bp.num_neurons * bp.num_neurons,)
+        assert env.activations.shape == (bp.num_neurons,)
         assert env.cb_state.shape == (12,)
 
         for frame in range(30):

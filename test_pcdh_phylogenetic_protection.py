@@ -110,7 +110,8 @@ def test_worm_environment_tier_phylogenetic_masks():
     print("✅ WormEnvironment phylogenetic_mask (Tiers 0..2) and locked node health verified.")
 
 def test_champion_tier0_to_tier1_synapse_survival():
-    """Verify that Tier 0..2 v10 champions promoted to the next tier retain 100% of ancestral synapses through PCDH culling."""
+    """Verify that Tier 0..2 champions promoted to the next tier retain 100% of ancestral synapses through PCDH culling."""
+    from systems.state_manager import _upgrade_physio_tail_if_compatible
     env_bp = EnvironmentBlueprint(width=900.0, height=800.0)
     promotions = (
         (0, 1, "champions/tier_0_best.npz"),
@@ -129,8 +130,10 @@ def test_champion_tier0_to_tier1_synapse_survival():
             t_dna = t_data['weights'] if 'weights' in t_data else t_data['dna']
             ckpt_seed = int(t_data['seed']) if 'seed' in t_data else 42
 
-        blueprint = OrganismBlueprint("species_org_v10.json", seed=ckpt_seed)
+        species_path = "species_org_v11.json" if len(t_dna) >= (1168 * 1168) else "species_org_v10.json"
+        blueprint = OrganismBlueprint(species_path, seed=ckpt_seed)
         curriculum = Curriculum(blueprint=blueprint, seed=ckpt_seed)
+        t_dna = _upgrade_physio_tail_if_compatible(t_dna, blueprint, blueprint.dna_length)
         assert len(t_dna) == blueprint.dna_length, f"{ckpt_path} DNA length mismatch: {len(t_dna)} != {blueprint.dna_length}"
 
         t_weights_raw = t_dna[:blueprint.synapse_count].copy()

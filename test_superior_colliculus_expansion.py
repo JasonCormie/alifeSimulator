@@ -315,6 +315,13 @@ def test_multisensory_integration_inverse_effectiveness():
         e.activations[olf_source] = olf_signal
         e.refractory_timers.fill(0.0)
         e.neuron_fatigue.fill(0.0)
+        e.ambient_gaba.fill(0.0)
+        e.serotonin.fill(0.0)
+        e.adenosine_pool.fill(0.0)
+        # Pin orexin_level ~ 1.0 (noise_multiplier ~ 0.0) for deterministic MSI threshold probing
+        e.satiety_ghrelin[0] = 1.0
+        e.satiety_leptin[0] = 0.0
+        e.satiety_cck[0] = 0.0
 
         brain_step(
             350,

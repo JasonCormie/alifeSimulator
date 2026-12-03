@@ -409,11 +409,12 @@ def test_dynamic_adult_neurogenesis_resurrection():
 
 def test_live_champions_tier0_to_tier2_abgc():
     print("\n" + "=" * 65)
-    print("🧪 5. LIVE 1088-NEURON CHAMPION CHECKPOINTS (TIER 0 .. TIER 2)")
+    print("🧪 5. LIVE CHAMPION CHECKPOINTS (TIER 0 .. TIER 2)")
     print("=" * 65)
     from core.curriculum import Curriculum
     from models.environment import EnvironmentBlueprint
     from systems.simulator import WormEnvironment
+    from systems.state_manager import _upgrade_physio_tail_if_compatible
 
     env_bp = EnvironmentBlueprint()
     for tier_id, path in ((0, "champions/tier_0_best.npz"), (1, "champions/tier_1_best.npz"), (2, "champions/tier_2_best.npz")):
@@ -423,16 +424,20 @@ def test_live_champions_tier0_to_tier2_abgc():
         with np.load(path) as data:
             dna = data['weights'] if 'weights' in data else data['dna']
             ckpt_seed = int(data['seed']) if 'seed' in data else 42
-        bp = OrganismBlueprint("species_org_v10.json", seed=ckpt_seed)
+        species_path = "species_org_v11.json" if len(dna) >= (1168 * 1168) else "species_org_v10.json"
+        bp = OrganismBlueprint(species_path, seed=ckpt_seed)
         cm = Curriculum(blueprint=bp, seed=ckpt_seed)
+        dna = _upgrade_physio_tail_if_compatible(dna, bp, bp.dna_length)
         assert len(dna) == bp.dna_length, f"{path} length mismatch: {len(dna)} != {bp.dna_length}"
         env = WormEnvironment(dna, bp, cm, 1000.0, env_bp, curriculum_tier=tier_id)
-        d_core1 = bp.domain_name_to_idx["CORE1"]
-        d_core2 = bp.domain_name_to_idx["CORE2"]
+        core1_key = "CORE1_L" if "CORE1_L" in bp.domain_name_to_idx else "CORE1"
+        core2_key = "CORE2_L" if "CORE2_L" in bp.domain_name_to_idx else "CORE2"
+        d_core1 = bp.domain_name_to_idx[core1_key]
+        d_core2 = bp.domain_name_to_idx[core2_key]
         assert bp.abgc_domains_mask[d_core2] == True
         assert bp.neuro_domains_mask[d_core1] == True and bp.neuro_domains_mask[d_core2] == True
         assert len(env.physio_dna) == len(bp.physio_start)
-        print(f"  ✅ Tier {tier_id} (seed={ckpt_seed}, N={bp.num_neurons}, genes={len(env.physio_dna)}) abGC masks & WormEnvironment verified.")
+        print(f"  ✅ Tier {tier_id} ({species_path}, seed={ckpt_seed}, N={bp.num_neurons}, genes={len(env.physio_dna)}) abGC masks & WormEnvironment verified.")
 
 if __name__ == "__main__":
     test_abgc_hyper_excitability()

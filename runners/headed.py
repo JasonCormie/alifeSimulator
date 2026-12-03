@@ -2309,9 +2309,13 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     stm_pct = (stomach / max_stomach) * 100.0 if max_stomach > 0 else 0.0
     dash_surface.blit(f_tag.render(f"STM: {stm_pct:.1f}%", True, (120, 200, 255)), (chip_x + 195, 18))
     if is_asleep:
-        state_pill = "BI-REM" if env.vlpo_state[0] == 2 else "BI-NREM"
-        state_col = (200, 140, 255) if env.vlpo_state[0] == 2 else (100, 200, 255)
-    elif len(env.vlpo_state) >= 5 and (env.vlpo_state[3] > 0 or env.vlpo_state[4] > 0):
+        is_rem_pill = (
+            (env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] == 2)
+            or (shm_ctx is not None and int(shm_ctx.egress_ring[shm_slot, 1]) == 2)
+        )
+        state_pill = "BI-REM" if is_rem_pill else "BI-NREM"
+        state_col = (200, 140, 255) if is_rem_pill else (100, 200, 255)
+    elif env is not None and hasattr(env, 'vlpo_state') and len(env.vlpo_state) >= 5 and (env.vlpo_state[3] > 0 or env.vlpo_state[4] > 0):
         state_pill = "USWS:L" if env.vlpo_state[3] > 0 else "USWS:R"
         state_col = (120, 220, 255)
     else:
