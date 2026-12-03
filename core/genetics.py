@@ -310,7 +310,11 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     is_debut_gene = (unlock_tiers == target_tier)
     is_legacy_gene = (unlock_tiers < target_tier)
 
-    base_physio_chance = mutation_rate * 2.0
+    # Decouple physiological gene mutation probability from synaptic mutation_rate:
+    # Unlike the direct synaptic matrix (which expands 50x+ across tiers and uses mammalian
+    # quarter-power rate scaling to prevent mutational meltdown), physio_dna has a fixed
+    # 38-gene length and must keep consistent debut-tier (20%) and legacy-tier (1%) plasticity.
+    base_physio_chance = float(getattr(curriculum, 'base_mutation_rate', 0.1)) * 2.0
     gene_chances = np.where(
         is_debut_gene,
         base_physio_chance,

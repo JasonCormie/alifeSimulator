@@ -1,3 +1,4 @@
+import math
 import random
 import zlib
 import numpy as np
@@ -9,22 +10,22 @@ class CurriculumTier:
         tier_id, 
         name, 
         score_threshold, 
-        mutation_multiplier, 
-        spawn_radius, 
-        unlocked_nodes, 
+        mutation_multiplier=None, 
+        spawn_radius=None, 
+        unlocked_nodes=None, 
         spawn_predators=False, 
         num_birds=0, 
-        stagnation_patience=2000, 
-        base_patience=200, 
+        stagnation_patience=None, 
+        base_patience=None, 
         hero_threshold=6000, 
-        starting_yolk=500.0
+        starting_yolk=None
     ):
         self.tier_id = tier_id
         self.name = name
         self.score_threshold = score_threshold
         self.mutation_multiplier = mutation_multiplier
         self.spawn_radius = spawn_radius
-        self.unlocked_nodes = unlocked_nodes
+        self.unlocked_nodes = list(unlocked_nodes) if unlocked_nodes is not None else []
         self.spawn_predators = spawn_predators
         self.num_birds = num_birds
         self.stagnation_patience = stagnation_patience
@@ -32,12 +33,20 @@ class CurriculumTier:
         self.hero_threshold = hero_threshold
         self.starting_yolk = starting_yolk
 
+        # Topology scaling telemetry (populated by Curriculum._compute_scaled_tier_parameters)
+        self.active_nodes_count = 0
+        self.new_nodes_count = len(self.unlocked_nodes)
+        self.active_valid_synapses = 0
+        self.new_plastic_synapses = 0
+
 
 class Curriculum:
     """Manages the overall phylogenetic staging and progression."""
-    def __init__(self, blueprint, base_mutation_rate=0.1, seed=None):
+    def __init__(self, blueprint, base_mutation_rate=0.1, seed=None, yolk_squeeze=1.0, max_stagnation_cap=30000):
         self.blueprint = blueprint
         self.base_mutation_rate = base_mutation_rate
+        self.yolk_squeeze = float(yolk_squeeze)
+        self.max_stagnation_cap = int(max_stagnation_cap)
         if seed is not None:
             self.seed = int(seed)
         else:
@@ -47,6 +56,7 @@ class Curriculum:
         self._build_domain_hidden_pools()
         self._build_default_curriculum()
         self._sanitize_nodes()
+        self._compute_scaled_tier_parameters()
 
     def _resolve_nodes(self, node_names):
         """Converts string names into actual JSON node indices (supports unpaired v10 & paired bilateral v11 hubs)."""
@@ -384,6 +394,104 @@ class Curriculum:
 
         return issues
 
+    def _compute_scaled_tier_parameters(self):
+        """
+        Calculates topology-aware tier parameters after node sanitization so evolutionary
+        dynamics remain scale-invariant across blueprint sizes (v7_3, v10, v11, future v12+):
+
+        - mutation_multiplier: Mammalian quarter-power allometric germline load scaling
+          (Bergeron et al. 2023; Lynch Drift-Barrier Hypothesis). Expected mutated new
+          synapses per child grows gently as R_t^0.25 => mut_mult = clamp(R_t^-0.75, 0.03, 1.50),
+          avoiding mutational meltdown as valid plastic synapses expand 50x+ across tiers.
+        - base_patience & stagnation_patience: Sublinear log2 scaling with newly plastic
+          synapse ratio R_t, bounded by max_stagnation_cap.
+        - starting_yolk: Kleiber 3/4 active-brain metabolic scaling + spawn_radius foraging
+          reserve, modulated by yolk_squeeze and hard-capped <= 45% of max_stomach (well below
+          the 70% oviposition threshold).
+
+        Any parameter explicitly set to a non-None value on a CurriculumTier is preserved.
+        """
+        if not self.tiers:
+            return
+
+        bp = self.blueprint
+        N = max(1, int(getattr(bp, "num_neurons", 1)))
+        max_stomach = float(getattr(bp, "max_stomach", 6000.0))
+
+        # Construct valid anatomical synapse matrix (BBB mask + Grey Matter r_max cutoff)
+        valid = None
+        if hasattr(bp, "flat_anatomy_mask") and bp.flat_anatomy_mask is not None:
+            try:
+                anat = np.asarray(bp.flat_anatomy_mask).reshape((N, N)) > 0
+                if (
+                    hasattr(bp, "distance_buffer")
+                    and bp.distance_buffer is not None
+                    and hasattr(bp, "neuron_type")
+                    and bp.neuron_type is not None
+                ):
+                    dist = np.asarray(bp.distance_buffer).reshape((N, N))
+                    is_gm = (np.asarray(bp.neuron_type) == 0).reshape((N, 1))
+                    r_max = float(getattr(bp, "r_max", 3.2))
+                    valid = anat & (~(is_gm & (dist > r_max)))
+                else:
+                    valid = anat
+            except Exception:
+                valid = None
+
+        sorted_tier_ids = sorted(self.tiers.keys())
+        cumulative_nodes = []
+        prev_nodes_count = 0
+        prev_valid_syn = 0
+        s0_new = None
+
+        for t_id in sorted_tier_ids:
+            tier = self.tiers[t_id]
+            cumulative_nodes.extend(tier.unlocked_nodes)
+            all_u = sorted(set(cumulative_nodes))
+            active_nodes_count = len(all_u)
+            new_nodes_count = max(0, active_nodes_count - prev_nodes_count)
+
+            if valid is not None and active_nodes_count > 0:
+                idx_arr = np.asarray(all_u, dtype=np.int64)
+                tot_valid_syn = int(valid[np.ix_(idx_arr, idx_arr)].sum())
+            else:
+                # Fallback for minimal synthetic test blueprints without anatomy/distance buffers
+                tot_valid_syn = active_nodes_count * max(0, active_nodes_count - 1)
+
+            new_plastic_syn = max(1, tot_valid_syn - prev_valid_syn)
+            if s0_new is None:
+                s0_new = float(new_plastic_syn)
+
+            tier.active_nodes_count = active_nodes_count
+            tier.new_nodes_count = new_nodes_count
+            tier.active_valid_synapses = tot_valid_syn
+            tier.new_plastic_synapses = new_plastic_syn
+
+            ratio = max(1.0, float(new_plastic_syn) / max(1.0, s0_new))
+            log_r = math.log2(ratio)
+
+            if tier.mutation_multiplier is None:
+                tier.mutation_multiplier = float(round(max(0.03, min(1.50, ratio ** -0.75)), 4))
+
+            if tier.base_patience is None:
+                tier.base_patience = int(round((1200.0 * (1.0 + 0.15 * log_r)) / 50.0) * 50)
+
+            if tier.stagnation_patience is None:
+                raw_stag = round((14000.0 * (1.0 + 0.16 * log_r)) / 500.0) * 500
+                tier.stagnation_patience = int(min(self.max_stagnation_cap, raw_stag))
+
+            if tier.starting_yolk is None:
+                active_frac = min(1.0, float(active_nodes_count) / float(N))
+                eff_rad = float(tier.spawn_radius) if tier.spawn_radius is not None else 700.0
+                raw_yolk = (800.0 + (900.0 * (active_frac ** 0.75)) + (0.45 * eff_rad)) * self.yolk_squeeze
+                yolk_cap = max_stomach * 0.45
+                yolk_floor = min(800.0, yolk_cap)
+                bounded_yolk = min(yolk_cap, max(yolk_floor, raw_yolk))
+                tier.starting_yolk = float(round(bounded_yolk / 50.0) * 50.0)
+
+            prev_nodes_count = active_nodes_count
+            prev_valid_syn = tot_valid_syn
+
     def _build_default_curriculum(self):
         """Constructs progression with dedicated sensory cortex reservation."""
         
@@ -394,16 +502,12 @@ class Curriculum:
             tier_id=0,
             name="PHASE 0: FORAGER",
             score_threshold=500,
-            mutation_multiplier=1.0,
             spawn_radius=225,
             unlocked_nodes=self._resolve_nodes(["SMELL_FOOD_L_1", "SMELL_FOOD_L_2", "SMELL_FOOD_R_1", "SMELL_FOOD_R_2", "OUT_L_1", "OUT_L_2", "OUT_R_1", "OUT_R_2", "OUT_BITE", "TOUCH_M_L", "TOUCH_M_R" ]) 
              + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
-            stagnation_patience=14000,
-            base_patience=1200,
-            hero_threshold=20000,
-            starting_yolk=1000.0
+            hero_threshold=20000
         )
         
         # Tier 1: Oscillators (The CPG & Circadian Pacemaker)
@@ -411,17 +515,13 @@ class Curriculum:
             tier_id=1,
             name="PHASE 1: GAIT OPTIMIZATION & Circadian time sense",
             score_threshold=1000,
-            mutation_multiplier=0.75,
             spawn_radius=300, 
             unlocked_nodes=self._resolve_nodes(["CPG_PACEMAKER", "SCN_CLOCK", "TEMP_HOT_R", "TEMP_COLD_R", "TEMP_HOT_L", "TEMP_COLD_L"]) 
              + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.30, 0.40)
              + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
-            stagnation_patience=18000,
-            base_patience=1200,
-            hero_threshold=21000,
-            starting_yolk=1000.0
+            hero_threshold=21000
         )
     
         # Tier 2: Spatial Boundaries & Cerebellar Forward Model (Touch + Pain + Proprioception)
@@ -429,7 +529,6 @@ class Curriculum:
             tier_id=2,
             name="PHASE 2: BUMPER CARS",
             score_threshold=1500,
-            mutation_multiplier=0.70,
             spawn_radius=350,
             unlocked_nodes=self._resolve_nodes(["TOUCH_L", "TOUCH_R", "PAIN_L", "PAIN_R"]) 
             + self._get_hidden_slice(["SOMA1"], 0.00, 0.40)
@@ -441,10 +540,7 @@ class Curriculum:
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.00, 0.40),
             spawn_predators=False,
             num_birds=0,
-            stagnation_patience=20000,
-            base_patience=1200,
-            hero_threshold=22000,
-            starting_yolk=1000.0
+            hero_threshold=22000
         )
 
         # Tier 3: Retinotopic Vision & Avian Predators (Sight + Visual Cortex)
@@ -452,16 +548,12 @@ class Curriculum:
             tier_id=3,
             name="PHASE 3: SIGHT & SKY",
             score_threshold=1750,
-            mutation_multiplier=0.65,
             spawn_radius=400,
             unlocked_nodes=self._resolve_nodes(["EYE_L", "EYE_R"])
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R"], 0.00, 0.40),
             spawn_predators=True,
             num_birds=3,
-            stagnation_patience=21000,
-            base_patience=1200,
-            hero_threshold=23500,
-            starting_yolk=1000.0
+            hero_threshold=23500
         )
 
         # Tier 4: Metabolic Awareness & Epithalamic Omission RPE (Hunger, Satiety & Lateral Habenula LHbL)
@@ -469,7 +561,6 @@ class Curriculum:
             tier_id=4,
             name="PHASE 4: RESOURCE MANAGEMENT",
             score_threshold=2000,
-            mutation_multiplier=0.60,
             spawn_radius=500, 
             unlocked_nodes=self._resolve_nodes([ "HUNGER_HYPOTHALAMUS", "SATED", "STOMACH_CRAMP", "PAIN_INT", "LHB_LATERAL" ]) 
             + self._get_hidden_slice(["INTERO", "HABENULA"], 0.00, 0.50)
@@ -479,10 +570,7 @@ class Curriculum:
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.40, 0.55),
             spawn_predators=True,
             num_birds=4,
-            stagnation_patience=22000,
-            base_patience=1200,
-            hero_threshold=25000,
-            starting_yolk=1000.0
+            hero_threshold=25000
         )
         
         # Tier 5: Dynamic Threats, Amygdala Fear & Medial Habenular Stress Gating (LHbM -> DRN)
@@ -490,7 +578,6 @@ class Curriculum:
             tier_id=5,
             name="PHASE 5: THE PREY",
             score_threshold=3000,
-            mutation_multiplier=0.50,
             spawn_radius=600, 
             unlocked_nodes=self._resolve_nodes(["AMYGDALA_BLA", "AMYGDALA_CEA", "LHB_MEDIAL", "SMELL_BIRD_L_1", "SMELL_BIRD_R_1"]) 
             + self._get_hidden_slice(["AMYGDALA"], 0.0, 0.50)
@@ -501,10 +588,7 @@ class Curriculum:
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.55, 0.75),
             spawn_predators=True,
             num_birds=10,
-            stagnation_patience=24000,
-            base_patience=1200,
-            hero_threshold=30000,
-            starting_yolk=2000.0
+            hero_threshold=30000
         )
 		
         # Tier 6: Proto-Social Ecosystem
@@ -512,7 +596,6 @@ class Curriculum:
             tier_id=6,
             name="PHASE 6: FRIENDS",
             score_threshold=7000,
-            mutation_multiplier=0.325,
             spawn_radius=None, 
             unlocked_nodes=self._resolve_nodes(["SMELL_BOTS_L", "SMELL_BOTS_R", "OXYTOCIN_PVN"]) 
             + self._get_hidden_slice(["AMYGDALA"], 0.50, 1.00)
@@ -523,10 +606,7 @@ class Curriculum:
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.75, 1.00),
             spawn_predators=True,
             num_birds=10,
-            stagnation_patience=26000,
-            base_patience=1200,
-            hero_threshold=40000,
-            starting_yolk=2000.0
+            hero_threshold=40000
         )
 
     def get_tier(self, tier_id):
