@@ -1910,6 +1910,65 @@ def draw_pill(surface, x, y, w, h, text, border_col):
     surface.blit(t_surf, (x + (w - t_surf.get_width()) // 2, y + (h - t_surf.get_height()) // 2))
 
 
+def draw_wind_indicator(surface, env, cx, cy, radius=26):
+    """Draws an arena wind compass with an arrow pointing downwind and sized by wind strength."""
+    if env is None:
+        return
+    wind_vec = getattr(env, 'wind_vec', None)
+    wx = float(wind_vec[0]) if (wind_vec is not None and len(wind_vec) >= 2) else 0.0
+    wy = float(wind_vec[1]) if (wind_vec is not None and len(wind_vec) >= 2) else 0.0
+    mag = math.hypot(wx, wy)
+
+    # Translucent dark circular badge so the compass remains readable at both noon and midnight
+    badge_size = (radius * 2) + 8
+    badge = pygame.Surface((badge_size, badge_size), pygame.SRCALPHA)
+    bc = badge_size // 2
+    pygame.draw.circle(badge, (12, 18, 28, 175), (bc, bc), radius)
+    rim_col = (90, 210, 245, 220) if mag > 1e-4 else (110, 125, 145, 170)
+    pygame.draw.circle(badge, rim_col, (bc, bc), radius, 2)
+    # Subtle cardinal ticks
+    for tick_ang in (0.0, math.pi * 0.5, math.pi, math.pi * 1.5):
+        tx1 = bc + math.cos(tick_ang) * (radius - 4)
+        ty1 = bc + math.sin(tick_ang) * (radius - 4)
+        tx2 = bc + math.cos(tick_ang) * (radius - 1)
+        ty2 = bc + math.sin(tick_ang) * (radius - 1)
+        pygame.draw.line(badge, (140, 165, 190, 140), (int(tx1), int(ty1)), (int(tx2), int(ty2)), 1)
+    surface.blit(badge, (int(cx - bc), int(cy - bc)))
+
+    f_lbl = get_cached_font(10, bold=True)
+    if mag < 1e-4:
+        pygame.draw.circle(surface, (150, 165, 180), (int(cx), int(cy)), 3)
+        lbl = f_lbl.render("WIND CALM", True, (170, 185, 200))
+    else:
+        ux = wx / mag
+        uy = wy / mag
+        strength_clamped = min(1.5, mag)
+        # Total arrow span scales proportionally with wind strength (light breeze vs strong wind)
+        half_len = 5.0 + (12.0 * strength_clamped)
+        head_len = 5.0 + (4.0 * strength_clamped)
+        head_half_w = 3.5 + (2.5 * strength_clamped)
+        shaft_w = 3 if mag >= 0.75 else 2
+        arrow_col = (80, 245, 255) if mag >= 0.75 else (120, 210, 245)
+
+        tip_x = cx + (ux * half_len)
+        tip_y = cy + (uy * half_len)
+        tail_x = cx - (ux * half_len)
+        tail_y = cy - (uy * half_len)
+
+        base_x = tip_x - (ux * head_len)
+        base_y = tip_y - (uy * head_len)
+        perp_x = -uy
+        perp_y = ux
+        left_pt = (int(base_x + perp_x * head_half_w), int(base_y + perp_y * head_half_w))
+        right_pt = (int(base_x - perp_x * head_half_w), int(base_y - perp_y * head_half_w))
+
+        pygame.draw.line(surface, arrow_col, (int(tail_x), int(tail_y)), (int(base_x), int(base_y)), shaft_w)
+        pygame.draw.polygon(surface, arrow_col, [(int(tip_x), int(tip_y)), left_pt, right_pt])
+        lbl = f_lbl.render(f"WIND {mag:.1f}", True, arrow_col)
+
+    surface.blit(lbl, (int(cx - (lbl.get_width() // 2)), int(cy + radius + 3)))
+
+
 def _compute_active_sleep_telemetry(env, blueprint):
     """Computes active-domain Process S/C sleep telemetry aligned with core/physiology_engine.py."""
     num_doms = getattr(blueprint, 'num_domains', len(env.adenosine_pool))
@@ -2928,6 +2987,9 @@ def run_main_visualizer():
                 pygame.draw.circle(sim_surface, (255, 255, 200), (int(env.sun_x), int(env.sun_y - 400)), 15)
                 halo_radius = int(30 * env.sun_intensity)
                 pygame.draw.circle(sim_surface, (255, 200, 0), (int(env.sun_x), int(env.sun_y - 400)), halo_radius, 2)
+
+            # 6b. Ambient Wind Compass Indicator (direction + arrow size scaled by wind strength)
+            draw_wind_indicator(sim_surface, env, int(env_blueprint.width) - 44, 44, radius=26)
 
             # 7. Dashboard View (Three-Panel Anatomical Display vs Forensic Brain Network)
             if SHOW_THREE_PANEL:
