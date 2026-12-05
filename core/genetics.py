@@ -49,6 +49,134 @@ PHYSIO_GENE_UNLOCK_TIER = np.array([
 # =====================================================================
 # --- 2. GENETICS (CREATION & MUTATION) ---
 # =====================================================================
+def _get_visual_domain_node_sets(blueprint):
+    """Returns named visual card & deep collicular node index sets if present in blueprint."""
+    nd = getattr(blueprint, 'named_domains', {}) or {}
+    return {
+        'ret_l': set(nd.get('RETINA_L', ())),
+        'ret_r': set(nd.get('RETINA_R', ())),
+        'sac_l': set(nd.get('SAC_L', ())),
+        'sac_r': set(nd.get('SAC_R', ())),
+        'v1_l': set(nd.get('VISUAL_CORTEX_L', ())),
+        'v1_r': set(nd.get('VISUAL_CORTEX_R', ())),
+        'ssc_l': set(nd.get('SSC_L', ())),
+        'ssc_r': set(nd.get('SSC_R', ())),
+        'gen3_l': set(nd.get('GEN3_L', ())),
+        'gen3_r': set(nd.get('GEN3_R', ())),
+    }
+
+
+def seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=None, nodes_subset=None):
+    """
+    Ephrin/Wnt genetically guided retinotopic developmental pre-wiring for CARD_VIS.
+    Uses 3D retinotopic (y, z) grid coordinates to establish localized feedforward columns
+    (RETINA -> SAC/SSC, SAC -> V1/SSC, V1 -> SSC) and linear-distance tectofugal footholds
+    (SSC -> GEN3_ipsi/contra following the anatomy mask's mSC/lSC polarity).
+    Strictly preserves Dale's Principle, anatomy stencil, spatial limits, and tier masks.
+    Only modifies outgoing synapses from visual nodes present in `nodes_subset` (if given).
+    """
+    if rng is None:
+        rng = np.random
+    vsets = _get_visual_domain_node_sets(blueprint)
+    card_vis_nodes = (
+        vsets['ret_l'] | vsets['ret_r'] | vsets['sac_l'] | vsets['sac_r']
+        | vsets['v1_l'] | vsets['v1_r'] | vsets['ssc_l'] | vsets['ssc_r']
+    )
+    if not card_vis_nodes:
+        return brain_matrix
+
+    allowed_set = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
+    target_sources = card_vis_nodes & allowed_set
+    if nodes_subset is not None:
+        target_sources &= set(nodes_subset)
+    if not target_sources:
+        return brain_matrix
+
+    N = blueprint.num_neurons
+    coords = getattr(blueprint, 'node_coords_3d', None)
+    if coords is None or len(coords) < N:
+        return brain_matrix
+
+    signs = blueprint.node_signs
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
+    gen3_all = (vsets['gen3_l'] | vsets['gen3_r']) & allowed_set
+
+    # Map each visual node to its (hemisphere_tag, layer_role)
+    layer_groups = [
+        ('L', 'RET', vsets['ret_l']), ('R', 'RET', vsets['ret_r']),
+        ('L', 'SAC', vsets['sac_l']), ('R', 'SAC', vsets['sac_r']),
+        ('L', 'V1',  vsets['v1_l']),  ('R', 'V1',  vsets['v1_r']),
+        ('L', 'SSC', vsets['ssc_l']), ('R', 'SSC', vsets['ssc_r']),
+    ]
+    node_meta = {}
+    for hemi, role, nset in layer_groups:
+        for n in nset:
+            node_meta[n] = (hemi, role)
+
+    for src in sorted(target_sources):
+        hemi, role = node_meta[src]
+        my_sign = signs[src]
+        y_s = float(coords[src, 1])
+        z_s = float(coords[src, 2])
+
+        # Clear prior random seeding for this visual source before applying topographic guidance
+        brain_matrix[src, :] = 0.0
+
+        # Identify same-hemisphere visual targets & allowed GEN3 targets
+        same_sac = (vsets['sac_l'] if hemi == 'L' else vsets['sac_r']) & allowed_set
+        same_v1  = (vsets['v1_l']  if hemi == 'L' else vsets['v1_r'])  & allowed_set
+        same_ssc = (vsets['ssc_l'] if hemi == 'L' else vsets['ssc_r']) & allowed_set
+
+        # Candidate target specifications: (dst_set, mode, p_base, sigma_or_decay, w_min, w_max)
+        specs = []
+        if role == 'RET':
+            specs.append((same_sac, 'topo', 0.85, 3.0, 0.15, 0.28))
+            specs.append((same_ssc, 'topo', 0.85, 3.0, 0.15, 0.28))
+        elif role == 'SAC':
+            specs.append((same_v1,  'topo', 0.85, 4.0, 0.09, 0.20))
+            specs.append((same_ssc, 'topo', 0.25, 3.0, 0.03, 0.08))
+            specs.append((same_sac, 'topo', 0.45, 2.5, 0.03, 0.09))
+            specs.append((gen3_all, 'tract', 0.15, 0.04, 0.015, 0.040))
+        elif role == 'V1':
+            specs.append((same_ssc, 'topo', 0.85, 4.0, 0.09, 0.20))
+            specs.append((same_v1,  'topo', 0.45, 2.5, 0.03, 0.09))
+            specs.append((gen3_all, 'tract', 0.20, 0.04, 0.018, 0.048))
+        elif role == 'SSC':
+            specs.append((gen3_all, 'tract', 0.42, 0.03, 0.035, 0.085))
+            specs.append((same_v1,  'topo', 0.30, 3.5, 0.02, 0.06))
+            specs.append((same_ssc, 'topo', 0.40, 2.5, 0.03, 0.08))
+
+        for dst_set, mode, p_base, param, w_min, w_max in specs:
+            if not dst_set:
+                continue
+            dst_arr = np.array(sorted(dst_set), dtype=np.int32)
+            # Restrict strictly to anatomy-allowed destinations
+            valid = anatomy_2d[src, dst_arr] > 0.0
+            if not np.any(valid):
+                continue
+            dst_arr = dst_arr[valid]
+
+            if mode == 'topo':
+                dy = coords[dst_arr, 1] - y_s
+                dz = coords[dst_arr, 2] - z_s
+                dr2 = (dy * dy) + (dz * dz)
+                probs = p_base * np.exp(-dr2 / param)
+                # Center-weighted magnitudes so column core fires cleanly while surround stays gentle
+                core_scale = np.where(dr2 <= 1.5, 1.0, 0.55)
+                mags = rng.uniform(w_min, w_max, len(dst_arr)) * core_scale
+            else:
+                # Dedicated myelinated projection tract (linear distance scaling, not d^2)
+                d_vals = dist_2d[src, dst_arr]
+                probs = p_base / (1.0 + param * d_vals)
+                mags = rng.uniform(w_min, w_max, len(dst_arr))
+
+            hits = rng.rand(len(dst_arr)) < probs
+            brain_matrix[src, dst_arr] = np.where(hits, mags * my_sign, 0.0)
+
+    return brain_matrix
+
+
 def generate_dna(blueprint, curriculum, target_tier=0, seed=None):
     """Spawns the Adam/Eve of a new bloodline, strictly enforcing Curriculum limits."""
     rng = np.random.RandomState(seed) if seed is not None else np.random
@@ -100,6 +228,16 @@ def generate_dna(blueprint, curriculum, target_tier=0, seed=None):
     if len(allowed_nodes) > 0:
         tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
             
+    brain_matrix *= tier_mask_2d
+
+    # Apply Ephrin/Wnt topographic pre-wiring if visual card is unlocked at this tier
+    seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
+    brain_matrix *= anatomy_2d
+    if hasattr(blueprint, 'idx_eye_l'):
+        brain_matrix[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
+    if hasattr(blueprint, 'idx_eye_r'):
+        brain_matrix[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
+    brain_matrix[spatial_invalid] = 0.0
     brain_matrix *= tier_mask_2d
 
     # Flatten to 1D DNA and append physiological genome
@@ -176,6 +314,11 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
             mags_in = rng.uniform(0.015, 0.05, len(new_nodes))
             sprout_in = rng.rand(len(new_nodes)) < p_in
             brain_matrix[old_n, new_nodes] = np.where(sprout_in, mags_in * old_sign, 0.0)
+
+    # 2b. Apply Ephrin/Wnt topographic guidance for any newly awakened CARD_VIS visual layers
+    seed_visual_topographic_tracts(
+        brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
+    )
 
     # 3. Enforce Anatomy Stencil (Blood-Brain Barrier)
     anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
@@ -273,12 +416,31 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     dormant_indices = np.flatnonzero(dormant_mut_mask)
     if len(dormant_indices) > 0:
         src_nodes = dormant_indices // blueprint.num_neurons
+        dst_nodes = dormant_indices % blueprint.num_neurons
         if hasattr(blueprint, 'node_biophysics_type'):
-            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1) & (blueprint.node_biophysics_type[src_nodes] != 1) & (blueprint.node_biophysics_type[src_nodes] != 10)
+            src_btype = blueprint.node_biophysics_type[src_nodes]
+            dst_btype = blueprint.node_biophysics_type[dst_nodes]
+            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1) & (src_btype != 1) & (src_btype != 10)
+            # Dedicated myelinated visual/collicular fascicles (SSC -> GEN3, CARD_VIS -> GEN3)
+            # scale linearly with tract length rather than suffering quadratic d^2 bus suppression.
+            is_vis_src = (src_btype == 6)
+            if hasattr(blueprint, 'visual_domains_mask') and hasattr(blueprint, 'astrocyte_domains'):
+                vis_dom_mask = blueprint.visual_domains_mask
+                node_in_vis = np.zeros(blueprint.num_neurons, dtype=bool)
+                for d_i, d_nodes in enumerate(blueprint.astrocyte_domains):
+                    if d_i < len(vis_dom_mask) and vis_dom_mask[d_i]:
+                        node_in_vis[d_nodes] = True
+                is_vis_src = is_vis_src | (node_in_vis[src_nodes] & (dst_btype == 7))
+            is_visual_fascicle = is_myelinated_wm & is_vis_src
         else:
             is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1)
+            is_visual_fascicle = np.zeros(len(dormant_indices), dtype=bool)
         d_dorm = blueprint.distance_buffer[dormant_indices]
-        sprout_prob = np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
+        sprout_prob = np.where(
+            is_visual_fascicle,
+            0.05 / (1.0 + 0.08 * d_dorm),
+            np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
+        )
         sprout_winners = dormant_indices[np.random.rand(len(dormant_indices)) < sprout_prob]
         if len(sprout_winners) > 0:
             is_new_sprout = is_new_node_synapse[sprout_winners]

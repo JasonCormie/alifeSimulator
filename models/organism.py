@@ -524,7 +524,7 @@ class OrganismBlueprint:
         self.smell_falloff = 50.0
         self.eat_distance = 15.0
         self.bird_kill_distance = 20.0
-        self.bird_awareness = 100.0
+        self.bird_awareness = 150.0
 
         self.coma_threshold = 100
         self.seizure_threshold = 1.5

@@ -2240,6 +2240,15 @@ def brain_step(
 # ====================================================================
     # 3. FORWARD PASS (Matrix Multiplication & Spiking Threshold)
     # ====================================================================
+    # Stage 1 Embryonic Spontaneous Retinal Waves (Cholinergic SAC bursts pre-eye-opening):
+    # Deterministic Lissajous sweep across the 8x8 retinal/SAC grid drives correlated
+    # pre-post firing along aligned retinotectal columns (RET -> SAC -> V1 -> SSC -> GEN3)
+    # so topographic tracts accumulate STDP tags & retrograde NT_j before Stage 1 Harrowing.
+    rw_x_l = 3.5 + (3.2 * math.cos(frames_lived * 0.14))
+    rw_y_l = 3.5 + (3.2 * math.sin(frames_lived * 0.14 * 0.73))
+    rw_x_r = 3.5 + (3.2 * math.cos((frames_lived * 0.14) + 1.5707963267948966))
+    rw_y_r = 3.5 + (3.2 * math.sin(((frames_lived * 0.14) + 1.5707963267948966) * 0.73))
+
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
         d = node_to_domain[i]
@@ -2300,10 +2309,45 @@ def brain_step(
             # Constitutive inward dark current maintains depolarized state (1.0) in darkness;
             # Photic stimulation (rhodopsin -> transducin -> PDE -> cGMP hydrolysis) causes graded hyperpolarization.
             signal_in = 1.0 - eff_photons
+            if is_embryonic:
+                # Spontaneous prenatal retinal wave modulates local 8x8 patch before eye opening
+                d_start_rw = domain_offsets[d]
+                rel_rw = (i - flat_domains[d_start_rw]) if d_start_rw < len(flat_domains) else (i % 64)
+                if rel_rw < 0 or rel_rw >= 64:
+                    rel_rw = i % 64
+                gx_rw = float(rel_rw % 8)
+                gy_rw = float(rel_rw // 8)
+                is_right_rw = (node_hemisphere is not None and node_hemisphere[i] > 0) or (idx_eye_r > idx_eye_l and i >= idx_eye_r)
+                wx_rw = rw_x_r if is_right_rw else rw_x_l
+                wy_rw = rw_y_r if is_right_rw else rw_y_l
+                dist2_rw = ((gx_rw - wx_rw) * (gx_rw - wx_rw)) + ((gy_rw - wy_rw) * (gy_rw - wy_rw))
+                wave_patch = math.exp(-dist2_rw / 3.2)
+                # Localized hyperpolarizing wave crest creates crisp ON/OFF retinotopic contrast
+                signal_in = max(0.0, min(1.0, 0.85 - (0.80 * wave_patch)))
+        elif b_type == 2 and is_embryonic:
+            # Stage II Cholinergic SAC Retinal Wave: correlated local depolarization patch
+            d_start_rw = domain_offsets[d]
+            rel_rw = (i - flat_domains[d_start_rw]) if d_start_rw < len(flat_domains) else (i % 64)
+            if rel_rw < 0 or rel_rw >= 64:
+                rel_rw = i % 64
+            gx_rw = float(rel_rw % 8)
+            gy_rw = float(rel_rw // 8)
+            is_right_rw = (node_hemisphere is not None and node_hemisphere[i] > 0) or (idx_eye_r > idx_eye_l and i >= idx_eye_r)
+            wx_rw = rw_x_r if is_right_rw else rw_x_l
+            wy_rw = rw_y_r if is_right_rw else rw_y_l
+            dist2_rw = ((gx_rw - wx_rw) * (gx_rw - wx_rw)) + ((gy_rw - wy_rw) * (gy_rw - wy_rw))
+            wave_patch = math.exp(-dist2_rw / 3.2)
+            signal_in = ((inputs[i] + noise_val - dom_inhib[d]) * a1_attenuation) + (0.30 * wave_patch)
         elif b_type == 6:
-            # Superficial looming detector: inhibitory corollary discharge and cerebellar forward model
-            # dampen self-motion optical slip while preserving external looming threats
-            signal_in = (inputs[i] + noise_val - dom_inhib[d] - (0.40 * cd_suppression) - (0.45 * c_cb)) * a1_attenuation
+            # Superficial looming/prey detector (sSC): inhibitory corollary discharge and cerebellar
+            # forward model dampen self-motion optical slip ONLY in proportion to actual movement
+            # (zero suppression at rest or during Stage 1 fetal retinal waves) without blindfolding
+            # external food/predator contrast.
+            cb_motion_gate = 0.0
+            if not is_embryonic and cb_state is not None and len(cb_state) >= 12:
+                cb_motion_gate = min(1.0, max(0.0, cb_state[11] / 1.5))
+            cd_gate = 0.0 if is_embryonic else cd_suppression
+            signal_in = (inputs[i] + noise_val - dom_inhib[d] - (0.18 * cd_gate) - (0.20 * c_cb * cb_motion_gate)) * a1_attenuation
         elif b_type == 12:
             # Deep cerebellar nuclei comparator: cancels expected self-motion vestibular reafference
             signal_in = inputs[i] + noise_val - (0.50 * c_cb)
@@ -3043,7 +3087,16 @@ def brain_step(
         
         for idx in range(start, end):
             i = flat_domains[idx]
-            domain_demand += node_traces[i]
+            # Photoreceptor Light-Gated Dark-Current Metabolism (Okawa et al., 2008):
+            # Analog photoreceptor ATP burn scales with inward dark current (activations[i])
+            # and drops 3x-4x in daylight when photons close cGMP-gated channels, while keeping
+            # node_traces[i] active for retinal STDP eligibility and SHY downscaling protection.
+            if node_biophysics_type[i] == 1:
+                sleep_phot_scale = 0.50 if is_asleep else 1.0
+                cell_demand_i = 0.22 * (0.20 + (0.80 * activations[i])) * sleep_phot_scale
+            else:
+                cell_demand_i = node_traces[i]
+            domain_demand += cell_demand_i
             
             if competition_active and allowed_node_mask[i] and neuron_health[i] > 0.0:
                 start_ptr = csr_indptr[i]
@@ -3065,9 +3118,16 @@ def brain_step(
                         # White matter Euclidean metabolic distance tax
                         # Unmyelinated intra-card photoreceptor ribbon terminals (b_type == 1) and cerebellar
                         # parallel fibres (b_type == 10) are confined to local daughtercards and exempt from long-range myelin tax.
+                        # Dedicated myelinated visual/collicular fascicles (SSC -> GEN3, CARD_VIS -> GEN3) use
+                        # saltatory conduction with linear length scaling instead of quadratic d^2 bus suppression.
                         is_myelinated_wm = (neuron_type[i] == 1 and node_biophysics_type[i] != 1 and node_biophysics_type[i] != 10)
+                        is_visual_fascicle = is_myelinated_wm and (
+                            node_biophysics_type[i] == 6
+                            or (is_vis_domain[d_idx] and node_biophysics_type[j] == 7)
+                        )
                         if is_myelinated_wm:
-                            distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * wire_len_sq)
+                            eff_len_tax = wire_length if is_visual_fascicle else wire_len_sq
+                            distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * eff_len_tax)
                             stomach[0] = max(0.0, stomach[0] - distance_tax)
 
                         # Multi-Afferent Convergence Competition for Target NT_j:
@@ -3082,7 +3142,11 @@ def brain_step(
 
                         # 3. Axon-Specific Viability vs. Retraction:
                         # Distance-scaled maintenance overhead must be balanced by retrograde trophic return
-                        wire_cost = 0.015 * (1.0 + (0.005 * wire_len_sq)) if is_myelinated_wm else 0.010
+                        if is_myelinated_wm:
+                            eff_len_wire = wire_length if is_visual_fascicle else wire_len_sq
+                            wire_cost = 0.015 * (1.0 + (0.005 * eff_len_wire))
+                        else:
+                            wire_cost = 0.010
                         if retrograde_nt_ij < wire_cost:
                             weights[w_idx] *= 0.9995
                             if abs(weights[w_idx]) < 0.005:
@@ -3098,7 +3162,12 @@ def brain_step(
                     # Astrocyte capitalism: withhold resources from axons lacking target neurotrophic return
                     if competition_active and has_outgoing_axon[n_idx] and retrograde_nt_soma[n_idx] < 0.05:
                         continue
-                    neuron_health[n_idx] = min(1.0, neuron_health[n_idx] + (node_traces[n_idx] / domain_demand) * heal_amount)
+                    if node_biophysics_type[n_idx] == 1:
+                        sleep_phot_scale_n = 0.50 if is_asleep else 1.0
+                        cell_demand_n = 0.22 * (0.20 + (0.80 * activations[n_idx])) * sleep_phot_scale_n
+                    else:
+                        cell_demand_n = node_traces[n_idx]
+                    neuron_health[n_idx] = min(1.0, neuron_health[n_idx] + (cell_demand_n / domain_demand) * heal_amount)
                     
                 # Adult Neurogenesis (Biophysical Stem-Cell Differentiation & Nascent Filopodial Sprouting)
                 if neuro_domains_mask[d_idx] and stomach[0] > (max_stomach_val * 0.8) and domain_demand > p_neuro_demand:

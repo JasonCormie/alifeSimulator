@@ -6,13 +6,42 @@ from core.vision_engine import calculate_retinotopic_vision
 
 
 # =======================================================
+# 0. THREAD-SAFE ZERO-ALLOCATION DETERMINISTIC PRNG (CRN)
+# =======================================================
+@njit(fastmath=True, nogil=True)
+def _xorshift64_uniform(rng_state):
+    """Advances a per-environment uint64[1] xorshift64* PRNG state and returns [0.0, 1.0)."""
+    s = rng_state[0]
+    if s == np.uint64(0):
+        s = np.uint64(0x9E3779B97F4A7C15)
+    s ^= s >> np.uint64(12)
+    s ^= s << np.uint64(25)
+    s ^= s >> np.uint64(27)
+    rng_state[0] = s
+    val = (s * np.uint64(2685821657736338717)) >> np.uint64(11)
+    return float(val) * (1.0 / 9007199254740992.0)
+
+
+@njit(fastmath=True, nogil=True)
+def _xorshift64_randint(rng_state, low, high):
+    """Deterministic inclusive integer in [low, high] using per-environment uint64[1] state."""
+    span = (high - low) + 1
+    if span <= 1:
+        return low
+    r = low + int(_xorshift64_uniform(rng_state) * float(span))
+    if r > high:
+        r = high
+    return r
+
+
+# =======================================================
 # 1. PROTO-SOCIAL NPC BOT LOGIC
 # =======================================================
 @njit(fastmath=True, nogil=True)
 def step_bots(
     bots_active, bots_x, bots_y, bots_vx, bots_vy, bots_state, bots_timer, bots_speed,
     foods_x, foods_y, foods_active, birds_x, birds_y, birds_active,
-    env_width, env_height, ambient_temp, p_eat_dist
+    env_width, env_height, ambient_temp, p_eat_dist, rng_state=None
 ):
     """
     Simulates the Proto-Social NPC ecosystem.
@@ -91,13 +120,18 @@ def step_bots(
                 if closest_food_dist < p_eat_dist:
                     # Bite and respawn food uniformly across map
                     foods_active[target_food_idx] = False
-                    foods_x[target_food_idx] = random.uniform(50.0, env_width - 50.0)
-                    foods_y[target_food_idx] = random.uniform(50.0, env_height - 50.0)
+                    if rng_state is not None:
+                        foods_x[target_food_idx] = 50.0 + (_xorshift64_uniform(rng_state) * (env_width - 100.0))
+                        foods_y[target_food_idx] = 50.0 + (_xorshift64_uniform(rng_state) * (env_height - 100.0))
+                        bots_timer[b] = _xorshift64_randint(rng_state, 300, 600)
+                    else:
+                        foods_x[target_food_idx] = random.uniform(50.0, env_width - 50.0)
+                        foods_y[target_food_idx] = random.uniform(50.0, env_height - 50.0)
+                        bots_timer[b] = random.randint(300, 600)
                     foods_active[target_food_idx] = True
                     
                     # Enter food coma
                     bots_state[b] = 1
-                    bots_timer[b] = random.randint(300, 600)
                     target_vx, target_vy = 0.0, 0.0
                 else:
                     target_vx = (food_dx / max(0.0001, closest_food_dist)) * speed_limit
@@ -107,8 +141,12 @@ def step_bots(
                 bots_state[b] = 0
                 bots_timer[b] -= 1
                 if bots_timer[b] <= 0:
-                    bots_timer[b] = random.randint(30, 90)
-                    angle = random.uniform(0.0, 2.0 * math.pi)
+                    if rng_state is not None:
+                        bots_timer[b] = _xorshift64_randint(rng_state, 30, 90)
+                        angle = _xorshift64_uniform(rng_state) * (2.0 * math.pi)
+                    else:
+                        bots_timer[b] = random.randint(30, 90)
+                        angle = random.uniform(0.0, 2.0 * math.pi)
                     bots_vx[b] = math.cos(angle) * 0.5
                     bots_vy[b] = math.sin(angle) * 0.5
                 target_vx = bots_vx[b]
@@ -225,7 +263,8 @@ def step_predators(
     birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
     worm_x, worm_y, last_worm_x, last_worm_y, worm_health, active_mask,
     bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
-    env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity
+    env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity,
+    rng_state=None
 ):
     """
     Evaluates predator state machine and movement kinematics.
@@ -312,15 +351,22 @@ def step_predators(
                         worm_health[target_idx] -= 25.0
                         worm_attacked = True
                     elif target_type == 1:
-                        bots_x[target_idx] = random.uniform(50.0, env_width - 50.0)
-                        bots_y[target_idx] = random.uniform(50.0, env_height - 50.0)
+                        if rng_state is not None:
+                            bots_x[target_idx] = 50.0 + (_xorshift64_uniform(rng_state) * (env_width - 100.0))
+                            bots_y[target_idx] = 50.0 + (_xorshift64_uniform(rng_state) * (env_height - 100.0))
+                        else:
+                            bots_x[target_idx] = random.uniform(50.0, env_width - 50.0)
+                            bots_y[target_idx] = random.uniform(50.0, env_height - 50.0)
                         bots_state[target_idx] = 0
                         bots_health[target_idx] = 100.0
                     
                     # Transition to flee state
                     birds_state[b] = 3
                     birds_timer[b] = 180
-                    flee_angle = np.random.uniform(0.0, 2.0 * math.pi)
+                    if rng_state is not None:
+                        flee_angle = _xorshift64_uniform(rng_state) * (2.0 * math.pi)
+                    else:
+                        flee_angle = np.random.uniform(0.0, 2.0 * math.pi)
                     birds_vx[b] = math.cos(flee_angle) * 3.0
                     birds_vy[b] = math.sin(flee_angle) * 3.0
                     target_vx, target_vy = birds_vx[b], birds_vy[b]
@@ -335,8 +381,12 @@ def step_predators(
                     birds_timer[b] -= 1
                     if birds_timer[b] <= 0:
                         birds_state[b] = 0
-                        birds_timer[b] = np.random.randint(60, 180) 
-                        angle = np.random.uniform(0.0, 2.0 * math.pi)
+                        if rng_state is not None:
+                            birds_timer[b] = _xorshift64_randint(rng_state, 60, 180)
+                            angle = _xorshift64_uniform(rng_state) * (2.0 * math.pi)
+                        else:
+                            birds_timer[b] = np.random.randint(60, 180) 
+                            angle = np.random.uniform(0.0, 2.0 * math.pi)
                         birds_vx[b] = math.cos(angle) * 0.5
                         birds_vy[b] = math.sin(angle) * 0.5
                 elif birds_state[b] == 0:
@@ -345,7 +395,10 @@ def step_predators(
                     birds_timer[b] -= 1
                     if birds_timer[b] <= 0:
                         birds_state[b] = 1
-                        birds_timer[b] = np.random.randint(30, 90) 
+                        if rng_state is not None:
+                            birds_timer[b] = _xorshift64_randint(rng_state, 30, 90)
+                        else:
+                            birds_timer[b] = np.random.randint(30, 90) 
 
         # Apply velocity
         if birds_state[b] == 2 or birds_state[b] == 3:
@@ -380,27 +433,28 @@ def calculate_olfactory_signals(
     worm_x, worm_y, worm_angle, head_radius,
     targets_x, targets_y, targets_active,
     sensor_nodes, sensor_angles, sensor_radii,
-    smell_falloff, inputs
+    smell_falloff, inputs,
+    wind_x=0.0, wind_y=0.0, frames_lived=0
 ):
     """
-    Cardioid Olfactory Model with Bulbar Lateral Inhibition (Weber-Fechner Law):
-    Eliminates artificial 120° blind zones by providing continuous 360° sensitivity:
-      - 100% directional weighting when pointed directly at the plume
-      - 62.5% sensitivity at 90° lateral offset
-      - 25.0% baseline sensitivity from behind (head shadow floor)
-    Maintains strong stereoscopic contrast while allowing the organism to
-    detect and turn toward scent sources located behind it.
-
-    Divisive Normalization / Periglomerular Contrast Enhancement:
-    Rather than allowing dense clusters of ambient food to saturate all nostrils
-    to 1.0 (crushing the stereoscopic gradient on an arctan plateau), the bilateral
-    receptors normalize against local ambient scent (I_ambient). This yields
-    scale-invariant directional contrast (delta_I / I_ambient), allowing crisp
-    stereoscopic steering whether surrounded by 1 food or 25 foods.
+    Dual-Regime Mammalian Olfactory Model (Boundary-Layer Stereo + Wind-Advected Plumes):
+    - Close range (dist <= 110 px): Smooth isotropic molecular diffusion preserves genuine
+      mammalian binaral stereo homing (Rajan & Bhalla 2006; Catania 2013).
+    - Medium-to-long range (dist > 110 px) when ambient wind is active: wind advection
+      carries intermittent scent filaments downwind while shearing away upwind odor,
+      making vision the only instantaneous long-range sensor for upwind targets.
+    - When wind_x == 0 and wind_y == 0 (Tiers 0-1 or legacy calls), behaves identically to
+      the wind-free isotropic cardioid model.
     """
     num_sensors = len(sensor_nodes)
     if num_sensors == 0:
         return
+
+    wind_mag = math.sqrt((wind_x * wind_x) + (wind_y * wind_y))
+    has_wind = (wind_mag > 1e-6)
+    wx = (wind_x / wind_mag) if has_wind else 0.0
+    wy = (wind_y / wind_mag) if has_wind else 0.0
+    wind_cap = min(1.0, wind_mag) if has_wind else 0.0
 
     raw_smell = np.zeros(num_sensors, dtype=np.float64)
     total_raw = 0.0
@@ -427,6 +481,21 @@ def calculate_olfactory_signals(
 
                 if dist < 400.0:
                     base_intensity = 1.0 / (1.0 + (dist / max(1.0, smell_falloff)))
+
+                    if has_wind and dist > 110.0:
+                        # Unit vector from odor source -> nostril (positive dot with wind = downwind of source)
+                        ux = -dx / dist
+                        uy = -dy / dist
+                        cos_theta = (ux * wx) + (uy * wy)
+                        blend = min(1.0, (dist - 110.0) / 80.0) * wind_cap
+                        if cos_theta > 0.0:
+                            ang_gain = math.exp(-((1.0 - cos_theta) / 0.35))
+                            # Deterministic spatiotemporal filament intermittency (zero RNG overhead)
+                            whiff = 0.65 + (0.35 * math.sin((0.08 * float(frames_lived)) - (0.06 * dist) + (1.7 * float(t))))
+                            adv_mult = (0.08 + (1.15 * ang_gain)) * whiff
+                        else:
+                            adv_mult = 0.08 * math.exp(3.0 * cos_theta)
+                        base_intensity *= ((1.0 - blend) + (blend * adv_mult))
 
                     # Angle between nostril directional normal and target
                     angle_to_target = math.atan2(dy, dx)
@@ -509,7 +578,10 @@ def physics_step(
     # Active Bite Mechanics
     bite_power,
     has_bite_actuator,
-    physio_dna
+    physio_dna,
+    wind_x=0.0,
+    wind_y=0.0,
+    rng_state=None
 ):
     p_smell_falloff = env_params[0]
     p_eat_dist      = env_params[1]
@@ -691,18 +763,25 @@ def physics_step(
                         stomach[0] = min(max_stomach, stomach[0] + 500.0)
                 
                         # Respawn food in active donut area
-                        respawn_angle = random.uniform(0.0, 2.0 * math.pi)
-                        foods_x[f] = (env_width / 2.0) + math.cos(respawn_angle) * random.uniform(50.0, env_width / 2.0 - 50.0)
-                        foods_y[f] = (env_height / 2.0) + math.sin(respawn_angle) * random.uniform(50.0, env_height / 2.0 - 50.0)
+                        if rng_state is not None:
+                            respawn_angle = _xorshift64_uniform(rng_state) * (2.0 * math.pi)
+                            rx_r = 50.0 + (_xorshift64_uniform(rng_state) * max(1.0, (env_width / 2.0) - 100.0))
+                            ry_r = 50.0 + (_xorshift64_uniform(rng_state) * max(1.0, (env_height / 2.0) - 100.0))
+                            foods_x[f] = (env_width / 2.0) + math.cos(respawn_angle) * rx_r
+                            foods_y[f] = (env_height / 2.0) + math.sin(respawn_angle) * ry_r
+                        else:
+                            respawn_angle = random.uniform(0.0, 2.0 * math.pi)
+                            foods_x[f] = (env_width / 2.0) + math.cos(respawn_angle) * random.uniform(50.0, env_width / 2.0 - 50.0)
+                            foods_y[f] = (env_height / 2.0) + math.sin(respawn_angle) * random.uniform(50.0, env_height / 2.0 - 50.0)
                         foods_active[f] = True
                         meal_triggered = True
 
     # =======================================================
     # 6. MULTISENSORY OLFACTION, THERMAL & TACTILE PIPELINES
     # =======================================================
-    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, foods_x, foods_y, foods_active, food_sensor_nodes, food_sensor_angles, food_sensor_radii, p_smell_falloff, inputs)
-    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, birds_x, birds_y, birds_active, bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii, p_smell_falloff, inputs)
-    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, bots_x, bots_y, bots_active, bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii, p_smell_falloff, inputs)
+    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, foods_x, foods_y, foods_active, food_sensor_nodes, food_sensor_angles, food_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived)
+    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, birds_x, birds_y, birds_active, bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived)
+    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, bots_x, bots_y, bots_active, bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived)
 
     ambient_temp = calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude)
     calculate_thermal_sensors(ambient_temp, inputs, hot_sensor_indices, cold_sensor_indices) 

@@ -96,21 +96,29 @@ def trimmed_mean_score(scores, trim=1):
         return int(round(sum(core) / len(core)))
     return int(statistics.median(ordered))
 
-def evaluate_wrapper(dna, num_lives=5, trim=1):
-    """The 5-life triathlon (or larger confirmation panel). Pure zero-allocation amortized evaluation loop."""
+def evaluate_wrapper(dna, num_lives=5, trim=1, life_seeds=None):
+    """The 5-life triathlon (or larger confirmation panel) with optional CRN life_seeds."""
     scores = []
     current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
     env = get_thread_worker_env()
     
-    for _ in range(num_lives):
-        env.reset(dna=dna, starting_yolk=current_starting_yolk, curriculum_tier=TARGET_TIER)
-        life_score = env.evaluate_life(diag_logger=diag_logger)
-        scores.append(life_score)
+    if life_seeds is not None:
+        for seed in life_seeds:
+            env.reset(dna=dna, starting_yolk=current_starting_yolk, curriculum_tier=TARGET_TIER, life_seed=int(seed))
+            life_score = env.evaluate_life(diag_logger=diag_logger)
+            scores.append(life_score)
+    else:
+        for _ in range(num_lives):
+            env.reset(dna=dna, starting_yolk=current_starting_yolk, curriculum_tier=TARGET_TIER)
+            life_score = env.evaluate_life(diag_logger=diag_logger)
+            scores.append(life_score)
 
     return trimmed_mean_score(scores, trim=trim)
 
-def confirm_evaluate_wrapper(dna):
-    """High-confidence 15-life trimmed-mean confirmation panel (middle 13 lives) to reject one-off flukes while smoothing egg progression."""
+def confirm_evaluate_wrapper(dna, life_seeds=None):
+    """High-confidence 15-life trimmed-mean confirmation panel (middle 13 lives) with optional CRN life_seeds."""
+    if life_seeds is not None:
+        return evaluate_wrapper(dna, num_lives=len(life_seeds), trim=1, life_seeds=life_seeds)
     return evaluate_wrapper(dna, num_lives=15, trim=1)
 
 def mutate_wrapper(dna):

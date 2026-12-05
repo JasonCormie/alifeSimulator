@@ -18,7 +18,8 @@ class CurriculumTier:
         stagnation_patience=None, 
         base_patience=None, 
         hero_threshold=6000, 
-        starting_yolk=None
+        starting_yolk=None,
+        wind_strength=0.0
     ):
         self.tier_id = tier_id
         self.name = name
@@ -32,6 +33,7 @@ class CurriculumTier:
         self.base_patience = base_patience
         self.hero_threshold = hero_threshold
         self.starting_yolk = starting_yolk
+        self.wind_strength = float(wind_strength)
 
         # Topology scaling telemetry (populated by Curriculum._compute_scaled_tier_parameters)
         self.active_nodes_count = 0
@@ -540,7 +542,8 @@ class Curriculum:
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.00, 0.40),
             spawn_predators=False,
             num_birds=0,
-            hero_threshold=22000
+            hero_threshold=22000,
+            wind_strength=0.5
         )
 
         # Tier 3: Retinotopic Vision & Avian Predators (Sight + Visual Cortex)
@@ -553,7 +556,8 @@ class Curriculum:
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R"], 0.00, 0.40),
             spawn_predators=True,
             num_birds=3,
-            hero_threshold=23500
+            hero_threshold=23500,
+            wind_strength=1.0
         )
 
         # Tier 4: Metabolic Awareness & Epithalamic Omission RPE (Hunger, Satiety & Lateral Habenula LHbL)
@@ -570,7 +574,8 @@ class Curriculum:
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.40, 0.55),
             spawn_predators=True,
             num_birds=4,
-            hero_threshold=25000
+            hero_threshold=25000,
+            wind_strength=1.0
         )
         
         # Tier 5: Dynamic Threats, Amygdala Fear & Medial Habenular Stress Gating (LHbM -> DRN)
@@ -588,7 +593,8 @@ class Curriculum:
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.55, 0.75),
             spawn_predators=True,
             num_birds=10,
-            hero_threshold=30000
+            hero_threshold=30000,
+            wind_strength=1.0
         )
 		
         # Tier 6: Proto-Social Ecosystem
@@ -606,7 +612,8 @@ class Curriculum:
             + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.75, 1.00),
             spawn_predators=True,
             num_birds=10,
-            hero_threshold=40000
+            hero_threshold=40000,
+            wind_strength=1.0
         )
 
     def get_tier(self, tier_id):

@@ -157,6 +157,11 @@ def calculate_retinotopic_vision(
     aspect_ratio = float(res_x) / float(res_y) if res_y > 0 else 1.0
     half_height = half_width / max(1e-4, aspect_ratio)
 
+    # Analytic photoreceptor receptive-field half-tangent (solid-angle cone integration).
+    # Eliminates point-sampling aliasing beyond ~66 px (food) / ~107 px (birds) on 8x8 retinas
+    # without casting extra rays or allocating memory.
+    half_pixel_tan = half_width / float(max(1, res_x))
+
     # Squared radii for fast sphere intersections
     food_rad_sq = food_radius * food_radius
     bird_rad_sq = bird_radius * bird_radius
@@ -201,6 +206,12 @@ def calculate_retinotopic_vision(
             hit_idx = -1
             nx, ny, nz = 0.0, 0.0, 1.0
             center_x, center_y, center_z, hit_inv_rad = 0.0, 0.0, 0.0, 1.0
+
+            # Track nearest sub-pixel sphere overlapping this photoreceptor's solid-angle cone
+            sub_hit_type = 0
+            sub_cov = 0.0
+            sub_t = 99999.0
+            sub_cx, sub_cy, sub_cz = 0.0, 0.0, 0.0
 
             # --- A. GROUND PLANE INTERSECTION (Z = 0) ---
             if dir_z < -0.0001:
@@ -266,6 +277,20 @@ def calculate_retinotopic_vision(
                                 center_y = foods_y[f]
                                 center_z = food_radius
                                 hit_inv_rad = 1.0 / max(1e-4, food_radius)
+                        elif t_ca < min_t:
+                            r_cone = t_ca * half_pixel_tan
+                            r_sum = food_radius + r_cone
+                            if d_sq < (r_sum * r_sum):
+                                d_perp = math.sqrt(max(0.0, d_sq))
+                                edge_taper = 1.0 - ((d_perp - food_radius) / max(1e-4, r_cone))
+                                cov = min(1.0, food_radius / max(food_radius, r_cone)) * edge_taper
+                                if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
+                                    sub_hit_type = 3
+                                    sub_cov = cov
+                                    sub_t = t_ca
+                                    sub_cx = foods_x[f]
+                                    sub_cy = foods_y[f]
+                                    sub_cz = food_radius
 
             # --- D. BIRD SPHERE INTERSECTION (Sky Level: Z = 35.0 cruising, 12.0 diving) ---
             for b in range(num_birds):
@@ -293,6 +318,20 @@ def calculate_retinotopic_vision(
                                 center_y = birds_y[b]
                                 center_z = bird_z
                                 hit_inv_rad = 1.0 / max(1e-4, bird_radius)
+                        elif t_ca < min_t:
+                            r_cone = t_ca * half_pixel_tan
+                            r_sum = bird_radius + r_cone
+                            if d_sq < (r_sum * r_sum):
+                                d_perp = math.sqrt(max(0.0, d_sq))
+                                edge_taper = 1.0 - ((d_perp - bird_radius) / max(1e-4, r_cone))
+                                cov = min(1.0, bird_radius / max(bird_radius, r_cone)) * edge_taper
+                                if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
+                                    sub_hit_type = 4
+                                    sub_cov = cov
+                                    sub_t = t_ca
+                                    sub_cx = birds_x[b]
+                                    sub_cy = birds_y[b]
+                                    sub_cz = bird_z
 
             # --- E. BOT SPHERE INTERSECTION (Organism Level: Z = bot_radius) ---
             if bots_active is not None and bots_x is not None and bots_y is not None:
@@ -316,6 +355,20 @@ def calculate_retinotopic_vision(
                                     center_y = bots_y[k]
                                     center_z = bot_radius
                                     hit_inv_rad = 1.0 / max(1e-4, bot_radius)
+                            elif t_ca < min_t:
+                                r_cone = t_ca * half_pixel_tan
+                                r_sum = bot_radius + r_cone
+                                if d_sq < (r_sum * r_sum):
+                                    d_perp = math.sqrt(max(0.0, d_sq))
+                                    edge_taper = 1.0 - ((d_perp - bot_radius) / max(1e-4, r_cone))
+                                    cov = min(1.0, bot_radius / max(bot_radius, r_cone)) * edge_taper
+                                    if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
+                                        sub_hit_type = 5
+                                        sub_cov = cov
+                                        sub_t = t_ca
+                                        sub_cx = bots_x[k]
+                                        sub_cy = bots_y[k]
+                                        sub_cz = bot_radius
 
             # 3. Compute Surface Normal, Solar Shadow Ray, and Reflected Luminance
             node_index = start_node_idx + ix + (iy * res_x)
@@ -378,5 +431,20 @@ def calculate_retinotopic_vision(
                 # Composite illumination: Starlight floor + diffuse sky scatter + direct shadowed sunlight
                 light_total = 0.04 + (0.26 * sun_int) + direct_sun
                 intensity = max(0.0, min(1.0, albedo * light_total))
+
+            # Composite sub-pixel receptive-field sphere overlap over background (Sky/Ground/Wall)
+            if hit_type < 3 and sub_hit_type >= 3 and sub_cov > 0.0 and sub_t < min_t:
+                if sub_hit_type == 3:
+                    sub_albedo = 0.95
+                    sub_direct = 0.55 * sun_int
+                elif sub_hit_type == 4:
+                    # Overhead bird viewed from below: dark backlit silhouette against sky
+                    sub_albedo = 0.30
+                    sub_direct = 0.12 * sun_int
+                else:
+                    sub_albedo = 0.60
+                    sub_direct = 0.45 * sun_int
+                sub_lum = max(0.0, min(1.0, sub_albedo * (0.04 + (0.26 * sun_int) + sub_direct)))
+                intensity = max(0.0, min(1.0, ((1.0 - sub_cov) * intensity) + (sub_cov * sub_lum)))
 
             inputs[node_index] = intensity

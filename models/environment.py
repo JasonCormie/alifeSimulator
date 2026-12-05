@@ -28,8 +28,8 @@ class EnvironmentBlueprint:
         
 
 
-        # Smell Falloff = 50.0 px (matches OrganismBlueprint default and maximizes stereo nostril L-R gradient across 30-300 px)
-        self.env_params = np.array([50.0,15.0,20.0,100.0, cycle_speed, orbital_radius, base_temp, temp_amplitude], dtype=np.float64)
+        # Smell Falloff = 50.0 px (matches OrganismBlueprint default); Bird Aware Dist = 150.0 px
+        self.env_params = np.array([50.0,15.0,20.0,150.0, cycle_speed, orbital_radius, base_temp, temp_amplitude], dtype=np.float64)
 
 
 

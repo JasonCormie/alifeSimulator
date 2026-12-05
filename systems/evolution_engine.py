@@ -3,9 +3,24 @@ from concurrent.futures import ThreadPoolExecutor
 import sys
 import os
 import re
+import inspect
 import faulthandler
 import traceback
 import numpy as np
+
+
+def _supports_life_seeds(fn):
+    """Returns True if evaluator callable accepts a `life_seeds` keyword argument (CRN support)."""
+    if fn is None:
+        return False
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.name == "life_seeds" or param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
 
 # Allow Numba bounds check to be configured via environment (defaults to 0 in production
 # to enable aggressive LLVM loop vectorization, but can be set to 1 for memory debugging)
@@ -483,17 +498,31 @@ class UniversalEvolutionEngine:
 
         # ThreadPoolExecutor is used because Numba operates with nogil=True.
         # ProcessPoolExecutor causes LLVM fork conflicts and BrokenProcessPool crashes.
+        eval_supports_crn = _supports_life_seeds(self.evaluate_fn)
+        confirm_supports_crn = _supports_life_seeds(self.confirm_evaluate_fn)
+        crn_rng = np.random.default_rng()
         pool = ThreadPoolExecutor(max_workers=self.population_size)
         foundation_dna = best_dna.copy()
 
         try:
             while True:
-                # 2. Spawn agnostic children
-                population_dna = [self.mutate_fn(best_dna) for _ in range(self.population_size)]
+                # 2. Spawn agnostic children (paired CRN tournament when supported:
+                #    parent + (P-1) children when P > 3 for zero extra wall-clock wave cost,
+                #    or parent + P children when P <= 3)
+                if eval_supports_crn:
+                    batch_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=5))
+                    num_children = (self.population_size - 1) if self.population_size > 3 else self.population_size
+                    population_dna = [self.mutate_fn(best_dna) for _ in range(num_children)]
+                    wave_dna = [best_dna] + population_dna
+                    wave_scores = list(pool.map(lambda d: self.evaluate_fn(d, life_seeds=batch_seeds), wave_dna))
+                    parent_batch_score = wave_scores[0]
+                    batch_scores = wave_scores[1:]
+                else:
+                    population_dna = [self.mutate_fn(best_dna) for _ in range(self.population_size)]
+                    batch_scores = list(pool.map(self.evaluate_fn, population_dna))
+                    parent_batch_score = None
 
-                # 3. Evaluate blindly (Black Box triathlon)
-                batch_scores = list(pool.map(self.evaluate_fn, population_dna))
-                batch_size = len(batch_scores) 
+                batch_size = len(batch_scores)
 
                 lineage_total += sum(batch_scores)
                 lineage_count += len(batch_scores)
@@ -507,23 +536,55 @@ class UniversalEvolutionEngine:
                 # =========================================================
 
                 # Track Absolute Ceiling & Branch Promotion on a Symmetric Ruler:
-                # When confirm_evaluate_fn is configured, use the fast evaluate_fn batch as a
-                # screening filter and confirm ANY candidate that clears either local_target_score
-                # or absolute_ceiling_score. This prevents noisy 5-life rolls <= ceiling from
-                # pushing local_target_score into a narrow slit where stronger >ceiling children
-                # get downgraded by confirmation and rejected.
+                # With CRN enabled, children must first beat their own parent on the exact
+                # same batch_seeds before advancing to the 15-life paired confirmation panel.
                 ceiling_broken = False
                 effective_best_score = batch_best_score
-                needs_confirm = (
-                    self.confirm_evaluate_fn is not None
-                    and (batch_best_score > absolute_ceiling_score or batch_best_score > local_target_score)
-                )
-                if needs_confirm:
-                    effective_best_score = int(self.confirm_evaluate_fn(batch_best_dna))
+                paired_confirm_rejected = False
+                parent_confirm_score = None
 
-                if effective_best_score > absolute_ceiling_score:
+                if eval_supports_crn:
+                    beat_parent_batch = (batch_best_score > parent_batch_score)
+                    paired_margin = max(500, int(0.05 * max(1, local_target_score)))
+                    strong_paired_win = ((batch_best_score - parent_batch_score) >= paired_margin)
+                    needs_confirm = (
+                        self.confirm_evaluate_fn is not None
+                        and beat_parent_batch
+                        and (
+                            batch_best_score > absolute_ceiling_score
+                            or batch_best_score > local_target_score
+                            or strong_paired_win
+                        )
+                    )
+                else:
+                    beat_parent_batch = True
+                    needs_confirm = (
+                        self.confirm_evaluate_fn is not None
+                        and (batch_best_score > absolute_ceiling_score or batch_best_score > local_target_score)
+                    )
+
+                if needs_confirm:
+                    if confirm_supports_crn:
+                        confirm_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=15))
+                        c_scores = list(pool.map(
+                            lambda d: int(self.confirm_evaluate_fn(d, life_seeds=confirm_seeds)),
+                            [best_dna, batch_best_dna]
+                        ))
+                        parent_confirm_score = c_scores[0]
+                        effective_best_score = c_scores[1]
+                        if effective_best_score <= parent_confirm_score:
+                            paired_confirm_rejected = True
+                    else:
+                        effective_best_score = int(self.confirm_evaluate_fn(batch_best_dna))
+
+                can_promote = beat_parent_batch and (not paired_confirm_rejected)
+
+                if can_promote and effective_best_score > absolute_ceiling_score:
                     if needs_confirm:
-                        print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! Verified High: {effective_best_score} (Raw: {batch_best_score})")
+                        if parent_confirm_score is not None:
+                            print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! Verified High: {effective_best_score} vs Parent {parent_confirm_score} (Raw: {batch_best_score})")
+                        else:
+                            print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! Verified High: {effective_best_score} (Raw: {batch_best_score})")
                     else:
                         print(f"Gen {generation} | 🏆 SHATTERED THE CEILING! New Absolute High: {effective_best_score}")
                     absolute_ceiling_score = effective_best_score
@@ -533,14 +594,16 @@ class UniversalEvolutionEngine:
                     ceiling_broken = True
                 else:
                     if needs_confirm:
-                        if batch_best_score > absolute_ceiling_score:
+                        if paired_confirm_rejected:
+                            print(f"Gen {generation} | 🔍 Paired confirm rejected: Child {effective_best_score} <= Parent {parent_confirm_score} (Raw: {batch_best_score} vs {parent_batch_score})")
+                        elif batch_best_score > absolute_ceiling_score:
                             print(f"Gen {generation} | 🔍 Ceiling fluke rejected: Raw {batch_best_score} -> Verified {effective_best_score} (Ceiling: {absolute_ceiling_score})")
                         elif effective_best_score <= local_target_score:
                             print(f"Gen {generation} | 🔍 Promotion fluke rejected: Raw {batch_best_score} -> Verified {effective_best_score} (Target: {local_target_score})")
                     doom_counter += batch_size
 
                 # Check Local Target Improvement (New Champion)
-                if effective_best_score > local_target_score:
+                if can_promote and effective_best_score > local_target_score:
                     local_target_score = int(local_target_score + ((effective_best_score - local_target_score) / 2.0))
                     
                     if effective_best_score > best_score:
@@ -610,17 +673,31 @@ class UniversalEvolutionEngine:
                         # panel, keep whichever performs best right now, and recalibrate local_target_score
                         # to its fresh baseline so fluke-inflated targets cannot permanently wedge search.
                         recal_eval = self.confirm_evaluate_fn if self.confirm_evaluate_fn is not None else self.evaluate_fn
-                        vault_fresh = int(recal_eval(absolute_best_dna))
+                        recal_supports_crn = _supports_life_seeds(recal_eval)
+                        if recal_supports_crn:
+                            n_recal = 15 if self.confirm_evaluate_fn is not None else 5
+                            recal_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=n_recal))
+                            if not np.array_equal(best_dna, absolute_best_dna):
+                                r_scores = list(pool.map(
+                                    lambda d: int(recal_eval(d, life_seeds=recal_seeds)),
+                                    [absolute_best_dna, best_dna]
+                                ))
+                                vault_fresh, active_fresh = r_scores[0], r_scores[1]
+                            else:
+                                vault_fresh = int(recal_eval(absolute_best_dna, life_seeds=recal_seeds))
+                                active_fresh = vault_fresh
+                        else:
+                            vault_fresh = int(recal_eval(absolute_best_dna))
+                            active_fresh = int(recal_eval(best_dna)) if not np.array_equal(best_dna, absolute_best_dna) else vault_fresh
+
                         anchor_dna = absolute_best_dna.copy()
                         anchor_fresh = vault_fresh
                         anchor_label = "vault"
 
-                        if not np.array_equal(best_dna, absolute_best_dna):
-                            active_fresh = int(recal_eval(best_dna))
-                            if active_fresh > vault_fresh:
-                                anchor_dna = best_dna.copy()
-                                anchor_fresh = active_fresh
-                                anchor_label = "active"
+                        if not np.array_equal(best_dna, absolute_best_dna) and active_fresh > vault_fresh:
+                            anchor_dna = best_dna.copy()
+                            anchor_fresh = active_fresh
+                            anchor_label = "active"
 
                         if anchor_fresh > absolute_ceiling_score:
                             absolute_ceiling_score = anchor_fresh

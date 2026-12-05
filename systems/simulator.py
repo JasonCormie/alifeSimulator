@@ -154,7 +154,10 @@ def fast_physics_step(
     idx_amygdala_cea_r=-1,
     idx_lhb_lateral_r=-1,
     idx_lhb_medial_r=-1,
-    spinal_domain_mask=None
+    spinal_domain_mask=None,
+    wind_x=0.0,
+    wind_y=0.0,
+    rng_state=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -178,7 +181,8 @@ def fast_physics_step(
         worm_x, worm_y, last_worm_x, last_worm_y, worm_health, active_mask,
         bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
         env_width, env_height, 
-        p_bird_kill, p_bird_aware, speed_array, sun_intensity
+        p_bird_kill, p_bird_aware, speed_array, sun_intensity,
+        rng_state
     )            
     
     step_bots(
@@ -186,7 +190,8 @@ def fast_physics_step(
         bots_state, bots_timer, bots_speed,
         foods_x, foods_y, foods_active, 
         birds_x, birds_y, birds_active,
-        env_width, env_height, ambient_temp, env_params[1]
+        env_width, env_height, ambient_temp, env_params[1],
+        rng_state
     )
 
     p_embryo = physio_dna[18]
@@ -215,7 +220,8 @@ def fast_physics_step(
         bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
         hot_sensor_indices, cold_sensor_indices, ambient_temp,
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
-        bite_power, has_bite_actuator, physio_dna
+        bite_power, has_bite_actuator, physio_dna,
+        wind_x, wind_y, rng_state
     )
 
     # Kinematic forward-model validation (Realized displacement vs Command):
@@ -723,7 +729,10 @@ def run_amortized_headless_kernel(
     idx_amygdala_cea_r=-1,
     idx_lhb_lateral_r=-1,
     idx_lhb_medial_r=-1,
-    spinal_domain_mask=None
+    spinal_domain_mask=None,
+    wind_x=0.0,
+    wind_y=0.0,
+    rng_state=None
 ):
     steps_executed = 0
     is_dead = False
@@ -831,7 +840,10 @@ def run_amortized_headless_kernel(
             idx_amygdala_cea_r,
             idx_lhb_lateral_r,
             idx_lhb_medial_r,
-            spinal_domain_mask
+            spinal_domain_mask,
+            wind_x,
+            wind_y,
+            rng_state
         )
 
         if meal_triggered:
@@ -1064,6 +1076,13 @@ class WormEnvironment:
 
         active_tier = self.curriculum.get_tier(self.curriculum_tier)
         self.spawn_radius = active_tier.spawn_radius
+        self.wind_strength = float(getattr(active_tier, 'wind_strength', 0.0))
+        init_wind_angle = random.uniform(0.0, 2.0 * math.pi)
+        self.wind_vec = np.array(
+            [math.cos(init_wind_angle) * self.wind_strength, math.sin(init_wind_angle) * self.wind_strength],
+            dtype=np.float64
+        )
+        self.rng_state = np.array([random.getrandbits(63) | 1], dtype=np.uint64)
 
         num_b = self.env.num_birds
         self.birds_active = np.zeros(num_b, dtype=np.bool_)
@@ -1217,7 +1236,7 @@ class WormEnvironment:
 
         self.compile_sparse_matrices()
 
-    def reset(self, dna=None, starting_yolk=None, curriculum_tier=None):
+    def reset(self, dna=None, starting_yolk=None, curriculum_tier=None, life_seed=None):
         if starting_yolk is not None:
             self.starting_yolk = starting_yolk
 
@@ -1225,6 +1244,7 @@ class WormEnvironment:
             self.curriculum_tier = curriculum_tier
             active_tier = self.curriculum.get_tier(self.curriculum_tier)
             self.spawn_radius = active_tier.spawn_radius
+            self.wind_strength = float(getattr(active_tier, 'wind_strength', 0.0))
             allowed_nodes = self.curriculum.get_all_unlocked_nodes_up_to(self.curriculum_tier)
             self.allowed_node_mask.fill(False)
             self.allowed_node_mask[allowed_nodes] = True
@@ -1305,7 +1325,13 @@ class WormEnvironment:
         self.cb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
         self.resurrected_nodes.fill(False)
         self.resurrected_domains.fill(0)
-        self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
+        det_rng = np.random.Generator(np.random.PCG64(int(life_seed))) if life_seed is not None else None
+        if det_rng is not None:
+            self.refractory_timers = det_rng.integers(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
+            self.rng_state[0] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
+        else:
+            self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
+            self.rng_state[0] = np.uint64(random.getrandbits(63) | 1)
 
         # Biochemical Astrocyte Domains
         self.astrocyte_gaba.fill(self.max_astrocyte_gaba)
@@ -1347,26 +1373,40 @@ class WormEnvironment:
         self.worm_y[0] = self.spawn_y[0]
         self.last_worm_x[0] = self.spawn_x[0]
         self.last_worm_y[0] = self.spawn_y[0]
-        self.worm_angle[0] = random.uniform(0.0, 2.0 * math.pi)
+        self.worm_angle[0] = float(det_rng.uniform(0.0, 2.0 * math.pi)) if det_rng is not None else random.uniform(0.0, 2.0 * math.pi)
         self.speed_array.fill(0.0)
         self.motor_l = 0.0
         self.motor_r = 0.0
         self.bite_power = 0.0
 
+        # Ambient Wind Vector (per-life random direction scaled by curriculum tier wind_strength)
+        active_tier = self.curriculum.get_tier(self.curriculum_tier)
+        self.wind_strength = float(getattr(active_tier, 'wind_strength', 0.0))
+        wind_angle = float(det_rng.uniform(0.0, 2.0 * math.pi)) if det_rng is not None else random.uniform(0.0, 2.0 * math.pi)
+        self.wind_vec[0] = math.cos(wind_angle) * self.wind_strength
+        self.wind_vec[1] = math.sin(wind_angle) * self.wind_strength
+
         # Environmental entities (Foods)
         self.foods_active.fill(True)
         if self.spawn_radius:
             for i in range(self.env.num_foods):
-                angle = random.uniform(0, 2 * math.pi)
-                dist = random.uniform(20.0, self.spawn_radius)
+                if det_rng is not None:
+                    angle = float(det_rng.uniform(0.0, 2.0 * math.pi))
+                    dist = float(det_rng.uniform(20.0, self.spawn_radius))
+                else:
+                    angle = random.uniform(0, 2 * math.pi)
+                    dist = random.uniform(20.0, self.spawn_radius)
                 self.foods_x[i] = max(15.0, min(self.env.width - 15.0, self.worm_x[0] + math.cos(angle) * dist))
                 self.foods_y[i] = max(15.0, min(self.env.height - 15.0, self.worm_y[0] + math.sin(angle) * dist))
         else:
-            self.foods_x[:] = np.random.uniform(50.0, self.env.width - 50.0, self.env.num_foods)
-            self.foods_y[:] = np.random.uniform(50.0, self.env.height - 50.0, self.env.num_foods)
+            if det_rng is not None:
+                self.foods_x[:] = det_rng.uniform(50.0, self.env.width - 50.0, self.env.num_foods)
+                self.foods_y[:] = det_rng.uniform(50.0, self.env.height - 50.0, self.env.num_foods)
+            else:
+                self.foods_x[:] = np.random.uniform(50.0, self.env.width - 50.0, self.env.num_foods)
+                self.foods_y[:] = np.random.uniform(50.0, self.env.height - 50.0, self.env.num_foods)
 
         # Predators (Birds)
-        active_tier = self.curriculum.get_tier(self.curriculum_tier)
         num_b = self.env.num_birds
         self.birds_vx.fill(0.0)
         self.birds_vy.fill(0.0)
@@ -1375,26 +1415,45 @@ class WormEnvironment:
         if active_tier.spawn_predators:
             self.birds_active.fill(True)
             for b in range(num_b):
-                edge = random.randint(0, 3)
-                if edge == 0:
-                    self.birds_x[b] = random.uniform(0, self.env.width)
-                    self.birds_y[b] = 0.0
-                elif edge == 1:
-                    self.birds_x[b] = random.uniform(0, self.env.width)
-                    self.birds_y[b] = self.env.height
-                elif edge == 2:
-                    self.birds_x[b] = 0.0
-                    self.birds_y[b] = random.uniform(0, self.env.height)
+                if det_rng is not None:
+                    edge = int(det_rng.integers(0, 4))
+                    if edge == 0:
+                        self.birds_x[b] = float(det_rng.uniform(0.0, self.env.width))
+                        self.birds_y[b] = 0.0
+                    elif edge == 1:
+                        self.birds_x[b] = float(det_rng.uniform(0.0, self.env.width))
+                        self.birds_y[b] = self.env.height
+                    elif edge == 2:
+                        self.birds_x[b] = 0.0
+                        self.birds_y[b] = float(det_rng.uniform(0.0, self.env.height))
+                    else:
+                        self.birds_x[b] = self.env.width
+                        self.birds_y[b] = float(det_rng.uniform(0.0, self.env.height))
                 else:
-                    self.birds_x[b] = self.env.width
-                    self.birds_y[b] = random.uniform(0, self.env.height)
+                    edge = random.randint(0, 3)
+                    if edge == 0:
+                        self.birds_x[b] = random.uniform(0, self.env.width)
+                        self.birds_y[b] = 0.0
+                    elif edge == 1:
+                        self.birds_x[b] = random.uniform(0, self.env.width)
+                        self.birds_y[b] = self.env.height
+                    elif edge == 2:
+                        self.birds_x[b] = 0.0
+                        self.birds_y[b] = random.uniform(0, self.env.height)
+                    else:
+                        self.birds_x[b] = self.env.width
+                        self.birds_y[b] = random.uniform(0, self.env.height)
         else:
             self.birds_active.fill(False)
 
         # Proto-social bots
         self.bots_active.fill(self.curriculum_tier >= 5)
-        self.bots_x[:] = np.random.uniform(50.0, self.env.width - 50.0, self.num_bots)
-        self.bots_y[:] = np.random.uniform(50.0, self.env.height - 50.0, self.num_bots)
+        if det_rng is not None:
+            self.bots_x[:] = det_rng.uniform(50.0, self.env.width - 50.0, self.num_bots)
+            self.bots_y[:] = det_rng.uniform(50.0, self.env.height - 50.0, self.num_bots)
+        else:
+            self.bots_x[:] = np.random.uniform(50.0, self.env.width - 50.0, self.num_bots)
+            self.bots_y[:] = np.random.uniform(50.0, self.env.height - 50.0, self.num_bots)
         self.bots_vx.fill(0.0)
         self.bots_vy.fill(0.0)
         self.bots_state.fill(0)
@@ -1535,7 +1594,10 @@ class WormEnvironment:
                 getattr(self.blueprint, 'idx_amygdala_cea_r', -1),
                 getattr(self.blueprint, 'idx_lhb_lateral_r', -1),
                 getattr(self.blueprint, 'idx_lhb_medial_r', -1),
-                getattr(self.blueprint, 'spinal_domain_mask', None)
+                getattr(self.blueprint, 'spinal_domain_mask', None),
+                float(self.wind_vec[0]),
+                float(self.wind_vec[1]),
+                self.rng_state
             )
 
             self.frames_lived += steps_done
@@ -1728,7 +1790,10 @@ class WormEnvironment:
             getattr(self.blueprint, 'idx_amygdala_cea_r', -1),
             getattr(self.blueprint, 'idx_lhb_lateral_r', -1),
             getattr(self.blueprint, 'idx_lhb_medial_r', -1),
-            getattr(self.blueprint, 'spinal_domain_mask', None)
+            getattr(self.blueprint, 'spinal_domain_mask', None),
+            float(self.wind_vec[0]),
+            float(self.wind_vec[1]),
+            self.rng_state
         )
         
         # Update domain-level intracellular calcium & activity for the Biophysical Fire Door & Glial Plasticity
