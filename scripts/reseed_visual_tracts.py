@@ -72,22 +72,29 @@ def upgrade_dna_visual_tracts(dna, blueprint, curriculum, target_tier, seed=None
         mat, blueprint, curriculum, target_tier, rng=rng, nodes_subset=card_vis_nodes
     )
 
-    # Enforce Anatomy, Retina Shield, Spatial r_max, and Tier masks
+    # Enforce Anatomy, Retina Shield, Spatial r_max, and Tier masks ONLY on re-seeded CARD_VIS rows
+    vis_rows = sorted(card_vis_nodes)
     anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
-    mat *= anatomy_2d
+    mat[vis_rows, :] *= anatomy_2d[vis_rows, :]
     if hasattr(blueprint, 'idx_eye_l'):
-        mat[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
+        mat[vis_rows, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
     if hasattr(blueprint, 'idx_eye_r'):
-        mat[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
+        mat[vis_rows, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
     dist_2d = blueprint.distance_buffer.reshape((N, N))
-    is_local = (blueprint.neuron_type == 0).reshape(N, 1)
-    mat[is_local & (dist_2d > blueprint.r_max)] = 0.0
+    is_local_vis = (blueprint.neuron_type[vis_rows] == 0).reshape(-1, 1)
+    vis_sub = mat[vis_rows, :]
+    vis_sub[is_local_vis & (dist_2d[vis_rows, :] > blueprint.r_max)] = 0.0
 
     allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
-    tier_mask_2d = np.zeros((N, N), dtype=np.float64)
+    allowed_mask = np.zeros(N, dtype=np.float64)
     if allowed_nodes:
-        tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
-    mat *= tier_mask_2d
+        allowed_mask[allowed_nodes] = 1.0
+    for r_i, node_id in enumerate(vis_rows):
+        if allowed_mask[node_id] == 0.0:
+            vis_sub[r_i, :] = 0.0
+        else:
+            vis_sub[r_i, :] *= allowed_mask
+    mat[vis_rows, :] = vis_sub
 
     # Verify bit-for-bit preservation of all non-CARD_VIS outgoing rows
     non_vis_rows = sorted(set(range(N)) - card_vis_nodes)
@@ -127,7 +134,7 @@ def main():
     vault_score = int(npz_data["time"]) if "time" in npz_data.files else 0
     vault_dna = np.array(npz_data["weights"], dtype=np.float64)
 
-    blueprint = OrganismBlueprint(os.path.join(ROOT_DIR, args.species))
+    blueprint = OrganismBlueprint(os.path.join(ROOT_DIR, args.species), seed=seed)
     curriculum = Curriculum(blueprint, seed=seed)
     vsets = _get_visual_domain_node_sets(blueprint)
 

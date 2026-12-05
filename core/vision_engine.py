@@ -157,10 +157,9 @@ def calculate_retinotopic_vision(
     aspect_ratio = float(res_x) / float(res_y) if res_y > 0 else 1.0
     half_height = half_width / max(1e-4, aspect_ratio)
 
-    # Analytic photoreceptor receptive-field half-tangent (solid-angle cone integration).
-    # Eliminates point-sampling aliasing beyond ~66 px (food) / ~107 px (birds) on 8x8 retinas
-    # without casting extra rays or allocating memory.
-    half_pixel_tan = half_width / float(max(1, res_x))
+    # Analytic photoreceptor receptive-field half-tangent (circumscribed Voronoi cone covering
+    # 100% of the 2D visual field including diagonal corners between adjacent pixels, zero blind cracks).
+    half_pixel_tan = 1.4142135623730951 * (half_width / float(max(1, res_x - 1)))
 
     # Squared radii for fast sphere intersections
     food_rad_sq = food_radius * food_radius
@@ -202,6 +201,7 @@ def calculate_retinotopic_vision(
                 dir_z = fwd_z
 
             min_t = 99999.0
+            wall_t = 99999.0
             hit_type = 0   # 0=Sky, 1=Ground, 2=Wall, 3=Food, 4=Bird, 5=Bot
             hit_idx = -1
             nx, ny, nz = 0.0, 0.0, 1.0
@@ -224,37 +224,49 @@ def calculate_retinotopic_vision(
             # --- B. WALL INTERSECTIONS (X=0, X=W, Y=0, Y=H, Z <= wall_height) ---
             if dir_x > 0.0001:
                 t_wall = (env_width - worm_x) / dir_x
-                if 0.0 < t_wall < min_t:
+                if 0.0 < t_wall:
                     hit_z = camera_z + (t_wall * dir_z)
                     if 0.0 <= hit_z <= wall_height:
-                        min_t = t_wall
-                        hit_type = 2
-                        nx, ny, nz = -1.0, 0.0, 0.0
+                        if t_wall < wall_t:
+                            wall_t = t_wall
+                        if t_wall < min_t:
+                            min_t = t_wall
+                            hit_type = 2
+                            nx, ny, nz = -1.0, 0.0, 0.0
             elif dir_x < -0.0001:
                 t_wall = -worm_x / dir_x
-                if 0.0 < t_wall < min_t:
+                if 0.0 < t_wall:
                     hit_z = camera_z + (t_wall * dir_z)
                     if 0.0 <= hit_z <= wall_height:
-                        min_t = t_wall
-                        hit_type = 2
-                        nx, ny, nz = 1.0, 0.0, 0.0
+                        if t_wall < wall_t:
+                            wall_t = t_wall
+                        if t_wall < min_t:
+                            min_t = t_wall
+                            hit_type = 2
+                            nx, ny, nz = 1.0, 0.0, 0.0
 
             if dir_y > 0.0001:
                 t_wall = (env_height - worm_y) / dir_y
-                if 0.0 < t_wall < min_t:
+                if 0.0 < t_wall:
                     hit_z = camera_z + (t_wall * dir_z)
                     if 0.0 <= hit_z <= wall_height:
-                        min_t = t_wall
-                        hit_type = 2
-                        nx, ny, nz = 0.0, -1.0, 0.0
+                        if t_wall < wall_t:
+                            wall_t = t_wall
+                        if t_wall < min_t:
+                            min_t = t_wall
+                            hit_type = 2
+                            nx, ny, nz = 0.0, -1.0, 0.0
             elif dir_y < -0.0001:
                 t_wall = -worm_y / dir_y
-                if 0.0 < t_wall < min_t:
+                if 0.0 < t_wall:
                     hit_z = camera_z + (t_wall * dir_z)
                     if 0.0 <= hit_z <= wall_height:
-                        min_t = t_wall
-                        hit_type = 2
-                        nx, ny, nz = 0.0, 1.0, 0.0
+                        if t_wall < wall_t:
+                            wall_t = t_wall
+                        if t_wall < min_t:
+                            min_t = t_wall
+                            hit_type = 2
+                            nx, ny, nz = 0.0, 1.0, 0.0
 
             # --- C. FOOD SPHERE INTERSECTION (Floor Level: Z = food_radius) ---
             for f in range(num_foods):
@@ -277,13 +289,13 @@ def calculate_retinotopic_vision(
                                 center_y = foods_y[f]
                                 center_z = food_radius
                                 hit_inv_rad = 1.0 / max(1e-4, food_radius)
-                        elif t_ca < min_t:
+                        elif t_ca < wall_t:
                             r_cone = t_ca * half_pixel_tan
                             r_sum = food_radius + r_cone
                             if d_sq < (r_sum * r_sum):
                                 d_perp = math.sqrt(max(0.0, d_sq))
-                                edge_taper = 1.0 - ((d_perp - food_radius) / max(1e-4, r_cone))
-                                cov = min(1.0, food_radius / max(food_radius, r_cone)) * edge_taper
+                                edge_taper = max(0.0, 1.0 - ((d_perp - food_radius) / max(1e-4, r_cone)))
+                                cov = math.sqrt(min(1.0, (2.0 * food_radius) / max(food_radius, r_cone)) * edge_taper)
                                 if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
                                     sub_hit_type = 3
                                     sub_cov = cov
@@ -318,13 +330,13 @@ def calculate_retinotopic_vision(
                                 center_y = birds_y[b]
                                 center_z = bird_z
                                 hit_inv_rad = 1.0 / max(1e-4, bird_radius)
-                        elif t_ca < min_t:
+                        elif t_ca < wall_t:
                             r_cone = t_ca * half_pixel_tan
                             r_sum = bird_radius + r_cone
                             if d_sq < (r_sum * r_sum):
                                 d_perp = math.sqrt(max(0.0, d_sq))
-                                edge_taper = 1.0 - ((d_perp - bird_radius) / max(1e-4, r_cone))
-                                cov = min(1.0, bird_radius / max(bird_radius, r_cone)) * edge_taper
+                                edge_taper = max(0.0, 1.0 - ((d_perp - bird_radius) / max(1e-4, r_cone)))
+                                cov = math.sqrt(min(1.0, (2.0 * bird_radius) / max(bird_radius, r_cone)) * edge_taper)
                                 if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
                                     sub_hit_type = 4
                                     sub_cov = cov
@@ -355,13 +367,13 @@ def calculate_retinotopic_vision(
                                     center_y = bots_y[k]
                                     center_z = bot_radius
                                     hit_inv_rad = 1.0 / max(1e-4, bot_radius)
-                            elif t_ca < min_t:
+                            elif t_ca < wall_t:
                                 r_cone = t_ca * half_pixel_tan
                                 r_sum = bot_radius + r_cone
                                 if d_sq < (r_sum * r_sum):
                                     d_perp = math.sqrt(max(0.0, d_sq))
-                                    edge_taper = 1.0 - ((d_perp - bot_radius) / max(1e-4, r_cone))
-                                    cov = min(1.0, bot_radius / max(bot_radius, r_cone)) * edge_taper
+                                    edge_taper = max(0.0, 1.0 - ((d_perp - bot_radius) / max(1e-4, r_cone)))
+                                    cov = math.sqrt(min(1.0, (2.0 * bot_radius) / max(bot_radius, r_cone)) * edge_taper)
                                     if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
                                         sub_hit_type = 5
                                         sub_cov = cov
@@ -433,7 +445,7 @@ def calculate_retinotopic_vision(
                 intensity = max(0.0, min(1.0, albedo * light_total))
 
             # Composite sub-pixel receptive-field sphere overlap over background (Sky/Ground/Wall)
-            if hit_type < 3 and sub_hit_type >= 3 and sub_cov > 0.0 and sub_t < min_t:
+            if hit_type < 3 and sub_hit_type >= 3 and sub_cov > 0.0 and sub_t < wall_t:
                 if sub_hit_type == 3:
                     sub_albedo = 0.95
                     sub_direct = 0.55 * sun_int

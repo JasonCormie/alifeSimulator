@@ -131,21 +131,22 @@ def seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_t
         # Candidate target specifications: (dst_set, mode, p_base, sigma_or_decay, w_min, w_max)
         specs = []
         if role == 'RET':
-            specs.append((same_sac, 'topo', 0.85, 3.0, 0.15, 0.28))
-            specs.append((same_ssc, 'topo', 0.85, 3.0, 0.15, 0.28))
+            # Keep nascent photoreceptor weights <= 0.14 & ~50% sparse fill to prevent dark-current saturation
+            specs.append((same_sac, 'topo', 0.75, 2.5, 0.06, 0.138))
+            specs.append((same_ssc, 'topo', 0.75, 2.5, 0.06, 0.138))
         elif role == 'SAC':
-            specs.append((same_v1,  'topo', 0.85, 4.0, 0.09, 0.20))
-            specs.append((same_ssc, 'topo', 0.25, 3.0, 0.03, 0.08))
-            specs.append((same_sac, 'topo', 0.45, 2.5, 0.03, 0.09))
-            specs.append((gen3_all, 'tract', 0.15, 0.04, 0.015, 0.040))
+            specs.append((same_v1,  'topo', 0.88, 4.5, 0.12, 0.24))
+            specs.append((same_ssc, 'topo', 0.35, 3.5, 0.04, 0.10))
+            specs.append((same_sac, 'topo', 0.70, 3.5, 0.05, 0.12))
+            specs.append((gen3_all, 'tract', 0.18, 0.04, 0.015, 0.045))
         elif role == 'V1':
-            specs.append((same_ssc, 'topo', 0.85, 4.0, 0.09, 0.20))
-            specs.append((same_v1,  'topo', 0.45, 2.5, 0.03, 0.09))
-            specs.append((gen3_all, 'tract', 0.20, 0.04, 0.018, 0.048))
+            specs.append((same_ssc, 'topo', 0.88, 4.5, 0.12, 0.24))
+            specs.append((same_v1,  'topo', 0.75, 3.5, 0.06, 0.14))
+            specs.append((gen3_all, 'tract', 0.22, 0.04, 0.020, 0.055))
         elif role == 'SSC':
-            specs.append((gen3_all, 'tract', 0.42, 0.03, 0.035, 0.085))
-            specs.append((same_v1,  'topo', 0.30, 3.5, 0.02, 0.06))
-            specs.append((same_ssc, 'topo', 0.40, 2.5, 0.03, 0.08))
+            specs.append((gen3_all, 'tract', 0.45, 0.03, 0.040, 0.090))
+            specs.append((same_v1,  'topo', 0.55, 4.0, 0.05, 0.12))
+            specs.append((same_ssc, 'topo', 0.70, 3.5, 0.06, 0.14))
 
         for dst_set, mode, p_base, param, w_min, w_max in specs:
             if not dst_set:
