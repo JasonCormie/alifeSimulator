@@ -578,6 +578,14 @@ class UniversalEvolutionEngine:
                         effective_best_score = int(self.confirm_evaluate_fn(batch_best_dna))
 
                 can_promote = beat_parent_batch and (not paired_confirm_rejected)
+                # True CRN Paired Promotion Gate:
+                # When 15-life matched CRN confirmation ran, a child that beats its parent on the
+                # exact same 15 maps by >= max(350, 3% of parent) represents a verified heritable
+                # improvement even if an older lucky jackpot draw inflated local_target_score.
+                paired_confirm_dominates = False
+                if needs_confirm and parent_confirm_score is not None and (not paired_confirm_rejected):
+                    paired_confirm_margin = max(350, int(0.03 * max(1, parent_confirm_score)))
+                    paired_confirm_dominates = (effective_best_score >= (parent_confirm_score + paired_confirm_margin))
 
                 if can_promote and effective_best_score > absolute_ceiling_score:
                     if needs_confirm:
@@ -596,15 +604,32 @@ class UniversalEvolutionEngine:
                     if needs_confirm:
                         if paired_confirm_rejected:
                             print(f"Gen {generation} | 🔍 Paired confirm rejected: Child {effective_best_score} <= Parent {parent_confirm_score} (Raw: {batch_best_score} vs {parent_batch_score})")
-                        elif batch_best_score > absolute_ceiling_score:
+                        elif batch_best_score > absolute_ceiling_score and not paired_confirm_dominates:
                             print(f"Gen {generation} | 🔍 Ceiling fluke rejected: Raw {batch_best_score} -> Verified {effective_best_score} (Ceiling: {absolute_ceiling_score})")
-                        elif effective_best_score <= local_target_score:
-                            print(f"Gen {generation} | 🔍 Promotion fluke rejected: Raw {batch_best_score} -> Verified {effective_best_score} (Target: {local_target_score})")
+                        elif effective_best_score <= local_target_score and not paired_confirm_dominates:
+                            if parent_confirm_score is not None:
+                                print(f"Gen {generation} | 🔍 Margin too small: Child {effective_best_score} vs Parent {parent_confirm_score} (Target: {local_target_score})")
+                            else:
+                                print(f"Gen {generation} | 🔍 Promotion fluke rejected: Raw {batch_best_score} -> Verified {effective_best_score} (Target: {local_target_score})")
                     doom_counter += batch_size
 
-                # Check Local Target Improvement (New Champion)
-                if can_promote and effective_best_score > local_target_score:
-                    local_target_score = int(local_target_score + ((effective_best_score - local_target_score) / 2.0))
+                # Check Local Target Improvement or Verified CRN Paired Dominance (New Champion)
+                promoted_local = can_promote and (
+                    effective_best_score > local_target_score or paired_confirm_dominates
+                )
+                if promoted_local:
+                    if parent_confirm_score is not None:
+                        # Anti-wedge CRN EMA update: track verified paired performance smoothly
+                        # without letting a single lucky 15-seed draw pin local_target_score at P99.
+                        if effective_best_score > local_target_score:
+                            step_target = int(local_target_score + ((effective_best_score - local_target_score) * 0.25))
+                            anti_wedge_cap = max(local_target_score, int(parent_confirm_score * 1.15))
+                            local_target_score = min(step_target, anti_wedge_cap)
+                        else:
+                            # Unwedging promotion via paired dominance: pull inflated target back toward verified score
+                            local_target_score = max(self.fitness_baseline, int((local_target_score + effective_best_score) / 2.0))
+                    else:
+                        local_target_score = int(local_target_score + ((effective_best_score - local_target_score) / 2.0))
                     
                     if effective_best_score > best_score:
                         best_score = effective_best_score
@@ -613,7 +638,11 @@ class UniversalEvolutionEngine:
                     local_stagnation_counter = 0
                     prev_champ_avg = lineage_total / lineage_count if lineage_count > 0 else 0
                     
-                    print(f"Gen {generation} | *** SCORE: {effective_best_score} | EMA Target: {local_target_score} | Era Avg: {int(prev_champ_avg)} ***")
+                    if parent_confirm_score is not None:
+                        delta_p = effective_best_score - parent_confirm_score
+                        print(f"Gen {generation} | *** SCORE: {effective_best_score} (vs Parent {parent_confirm_score}, {delta_p:+d}) | EMA Target: {local_target_score} | Era Avg: {int(prev_champ_avg)} ***")
+                    else:
+                        print(f"Gen {generation} | *** SCORE: {effective_best_score} | EMA Target: {local_target_score} | Era Avg: {int(prev_champ_avg)} ***")
                 
                     new_node_id = f"champ_{generation}"
                     dot_nodes.append(f'"{new_node_id}" [label="Gen {generation}\\nScore {effective_best_score}", fillcolor="lightgreen"];')
@@ -624,11 +653,10 @@ class UniversalEvolutionEngine:
                     current_rollback_count = 0
 
                     # Deduplicate micro-step plateau clones in ancestry_stack:
-                    # Only commit a new stack checkpoint when local_target_score rises by a
-                    # meaningful margin over the last milestone (or on a new absolute ceiling).
+                    # Commit a new stack checkpoint on ceiling break, paired dominance win, or meaningful target rise.
                     last_milestone_target = ancestry_stack[-1][3] if len(ancestry_stack) > 0 else None
                     min_stack_step = max(25, int(last_milestone_target * 0.005)) if last_milestone_target is not None else 0
-                    if ceiling_broken or last_milestone_target is None or (local_target_score - last_milestone_target) >= min_stack_step:
+                    if ceiling_broken or paired_confirm_dominates or last_milestone_target is None or (local_target_score - last_milestone_target) >= min_stack_step:
                         ancestry_stack.append((best_dna.copy(), current_node_id, prev_champ_avg, local_target_score, best_score, 0))
 
                     # Save state BEFORE zeroing the counters so telemetry captures actual averages

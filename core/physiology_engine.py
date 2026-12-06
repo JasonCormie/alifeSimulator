@@ -2417,21 +2417,57 @@ def brain_step(
                         gaba_c_shunt = 1.0 / (1.0 + (1.5 * ambient_gaba[d_src]))
 
                     if b_type_j == 1:
-                        # Photoreceptor transmission to Bipolar cells:
-                        if (i % 2 == 1):
-                            # mGluR6-TRPM1 SIGN-INVERTING CASCADE (ON-Bipolar Inversion)
-                            # In darkness, photoreceptor releases tonic glutamate (signals[j] ~ 1.0),
-                            # activating mGluR6 and closing TRPM1 cation channels (drive -> 0.0).
-                            # Photic stimulation hyperpolarizes photoreceptors (signals[j] -> 0.0),
-                            # deactivating mGluR6 and reopening TRPM1 cation channels (drive -> 1.0).
-                            sig_on = 1.0 - max(0.0, min(1.0, sig_j_raw))
-                            signal_in += sig_on * w * gaba_c_shunt * retrograde_gain
+                        # Outer Plexiform Layer (OPL) Horizontal-Cell Center-Surround Feedback &
+                        # Ribeye Ribbon-Synapse Amplification (Kuffler 1953; Sampath & Rieke 2004):
+                        # Computes the 4-neighbor spatial surround mean inside the 8x8 retina so uniform
+                        # empty sky and uniform matte floor stay sub-threshold (35% tonic DC pedestal),
+                        # while local spatial contrast (bright food glints on matte ground, dark overhead
+                        # bird silhouettes against sky, moving shadows) receives sharp ON/OFF amplification.
+                        ribbon_gain = 2.4
+                        sig_c = max(0.0, min(1.0, sig_j_raw))
+                        hc_surround = sig_c
+                        if idx_eye_l >= 0 and idx_eye_l <= j < (idx_eye_l + 64):
+                            eye_base = idx_eye_l
+                        elif idx_eye_r >= 0 and idx_eye_r <= j < (idx_eye_r + 64):
+                            eye_base = idx_eye_r
                         else:
-                            # IONOTROPIC AMPA/KAINATE RECEPTORS (OFF-Bipolar Pathway)
-                            # Photoreceptor tonic glutamate in darkness directly depolarizes OFF-bipolar cells.
-                            # Photic stimulation hyperpolarizes photoreceptors, silencing OFF-bipolar cells.
-                            sig_off = max(0.0, min(1.0, sig_j_raw))
-                            signal_in += sig_off * w * gaba_c_shunt * retrograde_gain
+                            eye_base = -1
+                        if eye_base >= 0:
+                            rel_hc = j - eye_base
+                            gx_hc = rel_hc % 8
+                            gy_hc = rel_hc // 8
+                            s_hc = 0.0
+                            n_hc = 0
+                            if gx_hc > 0:
+                                s_hc += max(0.0, min(1.0, signals[j - 1]))
+                                n_hc += 1
+                            if gx_hc < 7:
+                                s_hc += max(0.0, min(1.0, signals[j + 1]))
+                                n_hc += 1
+                            if gy_hc > 0:
+                                s_hc += max(0.0, min(1.0, signals[j - 8]))
+                                n_hc += 1
+                            if gy_hc < 7:
+                                s_hc += max(0.0, min(1.0, signals[j + 8]))
+                                n_hc += 1
+                            if n_hc > 0:
+                                hc_surround = s_hc / float(n_hc)
+
+                        if (i % 2 == 1):
+                            # ON-Center Bipolar (mGluR6-TRPM1 Nonlinear Thresholding + HC Surround):
+                            # Silent in pitch darkness (sig_c >= 0.70); fires sharply where center is
+                            # brighter than its horizontal-cell surround (hc_surround > sig_c).
+                            dc_on = max(0.0, 1.0 - (sig_c / 0.70))
+                            contrast_on = max(0.0, (hc_surround - sig_c) / 0.70)
+                            sig_on = (0.35 * dc_on) + (3.50 * contrast_on)
+                            signal_in += sig_on * w * ribbon_gain * gaba_c_shunt * retrograde_gain
+                        else:
+                            # OFF-Center Bipolar (AMPA/KA Ribbon + HC Surround):
+                            # Fires sharply where center is darker than its surround (sig_c > hc_surround),
+                            # isolating dark overhead birds and ground shadows from uniform matte floor.
+                            contrast_off = max(0.0, (sig_c - hc_surround) / 0.70)
+                            sig_off = (0.35 * sig_c) + (3.50 * contrast_off)
+                            signal_in += sig_off * w * ribbon_gain * gaba_c_shunt * retrograde_gain
                     else:
                         sig_j = sig_j_raw
                         if b_type_j == 3:
@@ -2450,6 +2486,11 @@ def brain_step(
                         # Apply GABA_C shunting to visual domain interneuron transmission
                         if is_vis_domain[d_src]:
                             sig_j *= gaba_c_shunt
+                            # Starburst Amacrine Cell (SAC, b_type == 2) fast nicotinic AChR onset relay:
+                            # Leading-edge cholinergic surge (sac_ach > sac_gaba -> sig_j > 0) drives
+                            # high-gain transient motion onset into V1/SSC while trailing GABA tail stays 1x.
+                            if b_type_j == 2 and sig_j > 0.0 and node_signs[j] > 0.0:
+                                sig_j *= 3.0
 
                         has_ecb_i = (ecb_2ag is not None)
                         c_2ag_i = ecb_2ag[i] if has_ecb_i else 0.0

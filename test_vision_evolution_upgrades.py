@@ -335,7 +335,52 @@ def test_phase3_thread_safe_crn_and_paired_evolution():
     assert len(crn_calls) >= 6, f"Expected at least 1 full paired CRN wave (6 evals), got {len(crn_calls)}"
     assert len(set(crn_calls[:6])) == 1, "All 6 genomes (parent + 5 children) in a wave must share identical batch_seeds!"
     assert saved_states[-1]["best_dna"][0] > 0.0, "CRN paired tournament failed to promote genuinely superior child!"
-    print("   ✅ Thread-safe CRN & paired parent+(P-1) evolution batching validated.")
+    # Verify CRN Paired Promotion Gate unwedges a stale inflated local_target_score
+    wedge_saved = []
+    def mock_eval_wedge(genome, life_seeds=None):
+        return int(12000 + genome[0])
+
+    def mock_mut_wedge(parent):
+        c = parent.copy()
+        c[0] += 1200.0  # +10% genuine improvement, yet still well below stale target=20000
+        return c
+
+    def mock_load_wedge():
+        return {
+            "generation": 0, "local_target_score": 20000, "local_stagnation_counter": 0,
+            "ancestry_stack": [(np.array([0.0]), "root", 0.0, 20000, 20000, 0)],
+            "current_node_id": "root", "dot_nodes": [], "dot_edges": [],
+            "best_dna": np.array([0.0]), "lineage_total": 0.0, "lineage_count": 0,
+            "absolute_best_dna": np.array([0.0]), "absolute_ceiling_score": 22500,
+            "local_best_score": 20000, "doom_counter": 0, "rollback_count": 0, "lineage_age": 0,
+        }
+
+    def mock_save_wedge(st):
+        wedge_saved.append(dict(st))
+        if len(wedge_saved) == 1:
+            raise KeyboardInterrupt()
+
+    eng_w = UniversalEvolutionEngine(
+        evaluate_fn=mock_eval_wedge,
+        mutate_fn=mock_mut_wedge,
+        load_state_fn=mock_load_wedge,
+        save_state_fn=mock_save_wedge,
+        population_size=6,
+        fitness_baseline=200,
+        base_patience=50,
+        max_doom_patience=500,
+        confirm_evaluate_fn=mock_eval_wedge,
+        calibrate_initial_hurdle=False,
+    )
+    try:
+        eng_w.run()
+    except SystemExit:
+        pass
+    assert len(wedge_saved) >= 1 and wedge_saved[0]["best_dna"][0] >= 1200.0, \
+        "CRN paired confirmation failed to promote genuine +10% improvement under wedged local_target_score!"
+    assert wedge_saved[0]["local_target_score"] < 20000, \
+        f"Expected CRN unwedging to pull inflated target down, got {wedge_saved[0]['local_target_score']}"
+    print("   ✅ Thread-safe CRN, paired parent+(P-1) batching, and anti-wedge promotion gate validated.")
 
 
 # =====================================================================
@@ -386,7 +431,35 @@ def test_phase4a_receptive_field_cone_vision():
     bird_delta = float(np.min(b_in - bg))
     print(f"   Cruising bird (R=8 px) at 250 px against noon sky: min ΔI = {bird_delta:.3f}")
     assert bird_delta <= -0.25, f"Expected dark bird silhouette visible at 250 px (ΔI<=-0.25), got {bird_delta}"
-    print("   ✅ Receptive-field cone vision eliminates 8x8 sub-pixel blindness.")
+    # Verify OPL Horizontal-Cell center-surround amplifies local contrast over uniform illumination
+    bp_hc, _ = _make_bp_and_curr(seed=256087)
+    N_hc = bp_hc.num_neurons
+    from test_retinotopic_phototransduction import make_test_buffers, run_step
+    on_target = 65   # Odd SAC node (ON-center)
+    pr_center = 9    # Interior pixel (gx=1, gy=1) in 8x8 RETINA_L
+    w_hc = pr_center * N_hc + on_target
+
+    # Case A: Uniform bright sky across center + 4 neighbors (contrast == 0)
+    b_uni = make_test_buffers(bp_hc)
+    b_uni["weights"][w_hc] = 0.14
+    compile_sparse_matrices_numba(b_uni["weights"], N_hc, b_uni["csr_indices"], b_uni["csr_indptr"], b_uni["csc_indices"], b_uni["csc_indptr"])
+    for p in (pr_center, pr_center - 1, pr_center + 1, pr_center - 8, pr_center + 8):
+        b_uni["activations"][p] = 0.0
+    run_step(b_uni, bp_hc, frames_lived=250)
+
+    # Case B: Bright center (0.0) surrounded by darker matte floor neighbors (dark current=0.80) -> high ON contrast
+    b_spot = make_test_buffers(bp_hc)
+    b_spot["weights"][w_hc] = 0.14
+    compile_sparse_matrices_numba(b_spot["weights"], N_hc, b_spot["csr_indices"], b_spot["csr_indptr"], b_spot["csc_indices"], b_spot["csc_indptr"])
+    for p in (pr_center - 1, pr_center + 1, pr_center - 8, pr_center + 8):
+        b_spot["activations"][p] = 0.80
+    b_spot["activations"][pr_center] = 0.0
+    run_step(b_spot, bp_hc, frames_lived=250)
+
+    print(f"   OPL HC ON-bipolar spike: uniform sky={b_uni['activations'][on_target]:.1f} vs bright food spot={b_spot['activations'][on_target]:.1f}")
+    assert b_uni["activations"][on_target] == 0.0, "Uniform empty sky should stay sub-threshold at nascent ribbon weight!"
+    assert b_spot["activations"][on_target] == 1.0, "Bright local spot on darker surround must trigger crisp ON-bipolar spike!"
+    print("   ✅ Receptive-field cone vision & OPL horizontal-cell center-surround validated.")
 
 
 # =====================================================================
