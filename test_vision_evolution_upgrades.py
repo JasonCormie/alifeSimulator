@@ -335,17 +335,28 @@ def test_phase3_thread_safe_crn_and_paired_evolution():
     assert len(crn_calls) >= 6, f"Expected at least 1 full paired CRN wave (6 evals), got {len(crn_calls)}"
     assert len(set(crn_calls[:6])) == 1, "All 6 genomes (parent + 5 children) in a wave must share identical batch_seeds!"
     assert saved_states[-1]["best_dna"][0] > 0.0, "CRN paired tournament failed to promote genuinely superior child!"
-    # Verify CRN Paired Promotion Gate unwedges a stale inflated local_target_score
-    wedge_saved = []
-    def mock_eval_wedge(genome, life_seeds=None):
+    # Verify full clone-vs-clone bit-for-bit CRN determinism (physics + brain_step rng_state)
+    def _eval_seeded_life(seed_val):
+        e = WormEnvironment(dna, bp, curr, 1500.0, env_bp, 3)
+        e.reset(dna=dna, starting_yolk=1500.0, curriculum_tier=3, life_seed=seed_val)
+        return e.evaluate_life(max_frames=300)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        det_scores = list(pool.map(_eval_seeded_life, [424242, 424242]))
+    assert det_scores[0] == det_scores[1], f"Expected bit-for-bit clone CRN determinism across threads, got {det_scores}"
+
+    # Verify strict monotonic AND CRN hurdle: beating parent WITHOUT clearing local_target_score
+    # MUST be rejected (preserving selection pressure, stagnation, and rollbacks — never noise-walking!)
+    strict_events = []
+    def mock_eval_strict(genome, life_seeds=None):
         return int(12000 + genome[0])
 
-    def mock_mut_wedge(parent):
+    def mock_mut_strict(parent):
         c = parent.copy()
-        c[0] += 1200.0  # +10% genuine improvement, yet still well below stale target=20000
+        c[0] += 1200.0  # Beats parent (13200 > 12000), but stays below local_target_score=20000
         return c
 
-    def mock_load_wedge():
+    def mock_load_strict():
         return {
             "generation": 0, "local_target_score": 20000, "local_stagnation_counter": 0,
             "ancestry_stack": [(np.array([0.0]), "root", 0.0, 20000, 20000, 0)],
@@ -355,32 +366,33 @@ def test_phase3_thread_safe_crn_and_paired_evolution():
             "local_best_score": 20000, "doom_counter": 0, "rollback_count": 0, "lineage_age": 0,
         }
 
-    def mock_save_wedge(st):
-        wedge_saved.append(dict(st))
-        if len(wedge_saved) == 1:
+    def mock_save_strict(st):
+        strict_events.append(dict(st))
+        if len(strict_events) == 1:
             raise KeyboardInterrupt()
 
-    eng_w = UniversalEvolutionEngine(
-        evaluate_fn=mock_eval_wedge,
-        mutate_fn=mock_mut_wedge,
-        load_state_fn=mock_load_wedge,
-        save_state_fn=mock_save_wedge,
+    eng_s = UniversalEvolutionEngine(
+        evaluate_fn=mock_eval_strict,
+        mutate_fn=mock_mut_strict,
+        load_state_fn=mock_load_strict,
+        save_state_fn=mock_save_strict,
         population_size=6,
         fitness_baseline=200,
-        base_patience=50,
+        base_patience=10,
         max_doom_patience=500,
-        confirm_evaluate_fn=mock_eval_wedge,
+        confirm_evaluate_fn=mock_eval_strict,
         calibrate_initial_hurdle=False,
     )
     try:
-        eng_w.run()
+        eng_s.run()
     except SystemExit:
         pass
-    assert len(wedge_saved) >= 1 and wedge_saved[0]["best_dna"][0] >= 1200.0, \
-        "CRN paired confirmation failed to promote genuine +10% improvement under wedged local_target_score!"
-    assert wedge_saved[0]["local_target_score"] < 20000, \
-        f"Expected CRN unwedging to pull inflated target down, got {wedge_saved[0]['local_target_score']}"
-    print("   ✅ Thread-safe CRN, paired parent+(P-1) batching, and anti-wedge promotion gate validated.")
+    # Must NOT have promoted the sub-hurdle child; instead must hit stagnation / root puncture cleanly
+    assert len(strict_events) >= 1 and strict_events[0]["best_dna"][0] == 0.0, \
+        f"Sub-hurdle child must NOT bypass local_target_score! Got best_dna={strict_events[0]['best_dna']}"
+    assert strict_events[0]["current_node_id"].startswith("root_puncture_"), \
+        f"Expected stagnation rollback/puncture instead of noise promotion, got {strict_events[0]['current_node_id']}"
+    print("   ✅ Full clone-level CRN determinism, paired parent+(P-1) batching, and strict AND hurdle validated.")
 
 
 # =====================================================================

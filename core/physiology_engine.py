@@ -2,6 +2,26 @@ import numpy as np
 import math
 from numba import njit
 
+
+@njit(fastmath=True, nogil=True)
+def _physio_rand(rng_state):
+    """Advances a per-environment uint64[1] xorshift64* PRNG state and returns [0.0, 1.0)."""
+    s = rng_state[0]
+    if s == np.uint64(0):
+        s = np.uint64(0x9E3779B97F4A7C15)
+    s ^= s >> np.uint64(12)
+    s ^= s << np.uint64(25)
+    s ^= s >> np.uint64(27)
+    rng_state[0] = s
+    val = (s * np.uint64(2685821657736338717)) >> np.uint64(11)
+    return float(val) * (1.0 / 9007199254740992.0)
+
+
+@njit(fastmath=True, nogil=True)
+def _physio_uniform(rng_state, low, high):
+    """Deterministic uniform draw in [low, high) using per-environment uint64[1] state."""
+    return low + (_physio_rand(rng_state) * (high - low))
+
 @njit(fastmath=True, nogil=True)
 def compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr):
     """
@@ -839,7 +859,8 @@ def brain_step(
     idx_amygdala_cea_r=-1,
     idx_lhb_lateral_r=-1,
     idx_lhb_medial_r=-1,
-    spinal_domain_mask=None
+    spinal_domain_mask=None,
+    rng_state=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -1805,8 +1826,10 @@ def brain_step(
                     has_tag = True
                     break
             
-            if has_tag and np.random.rand() < 0.1:
-                activations[i] = 1.0
+            if has_tag:
+                r_nrem = _physio_rand(rng_state) if rng_state is not None else np.random.rand()
+                if r_nrem < 0.1:
+                    activations[i] = 1.0
 
         if stomach[0] > 0.0:
             is_protected_recov = (b_type == 1 or protected_nodes_mask[i])
@@ -2291,7 +2314,8 @@ def brain_step(
         # AIS 5-HT1A Gi/o -> GIRK conductance suppresses spontaneous thermal/synaptic noise,
         # while LC tonic exploration mode (1 - lc_p_phasic) widens exploratory behavioral entropy.
         lc_noise_scale = (0.70 + (0.85 * (1.0 - lc_p_phasic))) if has_lc_state else 1.0
-        noise_val = np.random.uniform(-0.2, 0.2) * noise_multiplier * max(0.25, 1.0 - (0.55 * eff_1a)) * lc_noise_scale
+        raw_therm = _physio_uniform(rng_state, -0.2, 0.2) if rng_state is not None else np.random.uniform(-0.2, 0.2)
+        noise_val = raw_therm * noise_multiplier * max(0.25, 1.0 - (0.55 * eff_1a)) * lc_noise_scale
         
         # Presynaptic A1 receptor dampening (Gi/o-coupled inhibition, native synaptic Hill n_H = 1.52
         # with slow waking PET A1R density upregulation shifting apparent EC50 leftward by up to ~13%)
@@ -2697,7 +2721,8 @@ def brain_step(
                 # sequential node-index ordering bias within the 16.6 ms frame).
                 # Microscopic 1e-5 thermal ion-channel jitter breaks degenerate ties
                 # when synthetic clamps set orexin_level == 1.0 (noise_multiplier == 0).
-                dg_excess[i] = (signal_in - dg_threshold) + np.random.uniform(0.0, 1e-5)
+                dg_jit = _physio_uniform(rng_state, 0.0, 1e-5) if rng_state is not None else np.random.uniform(0.0, 1e-5)
+                dg_excess[i] = (signal_in - dg_threshold) + dg_jit
                 dg_refr_pending[i] = refr_dg
                 next_activations[i] = 0.0
             else:
@@ -2785,7 +2810,8 @@ def brain_step(
                         n_trials_tect = 1 if wfv_drive < (1.25 * wfv_thresh) else min(6, max(1, int(wfv_drive)))
                         n_hits_tect = 0
                         for _kt in range(n_trials_tect):
-                            if np.random.rand() >= p_fail_tect:
+                            r_tect = _physio_rand(rng_state) if rng_state is not None else np.random.rand()
+                            if r_tect >= p_fail_tect:
                                 n_hits_tect += 1
                         if n_hits_tect > 0:
                             lc_u_stf = min(1.0, 0.15 + ((lc_u_stf - 0.15) * 0.9355) + (0.35 * (1.0 - lc_u_stf)))
@@ -3042,7 +3068,8 @@ def brain_step(
                     # without integer-bin dead zones (exact mean ISI = 1 + 6 * (1 - signal_in))
                     raw_skip = 6.0 * (1.0 - min(1.0, max(0.0, signal_in)))
                     base_skip = int(raw_skip)
-                    skip_frames = base_skip + (1 if np.random.rand() < (raw_skip - float(base_skip)) else 0)
+                    r_skip = _physio_rand(rng_state) if rng_state is not None else np.random.rand()
+                    skip_frames = base_skip + (1 if r_skip < (raw_skip - float(base_skip)) else 0)
                     refractory_timers[i] = float(skip_frames + 1) if skip_frames > 0 else 0.0
                 elif is_motor:
                     norm_drive = min(1.0, max(0.0, (signal_in - effective_thresh) / 0.90))
@@ -3212,7 +3239,8 @@ def brain_step(
                     
                 # Adult Neurogenesis (Biophysical Stem-Cell Differentiation & Nascent Filopodial Sprouting)
                 if neuro_domains_mask[d_idx] and stomach[0] > (max_stomach_val * 0.8) and domain_demand > p_neuro_demand:
-                    if np.random.rand() < p_neuro_prob:
+                    r_neuro = _physio_rand(rng_state) if rng_state is not None else np.random.rand()
+                    if r_neuro < p_neuro_prob:
                         for i in range(start, end):
                             node_id = flat_domains[i]
                             if neuron_health[node_id] <= 0.0 and allowed_node_mask[node_id]:
@@ -3257,22 +3285,28 @@ def brain_step(
                                         dist_out = distance_buffer[out_idx]
                                         if is_gm_newborn:
                                             if dist_out <= r_max:
-                                                weights[out_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[out_idx] * flat_tier_mask[out_idx]
+                                                w_gm_o = _physio_uniform(rng_state, 0.02, 0.12) if rng_state is not None else np.random.uniform(0.02, 0.12)
+                                                weights[out_idx] = w_gm_o * flat_anatomy_mask[out_idx] * flat_tier_mask[out_idx]
                                         else:
                                             p_grow_out = 1.0 / (1.0 + (0.12 * dist_out * dist_out))
-                                            if np.random.rand() < p_grow_out:
-                                                weights[out_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[out_idx] * flat_tier_mask[out_idx]
+                                            r_go = _physio_rand(rng_state) if rng_state is not None else np.random.rand()
+                                            if r_go < p_grow_out:
+                                                w_wm_o = _physio_uniform(rng_state, 0.02, 0.12) if rng_state is not None else np.random.uniform(0.02, 0.12)
+                                                weights[out_idx] = w_wm_o * flat_anatomy_mask[out_idx] * flat_tier_mask[out_idx]
 
                                     # Afferent nascent spine (j -> node_id)
                                     if flat_anatomy_mask[in_idx] > 0.0 and flat_tier_mask[in_idx] > 0.0:
                                         dist_in = distance_buffer[in_idx]
                                         if neuron_type[j] == 0:
                                             if dist_in <= r_max:
-                                                weights[in_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[in_idx] * flat_tier_mask[in_idx]
+                                                w_gm_i = _physio_uniform(rng_state, 0.02, 0.12) if rng_state is not None else np.random.uniform(0.02, 0.12)
+                                                weights[in_idx] = w_gm_i * flat_anatomy_mask[in_idx] * flat_tier_mask[in_idx]
                                         else:
                                             p_grow_in = 1.0 / (1.0 + (0.12 * dist_in * dist_in))
-                                            if np.random.rand() < p_grow_in:
-                                                weights[in_idx] = np.random.uniform(0.02, 0.12) * flat_anatomy_mask[in_idx] * flat_tier_mask[in_idx]
+                                            r_gi = _physio_rand(rng_state) if rng_state is not None else np.random.rand()
+                                            if r_gi < p_grow_in:
+                                                w_wm_i = _physio_uniform(rng_state, 0.02, 0.12) if rng_state is not None else np.random.uniform(0.02, 0.12)
+                                                weights[in_idx] = w_wm_i * flat_anatomy_mask[in_idx] * flat_tier_mask[in_idx]
 
                                 resurrected_nodes[node_id] = True
                                 if node_id < len(resurrected_domains):

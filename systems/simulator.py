@@ -507,7 +507,8 @@ def fast_physics_step(
         idx_amygdala_cea_r,
         idx_lhb_lateral_r,
         idx_lhb_medial_r,
-        spinal_domain_mask
+        spinal_domain_mask,
+        rng_state
     )
 
     if vlpo_state[0] == 1:
