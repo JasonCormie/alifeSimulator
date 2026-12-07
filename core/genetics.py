@@ -77,6 +77,8 @@ def seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_t
     """
     if rng is None:
         rng = np.random
+    _rand = rng.random if hasattr(rng, 'random') and not hasattr(rng, 'rand') else rng.rand
+    _randint = rng.integers if hasattr(rng, 'integers') else rng.randint
     vsets = _get_visual_domain_node_sets(blueprint)
     card_vis_nodes = (
         vsets['ret_l'] | vsets['ret_r'] | vsets['sac_l'] | vsets['sac_r']
@@ -347,7 +349,61 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
     return np.concatenate((brain_matrix.flatten(), physio_dna))
 
 
-def mutate_dna(dna, blueprint, curriculum, target_tier):
+# Multi-scale biological mutation profiles:
+#   - micro:     fine-tuning point mutations (~3-6 visual synapses) to polish delicate circuits
+#   - standard:  calibrated baseline evolutionary step
+#   - macro:     broader structural rewiring + elevated GEN3/Motherboard interface co-adaptation
+#   - wasteland: radioactive mutator-niche rate/sprouting burst for stepping-stone discovery
+MUTATION_SCALE_PROFILES = {
+    "micro": {
+        "rate_mult": 0.20,
+        "legacy_rate_mult": 0.25,
+        "new_amp": 0.04,
+        "legacy_amp": 0.01,
+        "harrow_prob": 0.15,
+        "sprout_mult": 0.25,
+        "physio_mult": 0.50,
+    },
+    "standard": {
+        "rate_mult": 1.00,
+        "legacy_rate_mult": 1.00,
+        "new_amp": 0.15,
+        "legacy_amp": 0.03,
+        "harrow_prob": 0.50,
+        "sprout_mult": 1.00,
+        "physio_mult": 1.00,
+    },
+    "macro": {
+        "rate_mult": 1.80,
+        "legacy_rate_mult": 2.00,
+        "new_amp": 0.22,
+        "legacy_amp": 0.06,
+        "harrow_prob": 0.55,
+        "sprout_mult": 2.00,
+        "physio_mult": 1.50,
+    },
+    "wasteland": {
+        "rate_mult": 3.00,
+        "legacy_rate_mult": 3.00,
+        "new_amp": 0.28,
+        "legacy_amp": 0.08,
+        "harrow_prob": 0.60,
+        "sprout_mult": 3.00,
+        "physio_mult": 2.00,
+    },
+}
+
+
+def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
+    prof = MUTATION_SCALE_PROFILES.get(scale, MUTATION_SCALE_PROFILES["standard"])
+    rate_mult = prof["rate_mult"]
+    legacy_rate_mult = prof["legacy_rate_mult"]
+    new_amp = prof["new_amp"]
+    legacy_amp = prof["legacy_amp"]
+    harrow_prob = prof["harrow_prob"]
+    sprout_mult = prof["sprout_mult"]
+    physio_mult = prof["physio_mult"]
+
     # 1. SPLIT: Separate Synapses from Physiology
     num_synapses = blueprint.num_neurons * blueprint.num_neurons
     synapses_1d = dna[:num_synapses].copy()
@@ -373,8 +429,9 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
         is_new_node_synapse[node :: blueprint.num_neurons] = True # Incoming
     
     # Define two separate mutation rates (Critical Period vs. Adult Plasticity)
-    mutation_rate = curriculum.get_active_mutation_rate(target_tier)
-    legacy_mutation_rate = mutation_rate * 0.05 # Old brain mutates at 5% speed
+    base_rate = curriculum.get_active_mutation_rate(target_tier)
+    mutation_rate = min(0.95, base_rate * rate_mult)
+    legacy_mutation_rate = min(0.50, base_rate * 0.05 * legacy_rate_mult) # Old brain mutates at 5% speed (scaled)
     
     # Generate random chance arrays for both regions
     new_mask_rolls = np.random.rand(num_synapses) < mutation_rate
@@ -394,12 +451,12 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
 
     num_new_active = int(np.sum(new_active_mask))
     if num_new_active > 0:
-        synapses_1d[new_active_mask] += np.random.uniform(-0.15, 0.15, num_new_active)
+        synapses_1d[new_active_mask] += np.random.uniform(-new_amp, new_amp, num_new_active)
 
     num_legacy_active = int(np.sum(legacy_active_mask))
     if num_legacy_active > 0:
-        # Prior-tier circuits only take reduced-amplitude perturbations (0.2x) when they pass the 5% gate
-        synapses_1d[legacy_active_mask] += np.random.uniform(-0.03, 0.03, num_legacy_active)
+        # Prior-tier circuits only take reduced-amplitude perturbations when they pass the legacy gate
+        synapses_1d[legacy_active_mask] += np.random.uniform(-legacy_amp, legacy_amp, num_legacy_active)
 
     # ====================================================================
     # 3. THE HARROWING (Fetal Axonal Retraction - Vectorized)
@@ -409,7 +466,7 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
         new_active_mask &
         (np.abs(synapses_1d) > 0.0) &
         (np.abs(synapses_1d) < 0.08) &
-        (np.random.rand(num_synapses) < 0.5)
+        (np.random.rand(num_synapses) < harrow_prob)
     )
     synapses_1d[harrow_mask] = 0.0
 
@@ -437,10 +494,13 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
             is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1)
             is_visual_fascicle = np.zeros(len(dormant_indices), dtype=bool)
         d_dorm = blueprint.distance_buffer[dormant_indices]
-        sprout_prob = np.where(
-            is_visual_fascicle,
-            0.05 / (1.0 + 0.08 * d_dorm),
-            np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
+        sprout_prob = np.minimum(
+            0.95,
+            sprout_mult * np.where(
+                is_visual_fascicle,
+                0.05 / (1.0 + 0.08 * d_dorm),
+                np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
+            )
         )
         sprout_winners = dormant_indices[np.random.rand(len(dormant_indices)) < sprout_prob]
         if len(sprout_winners) > 0:
@@ -477,13 +537,13 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     # Unlike the direct synaptic matrix (which expands 50x+ across tiers and uses mammalian
     # quarter-power rate scaling to prevent mutational meltdown), physio_dna has a fixed
     # 38-gene length and must keep consistent debut-tier (20%) and legacy-tier (1%) plasticity.
-    base_physio_chance = float(getattr(curriculum, 'base_mutation_rate', 0.1)) * 2.0
+    base_physio_chance = min(0.95, float(getattr(curriculum, 'base_mutation_rate', 0.1)) * 2.0 * physio_mult)
     gene_chances = np.where(
         is_debut_gene,
         base_physio_chance,
-        np.where(is_legacy_gene, base_physio_chance * 0.05, 0.0)
+        np.where(is_legacy_gene, min(0.50, base_physio_chance * 0.05), 0.0)
     )
-    physio_sigma = np.where(is_debut_gene, 0.05, np.where(is_legacy_gene, 0.01, 0.0))
+    physio_sigma = np.where(is_debut_gene, 0.05 * min(1.8, physio_mult), np.where(is_legacy_gene, 0.01 * min(1.8, physio_mult), 0.0))
     pull_strength = np.where(is_debut_gene, 0.05, np.where(is_legacy_gene, 0.01, 0.0))
 
     physio_mask = np.random.rand(num_physio) < gene_chances
@@ -528,3 +588,138 @@ def mutate_dna(dna, blueprint, curriculum, target_tier):
     
     # 6. RECOMBINE AND RETURN
     return np.concatenate((brain_matrix.flatten(), physio_dna))
+
+
+def crossover_dna(dna_a, dna_b, blueprint, curriculum, target_tier, mode="domain_block", polygenic_blend=0.25, rng=None):
+    """
+    Biologically grounded sexual recombination between two parental genomes (dna_a, dna_b):
+      - mode="domain_block": Regional developmental linkage-block recombination across all
+        astrocyte domains (65% primary parent A / 35% mate B). Preserves each domain's cohesive
+        structural sprouting topology while applying polygenic additive baseline blending
+        (`polygenic_blend`) on synapses active in BOTH parents (reversing Muller's ratchet).
+        Unlocked physiological genes undergo per-locus Mendelian/polygenic recombination
+        (40% A / 40% B / 20% midpoint) while future-tier genes remain strictly locked.
+      - mode="wasteland_graft": Targeted rescue grafting 1-3 plastic current-tier domains
+        from wasteland mate `dna_b` onto healthy core parent `dna_a`, harvesting localized
+        innovations without importing deleterious mutations from unrelated domains.
+    Strictly enforces Dale's Principle, anatomy stencil, Retina Shield, r_max, and tier masks.
+    """
+    if rng is None:
+        rng = np.random
+    _rand = rng.random if hasattr(rng, 'random') and not hasattr(rng, 'rand') else rng.rand
+    _randint = rng.integers if hasattr(rng, 'integers') else rng.randint
+
+    N = blueprint.num_neurons
+    num_synapses = N * N
+    mat_a = dna_a[:num_synapses].reshape((N, N))
+    mat_b = dna_b[:num_synapses].reshape((N, N))
+    child_mat = mat_a.copy()
+
+    physio_a = dna_a[num_synapses:].copy()
+    physio_b = dna_b[num_synapses:].copy()
+    target_p_len = max(len(physio_a), len(physio_b), len(blueprint.physio_start))
+    if len(physio_a) < target_p_len:
+        physio_a = np.concatenate((physio_a, blueprint.physio_start[len(physio_a):target_p_len].copy()))
+    if len(physio_b) < target_p_len:
+        physio_b = np.concatenate((physio_b, blueprint.physio_start[len(physio_b):target_p_len].copy()))
+    physio_child = physio_a.copy()
+
+    beta = max(0.0, min(0.5, float(polygenic_blend)))
+    domains = getattr(blueprint, 'astrocyte_domains', []) or []
+    active_tier = curriculum.get_tier(target_tier)
+    plastic_set = set(active_tier.unlocked_nodes)
+
+    if mode == "wasteland_graft":
+        # Candidate domains containing at least one plastic current-tier neuron
+        plastic_domains = [
+            d_nodes for d_nodes in domains
+            if any(int(n) in plastic_set for n in d_nodes)
+        ]
+        if not plastic_domains:
+            plastic_domains = [d_nodes for d_nodes in domains if len(d_nodes) > 0]
+        if plastic_domains:
+            k_graft = min(len(plastic_domains), int(_randint(1, 4)))
+            chosen_idx = rng.choice(len(plastic_domains), size=k_graft, replace=False)
+            for idx_d in chosen_idx:
+                rows = [int(n) for n in plastic_domains[int(idx_d)] if 0 <= int(n) < N]
+                if not rows:
+                    continue
+                sub_a = mat_a[rows, :]
+                sub_b = mat_b[rows, :]
+                # Adopt wasteland domain's sprouting topology; blend shared active synapses polygenically
+                both_active = (sub_a != 0.0) & (sub_b != 0.0)
+                grafted = sub_b.copy()
+                if beta > 0.0 and np.any(both_active):
+                    grafted[both_active] = ((1.0 - beta) * sub_b[both_active]) + (beta * sub_a[both_active])
+                child_mat[rows, :] = grafted
+    else:
+        # Domain-block regional recombination across every astrocyte domain
+        for d_nodes in domains:
+            rows = [int(n) for n in d_nodes if 0 <= int(n) < N]
+            if not rows:
+                continue
+            use_b_primary = (_rand() < 0.35)
+            sub_a = mat_a[rows, :]
+            sub_b = mat_b[rows, :]
+            primary = sub_b if use_b_primary else sub_a
+            secondary = sub_a if use_b_primary else sub_b
+            block = primary.copy()
+            if beta > 0.0:
+                both_active = (primary != 0.0) & (secondary != 0.0)
+                if np.any(both_active):
+                    block[both_active] = ((1.0 - beta) * primary[both_active]) + (beta * secondary[both_active])
+            child_mat[rows, :] = block
+
+    # Physiological genome recombination (strictly on unlocked genes: unlock_tier <= target_tier)
+    num_physio = len(physio_child)
+    unlock_tiers = np.zeros(num_physio, dtype=np.int32)
+    n_mapped = min(num_physio, len(PHYSIO_GENE_UNLOCK_TIER))
+    unlock_tiers[:n_mapped] = PHYSIO_GENE_UNLOCK_TIER[:n_mapped]
+
+    for g in range(num_physio):
+        if unlock_tiers[g] <= target_tier:
+            r = _rand()
+            if mode == "wasteland_graft":
+                # Conservative 20% foreign locus import on wasteland grafts
+                if r < 0.12:
+                    physio_child[g] = physio_b[g]
+                elif r < 0.20:
+                    physio_child[g] = 0.5 * (physio_a[g] + physio_b[g])
+            else:
+                # Balanced Mendelian / polygenic locus recombination: 40% A, 40% B, 20% additive midpoint
+                if r < 0.40:
+                    physio_child[g] = physio_a[g]
+                elif r < 0.80:
+                    physio_child[g] = physio_b[g]
+                else:
+                    physio_child[g] = 0.5 * (physio_a[g] + physio_b[g])
+        elif hasattr(blueprint, 'physio_start') and g < len(blueprint.physio_start):
+            physio_child[g] = blueprint.physio_start[g]
+
+    physio_child = np.clip(physio_child, blueprint.physio_min[:num_physio], blueprint.physio_max[:num_physio])
+
+    # Enforce Dale's Principle, Anatomy Stencil, Retina Shield, Grey Matter r_max, and Tier Mask
+    signs_2d = blueprint.node_signs.reshape((N, 1))
+    pos_rows = (signs_2d > 0.0)
+    neg_rows = (signs_2d < 0.0)
+    child_mat = np.where(pos_rows, np.clip(child_mat, 0.0, 2.0), np.where(neg_rows, np.clip(child_mat, -2.0, 0.0), 0.0))
+
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
+    child_mat *= anatomy_2d
+
+    if hasattr(blueprint, 'idx_eye_l'):
+        child_mat[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
+    if hasattr(blueprint, 'idx_eye_r'):
+        child_mat[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
+
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+    is_local = (blueprint.neuron_type == 0).reshape((N, 1))
+    child_mat[is_local & (dist_2d > blueprint.r_max)] = 0.0
+
+    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
+    tier_mask_2d = np.zeros((N, N), dtype=np.float64)
+    if len(allowed_nodes) > 0:
+        tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
+    child_mat *= tier_mask_2d
+
+    return np.concatenate((child_mat.flatten(), physio_child))

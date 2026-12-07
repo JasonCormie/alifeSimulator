@@ -330,6 +330,286 @@ def _write_champion_npz(tier_save_file, champ_score, champ_dna, seed=None):
     os.replace(save_tmp_file, tier_save_file)
 
 
+_DOT_NODE_ID_RE = re.compile(r'^\s*"([^"]+)"')
+_DOT_EDGE_RE = re.compile(r'^\s*"([^"]+)"\s*->\s*"([^"]+)"(.*)$')
+_DOT_ISLAND_TAG_RE = re.compile(r'(?:^i|_i)(\d+)_')
+_DOT_GEN_RE = re.compile(r'_(\d+)$')
+
+_ISLAND_CLUSTER_STYLE = {
+    'elite': ('ELITE (Core Source)', '#eef9ee', '#2e7d32'),
+    'branch_a': ('BRANCH A (Core Source)', '#eef5ff', '#1565c0'),
+    'branch_b': ('BRANCH B (Core Source)', '#fffbe6', '#b78103'),
+    'wasteland': ('RADIOACTIVE WASTELAND (Mutator Sink)', '#f9eefb', '#7b1fa2'),
+}
+
+
+def _extract_dot_node_id(node_line):
+    m_id = _DOT_NODE_ID_RE.match(node_line)
+    return m_id.group(1) if m_id else None
+
+
+def _extract_dot_gen(nid):
+    if not nid:
+        return -1
+    m_g = _DOT_GEN_RE.search(nid)
+    return int(m_g.group(1)) if m_g else -1
+
+
+def _dot_execution_phase(nid):
+    """Sub-generation ordering: normal events (0) -> Tournament (1) -> post-Tournament winner/reseed (2)."""
+    if not nid:
+        return 0
+    if nid.startswith(("doom_reseed_", "doom_winner_")):
+        return 2
+    if nid.startswith("doom_"):
+        return 1
+    return 0
+
+
+def _classify_dot_node_island(node_line, wasteland_idx=3):
+    """Maps a Graphviz DOT node declaration to its island index, or None for global/legacy trunk nodes."""
+    nid = _extract_dot_node_id(node_line)
+    if not nid:
+        return None
+    m_isl = _DOT_ISLAND_TAG_RE.search(nid)
+    if m_isl:
+        return int(m_isl.group(1))
+    if nid.startswith("elite_reanchor_"):
+        return 0
+    if nid.startswith("waste_"):
+        return wasteland_idx
+    return None
+
+
+def _write_lineage_dot(tier_dot_file, nodes, edges, islands=None):
+    """
+    Atomically writes the Graphviz lineage DOT file.
+    When multi-island evolution is active (either `islands` is provided or island-tagged
+    nodes exist), uses `newrank=true` + an invisible chronological generation spine so
+    vertical height strictly mirrors execution order:
+      - Island swimlanes are split cleanly across Tournament epochs (`Era 1`, `Era 2`, ...),
+        preventing any cluster from wrapping around a Tournament node and reversing arrows.
+      - All competing islands point DOWN into each Cross-Island Tournament (`compete`/`winner`).
+      - Each Tournament points DOWN to the Elite winner (`winner -> I0`) and any weakest-branch
+        hybrid re-seed (`sex`).
+      - Legacy single-lineage checkpoints remain compact and flat.
+    """
+    num_islands_hint = len(islands) if (isinstance(islands, list) and len(islands) >= 2) else 4
+    wasteland_idx = num_islands_hint - 1
+
+    parsed_nodes = []
+    island_gens = []
+    for line in nodes:
+        nid = _extract_dot_node_id(line)
+        isl_idx = _classify_dot_node_island(line, wasteland_idx=wasteland_idx)
+        gen_num = _extract_dot_gen(nid)
+        phase = _dot_execution_phase(nid)
+        parsed_nodes.append((line, nid, isl_idx, gen_num, phase))
+        if isl_idx is not None and gen_num >= 0:
+            island_gens.append(gen_num)
+
+    use_island_layout = (isinstance(islands, list) and len(islands) >= 2) or (len(island_gens) > 0)
+
+    dot_tmp_file = f"{tier_dot_file}.tmp"
+    with open(dot_tmp_file, "w") as f:
+        f.write("digraph EvolutionTree {\n")
+        if not use_island_layout:
+            f.write('  node [shape=box, style=filled, fontname="Arial"];\n')
+            if nodes:
+                f.write("\n".join(nodes) + "\n")
+            if edges:
+                f.write("\n".join(edges) + "\n")
+            f.write("}\n")
+        else:
+            f.write('  rankdir=TB;\n')
+            f.write('  newrank=true;\n')
+            f.write('  compound=true;\n')
+            f.write('  splines=true;\n')
+            f.write('  nodesep=0.45;\n')
+            f.write('  ranksep=0.48;\n')
+            f.write('  fontname="Arial";\n')
+            f.write('  node [shape=box, style=filled, fontname="Arial", fontsize=10];\n')
+            f.write('  edge [fontname="Arial", fontsize=9];\n\n')
+
+            # Compact visual legend for islands + sexual recombination + tournament flow
+            f.write('  subgraph cluster_legend {\n')
+            f.write('    label="4-Island & Sexual Recombination Legend";\n')
+            f.write('    style="rounded,filled";\n')
+            f.write('    fillcolor="#fafafa";\n')
+            f.write('    color="#888888";\n')
+            f.write('    fontsize=11;\n')
+            f.write('    "legend_key" [shape=plaintext, style="", fillcolor="none", label=<\n')
+            f.write('      <TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0" CELLPADDING="4">\n')
+            f.write('        <TR><TD COLSPAN="4" BGCOLOR="#eaeaea"><B>Islands (Chronological Swimlanes)</B></TD></TR>\n')
+            f.write('        <TR>\n')
+            f.write('          <TD BGCOLOR="lightgreen">I0: ELITE (Core)</TD>\n')
+            f.write('          <TD BGCOLOR="lightskyblue">I1: BRANCH A (Core)</TD>\n')
+            f.write('          <TD BGCOLOR="khaki">I2: BRANCH B (Core)</TD>\n')
+            f.write('          <TD BGCOLOR="plum">I3: WASTELAND (Mutator)</TD>\n')
+            f.write('        </TR>\n')
+            f.write('        <TR><TD COLSPAN="4" BGCOLOR="#eaeaea"><B>Sexual Recombination, Mutation &amp; Tournament Events</B></TD></TR>\n')
+            f.write('        <TR>\n')
+            f.write('          <TD BGCOLOR="cyan">Hexagon: Sex (domain_block)</TD>\n')
+            f.write('          <TD BGCOLOR="aquamarine">Hexagon: Wasteland Graft</TD>\n')
+            f.write('          <TD BGCOLOR="orange">Orange: Repop / Hybrid Re-Seed</TD>\n')
+            f.write('          <TD BGCOLOR="mediumpurple"><FONT COLOR="white">Double-Oct: Tournament</FONT></TD>\n')
+            f.write('        </TR>\n')
+            f.write('        <TR>\n')
+            f.write('          <TD BGCOLOR="white">Box: Asexual (micro/std/macro)</TD>\n')
+            f.write('          <TD BGCOLOR="lightyellow">Double Gold Border: Vault Peak</TD>\n')
+            f.write('          <TD BGCOLOR="lightcoral">Red: Stagnation Rollback</TD>\n')
+            f.write('          <TD BGCOLOR="white"><FONT COLOR="dodgerblue3">--&gt; sex</FONT> | <FONT COLOR="darkmagenta">--&gt; graft</FONT> | <FONT COLOR="indigo">=&gt; winner</FONT> | <FONT COLOR="darkorange3">=&gt; repop</FONT></TD>\n')
+            f.write('        </TR>\n')
+            f.write('      </TABLE>\n')
+            f.write('    >];\n')
+            f.write('  }\n\n')
+
+            isl_start_gen = min(island_gens) if island_gens else None
+
+            # Identify multi-island Cross-Island Tournament nodes (phase == 1, gen >= isl_start_gen)
+            tourney_nodes = []
+            if isl_start_gen is not None:
+                for _, nid, isl_idx, gen_num, phase in parsed_nodes:
+                    if isl_idx is None and phase == 1 and gen_num >= isl_start_gen:
+                        tourney_nodes.append((gen_num, nid))
+            tourney_nodes.sort()
+            tourney_gens = [g for g, _ in tourney_nodes]
+            tourney_nids = {nid for _, nid in tourney_nodes}
+
+            def _node_epoch(gen_num, phase):
+                ep = 0
+                for tg in tourney_gens:
+                    if gen_num > tg or (gen_num == tg and phase >= 2):
+                        ep += 1
+                return ep
+
+            global_nodes = []
+            epoch_clusters = {}  # (epoch, isl_idx) -> [node_lines]
+            rank_groups = {}     # (gen_num, phase) -> [nid]
+            island_indices_seen = set()
+
+            for line, nid, isl_idx, gen_num, phase in parsed_nodes:
+                if isl_start_gen is not None and gen_num >= isl_start_gen and nid is not None:
+                    rank_groups.setdefault((gen_num, phase), []).append(nid)
+                if isl_idx is None:
+                    global_nodes.append(line)
+                else:
+                    island_indices_seen.add(isl_idx)
+                    ep = _node_epoch(gen_num, phase) if (gen_num >= 0 and tourney_gens) else 0
+                    epoch_clusters.setdefault((ep, isl_idx), []).append(line)
+
+            # Top-level legacy trunk & global tournament nodes
+            if global_nodes:
+                f.write("  // Ancestral Single-Lineage Trunk & Global Tournaments\n")
+                for line in global_nodes:
+                    f.write(f"  {line}\n")
+                f.write("\n")
+
+            # Per-island visual swimlane clusters (split cleanly across Tournament epochs)
+            role_by_idx = {}
+            if isinstance(islands, list):
+                for isl in islands:
+                    if isinstance(isl, dict) and 'id' in isl:
+                        role_by_idx[int(isl['id'])] = str(isl.get('role', ''))
+
+            for ep, k in sorted(epoch_clusters.keys()):
+                role = role_by_idx.get(k, '')
+                if not role:
+                    if k == 0:
+                        role = 'elite'
+                    elif k == wasteland_idx:
+                        role = 'wasteland'
+                    elif k == 1:
+                        role = 'branch_a'
+                    elif k == 2:
+                        role = 'branch_b'
+                    else:
+                        role = f'branch_{chr(ord("a") + max(0, k - 1))}'
+
+                title_suffix, bg_hex, border_hex = _ISLAND_CLUSTER_STYLE.get(
+                    role,
+                    (f'{role.upper()} (Core Source)', '#f4f6f8', '#546e7a')
+                )
+                era_label = f" (Era {ep + 1})" if len(tourney_gens) > 0 else ""
+                cluster_name = f"cluster_island_{k}" if ep == 0 else f"cluster_e{ep}_island_{k}"
+                f.write(f'  subgraph {cluster_name} {{\n')
+                f.write(f'    label="Island {k}: {title_suffix}{era_label}";\n')
+                f.write('    style="rounded,filled";\n')
+                f.write(f'    fillcolor="{bg_hex}";\n')
+                f.write(f'    color="{border_hex}";\n')
+                f.write('    penwidth=1.5;\n')
+                f.write('    fontsize=12;\n')
+                for line in epoch_clusters[(ep, k)]:
+                    f.write(f'    {line}\n')
+                f.write('  }\n\n')
+
+            # Chronological invisible timeline spine enforcing execution-order vertical rank
+            if len(rank_groups) >= 2:
+                f.write("  // Chronological Execution-Order Timeline Spine\n")
+                sorted_keys = sorted(rank_groups.keys())
+                spine_ids = [f"_rank_t_{idx}" for idx in range(len(sorted_keys))]
+                for sid in spine_ids:
+                    f.write(f'  "{sid}" [label="", shape=point, width=0.01, height=0.01, style=invis];\n')
+                for idx in range(len(spine_ids) - 1):
+                    f.write(f'  "{spine_ids[idx]}" -> "{spine_ids[idx + 1]}" [style=invis, weight=100];\n')
+                for idx, key in enumerate(sorted_keys):
+                    members = " ".join(f'"{nid}";' for nid in rank_groups[key])
+                    f.write(f'  {{ rank=same; "{spine_ids[idx]}"; {members} }}\n')
+                f.write("\n")
+
+            # Normalize edges around Cross-Island Tournaments so competitors always point DOWN into
+            # the tournament and the tournament always points DOWN to its winner & branch re-seed.
+            nid_to_island = {nid: isl_idx for _, nid, isl_idx, _, _ in parsed_nodes if nid is not None}
+            normalized_edges = []
+            existing_islands_to_tourney = {t_nid: set() for _, t_nid in tourney_nodes}
+            for e in edges:
+                m_e = _DOT_EDGE_RE.match(e)
+                if not m_e or not tourney_nids:
+                    normalized_edges.append(e)
+                    continue
+                src, dst, rest = m_e.group(1), m_e.group(2), m_e.group(3)
+                if dst in tourney_nids:
+                    src_isl = nid_to_island.get(src)
+                    if src_isl is not None:
+                        existing_islands_to_tourney[dst].add(src_isl)
+                    rest_clean = re.sub(r',?\s*constraint=false', '', rest)
+                    if 'label=' not in rest_clean:
+                        rest_clean = ' [label="compete", style=dashed, color="mediumpurple3", fontcolor="mediumpurple3", penwidth=1.2];'
+                    normalized_edges.append(f'"{src}" -> "{dst}"{rest_clean}')
+                elif src in tourney_nids:
+                    rest_clean = re.sub(r',?\s*constraint=false', '', rest)
+                    if 'label=' not in rest_clean and (dst.startswith("champ_i0_") or dst.startswith("doom_winner_")):
+                        rest_clean = ' [label="winner -> I0", style=bold, color="indigo", fontcolor="indigo", penwidth=2.2];'
+                    normalized_edges.append(f'"{src}" -> "{dst}"{rest_clean}')
+                else:
+                    normalized_edges.append(e)
+
+            # Backfill missing competitor edges for historical pre-patch Tournament nodes (at most 1 per island)
+            all_island_ks = sorted(island_indices_seen)
+            for t_gen, t_nid in tourney_nodes:
+                for k in all_island_ks:
+                    if k in existing_islands_to_tourney[t_nid]:
+                        continue
+                    cands = [
+                        (gen_num, nid)
+                        for _, nid, isl_idx, gen_num, _ in parsed_nodes
+                        if isl_idx == k and 0 <= gen_num < t_gen and nid and not nid.startswith("stag_")
+                    ]
+                    if cands:
+                        latest_nid = max(cands)[1]
+                        normalized_edges.append(
+                            f'"{latest_nid}" -> "{t_nid}" [label="compete", style=dashed, color="mediumpurple3", fontcolor="mediumpurple3", penwidth=1.2];'
+                        )
+
+            # All lineage, mating, grafting, tournament, repopulation, and rollback edges
+            if normalized_edges:
+                f.write("  // Lineage, Sexual Recombination, Graft, Tournament & Migration Edges\n")
+                for line in normalized_edges:
+                    f.write(f"  {line}\n")
+            f.write("}\n")
+    os.replace(dot_tmp_file, tier_dot_file)
+
+
 def save_and_log_state(
     generation,
     best_score,
@@ -350,6 +630,8 @@ def save_and_log_state(
     doom_counter=0,
     rollback_count=0,
     lineage_age=0,
+    islands=None,
+    island_wave_idx=0,
 ):
     """
     Saves the DNA, the visual Graphviz tree, and full session memory atomically.
@@ -367,15 +649,8 @@ def save_and_log_state(
     tier_state_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_state.pkl")
     tier_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_best.npz")
 
-    # 1. Update Graphviz visual tree atomically
-    dot_tmp_file = f"{tier_dot_file}.tmp"
-    with open(dot_tmp_file, "w") as f:
-        f.write("digraph EvolutionTree {\n")
-        f.write('  node [shape=box, style=filled, fontname="Arial"];\n')
-        f.write("\n".join(nodes) + "\n")
-        f.write("\n".join(edges) + "\n")
-        f.write("}\n")
-    os.replace(dot_tmp_file, tier_dot_file)
+    # 1. Update Graphviz visual tree atomically (with island swimlanes & sexual recombination legend)
+    _write_lineage_dot(tier_dot_file, nodes, edges, islands=islands)
 
     # 2. Serialize evolutionary memory state (separating active search from earned vault)
     target_score_to_save = int(local_target_score if local_target_score is not None else best_score)
@@ -386,7 +661,7 @@ def save_and_log_state(
         'best_score': local_best_to_save,
         'local_target_score': target_score_to_save,
         'stagnation_counter': stag_counter,
-        'ancestry_stack': ancestry,
+        'ancestry_stack': list(ancestry),
         'current_node_id': node_id,
         'dot_nodes': nodes,
         'dot_edges': edges,
@@ -399,6 +674,9 @@ def save_and_log_state(
         'rollback_count': int(rollback_count),
         'lineage_age': int(lineage_age),
     }
+    if islands is not None:
+        state['islands'] = islands
+        state['island_wave_idx'] = int(island_wave_idx)
 
     state_tmp_file = f"{tier_state_file}.tmp"
     with open(state_tmp_file, "wb") as f:
@@ -499,17 +777,36 @@ def _parse_legacy_dot_scores(dot_nodes):
 
 
 def _upgrade_stack(ancestry_stack, blueprint, expected_len):
-    """Upgrades compatible ancestor DNA vectors in-place to the active blueprint length."""
+    """Upgrades compatible ancestor DNA vectors to the active blueprint length without mutating aliased lists."""
     valid_stack = []
-    for idx in range(len(ancestry_stack)):
-        entry = ancestry_stack[idx]
-        ancestry_stack[idx] = None  # Release reference so GC can reclaim old array immediately
+    for entry in ancestry_stack:
+        if entry is None:
+            continue
         anc_dna = _upgrade_physio_tail_if_compatible(entry[0], blueprint, expected_len)
         if isinstance(anc_dna, np.ndarray) and len(anc_dna) == expected_len:
             valid_stack.append((anc_dna,) + tuple(entry[1:]))
     if len(valid_stack) != len(ancestry_stack):
         print(f"🧹 Purged {len(ancestry_stack) - len(valid_stack)} legacy ancestors with schema mismatches.")
     return valid_stack
+
+
+def _upgrade_islands(islands, blueprint, expected_len):
+    """Upgrades serialized island DNA vectors and per-island ancestry stacks to active blueprint length."""
+    if not isinstance(islands, list):
+        return None
+    upgraded_islands = []
+    for isl in islands:
+        if not isinstance(isl, dict) or 'dna' not in isl:
+            return None
+        isl_copy = dict(isl)
+        isl_dna = _upgrade_physio_tail_if_compatible(isl_copy['dna'], blueprint, expected_len)
+        if not isinstance(isl_dna, np.ndarray) or len(isl_dna) != expected_len:
+            return None
+        isl_copy['dna'] = isl_dna.copy()
+        if 'ancestry_stack' in isl_copy and isinstance(isl_copy['ancestry_stack'], list):
+            isl_copy['ancestry_stack'] = _upgrade_stack(isl_copy['ancestry_stack'], blueprint, expected_len)
+        upgraded_islands.append(isl_copy)
+    return upgraded_islands
 
 
 def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, seed=None, return_dict=False):
@@ -522,6 +819,8 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
     doom_counter = 0
     rollback_count = 0
     lineage_age = 0
+    islands = None
+    island_wave_idx = 0
     if seed is None:
         seed = getattr(curriculum, 'seed', getattr(blueprint, 'topology_seed', getattr(blueprint, 'seed', None)))
 
@@ -564,6 +863,10 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             raise KeyError("Species blueprint schema mismatch")
 
         ancestry_stack = _upgrade_stack(ancestry_stack, blueprint, len(expected_dna))
+        raw_islands = state.get('islands', None)
+        if isinstance(raw_islands, list):
+            islands = _upgrade_islands(raw_islands, blueprint, len(expected_dna))
+            island_wave_idx = int(state.get('island_wave_idx', 0))
 
         # 3. Restore modern vs. legacy state, guarding against unearned inherited hurdles in .npz
         has_modern_ceiling = ('absolute_ceiling_score' in state and state['absolute_ceiling_score'] is not None)
@@ -628,9 +931,10 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
                 absolute_ceiling_score = npz_time
                 absolute_best_dna = npz_dna.copy()
 
+        isl_suffix = f" | Islands: {len(islands)}" if islands is not None else ""
         print(
             f"Resuming Tier {tier} Session! Gen {generation} | Node: {current_node_id} | "
-            f"Target: {local_target_score} | Earned Peak: {absolute_ceiling_score} | Seed: {seed}"
+            f"Target: {local_target_score} | Earned Peak: {absolute_ceiling_score} | Seed: {seed}{isl_suffix}"
         )
 
     except (FileNotFoundError, KeyError):
@@ -722,6 +1026,8 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             'doom_counter': doom_counter,
             'rollback_count': rollback_count,
             'lineage_age': lineage_age,
+            'islands': islands,
+            'island_wave_idx': island_wave_idx,
         }
 
     return (

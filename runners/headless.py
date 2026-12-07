@@ -13,7 +13,7 @@ import fcntl
 from systems.evolution_engine import UniversalEvolutionEngine
 from systems.state_manager import save_and_log_state, load_or_initialize_state, resolve_lineage_seed
 from systems.simulator import WormEnvironment
-from core.genetics import generate_dna, mutate_dna
+from core.genetics import generate_dna, mutate_dna, crossover_dna
 from models.organism import OrganismBlueprint
 from core.curriculum import Curriculum
 from models.environment import EnvironmentBlueprint
@@ -40,6 +40,7 @@ parser.add_argument('--species', type=str, default="species_org_v11.json", help=
 parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
 parser.add_argument('--screen-seeds', type=int, default=None, help="Audit N random seeds for Tier 0 viability and report leaderboard.")
 parser.add_argument('--telemetry', action="store_true", help="Enable diagnostic telemetry logging.")
+parser.add_argument('--islands', type=int, default=4, help="Number of evolutionary islands (default: 4; set 1 for legacy single-lineage mode).")
 args, _ = parser.parse_known_args()
 TARGET_TIER = args.tier
 ENABLE_TELEMETRY = args.telemetry
@@ -121,8 +122,11 @@ def confirm_evaluate_wrapper(dna, life_seeds=None):
         return evaluate_wrapper(dna, num_lives=len(life_seeds), trim=1, life_seeds=life_seeds)
     return evaluate_wrapper(dna, num_lives=15, trim=1)
 
-def mutate_wrapper(dna):
-    return mutate_dna(dna, blueprint, curriculum, TARGET_TIER)
+def mutate_wrapper(dna, scale="standard"):
+    return mutate_dna(dna, blueprint, curriculum, TARGET_TIER, scale=scale)
+
+def crossover_wrapper(dna_a, dna_b, mode="domain_block"):
+    return crossover_dna(dna_a, dna_b, blueprint, curriculum, TARGET_TIER, mode=mode)
 
 def load_wrapper():
     return load_or_initialize_state(
@@ -147,6 +151,8 @@ def save_wrapper(state):
         doom_counter=state.get('doom_counter', 0),
         rollback_count=state.get('rollback_count', 0),
         lineage_age=state.get('lineage_age', 0),
+        islands=state.get('islands'),
+        island_wave_idx=state.get('island_wave_idx', 0),
     )
     current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
     batch_best = state.get('batch_best_score', state['local_target_score'])
@@ -169,6 +175,8 @@ if __name__ == '__main__':
         hero_threshold=active_tier.hero_threshold,
         score_threshold=curriculum.get_tier(TARGET_TIER).score_threshold,
         confirm_evaluate_fn=confirm_evaluate_wrapper,
-        calibrate_initial_hurdle=True
+        calibrate_initial_hurdle=True,
+        crossover_fn=crossover_wrapper,
+        num_islands=args.islands,
     )
     engine.run()
