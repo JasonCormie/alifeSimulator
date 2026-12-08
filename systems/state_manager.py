@@ -632,6 +632,7 @@ def save_and_log_state(
     lineage_age=0,
     islands=None,
     island_wave_idx=0,
+    force_vault_overwrite=False,
 ):
     """
     Saves the DNA, the visual Graphviz tree, and full session memory atomically.
@@ -691,7 +692,7 @@ def save_and_log_state(
         champ_score_to_save = int(best_score)
         champ_dna_to_save = dna
 
-    if os.path.exists(tier_save_file) and champ_score_to_save > 0:
+    if not force_vault_overwrite and os.path.exists(tier_save_file) and champ_score_to_save > 0:
         try:
             with np.load(tier_save_file) as prev_npz:
                 prev_best_time = int(prev_npz['time']) if 'time' in prev_npz else 0

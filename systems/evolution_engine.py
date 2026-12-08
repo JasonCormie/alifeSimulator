@@ -39,7 +39,7 @@ class UniversalEvolutionEngine:
                  population_size=None, fitness_baseline=200, base_patience=10, 
                  max_doom_patience=1000, hero_threshold=None, score_threshold=0,
                  confirm_evaluate_fn=None, calibrate_initial_hurdle=True,
-                 crossover_fn=None, num_islands=1):
+                 crossover_fn=None, num_islands=1, tournament_lives=50):
         # Injected Domain Functions
         self.evaluate_fn = evaluate_fn
         self.mutate_fn = mutate_fn
@@ -49,6 +49,7 @@ class UniversalEvolutionEngine:
         self.calibrate_initial_hurdle = calibrate_initial_hurdle
         self.crossover_fn = crossover_fn
         self.num_islands = max(1, int(num_islands or 1))
+        self.tournament_lives = max(1, int(tournament_lives or 50))
         
         # Engine Hyperparameters (saturates 100% of logical CPU cores by default)
         self.population_size = population_size or max(1, mp.cpu_count())
@@ -340,7 +341,7 @@ class UniversalEvolutionEngine:
         )
         wave_idx = int(state.get('island_wave_idx', 0))
 
-        def persist_island_state(batch_best=None):
+        def persist_island_state(batch_best=None, force_vault_overwrite=False):
             elite = islands[0]
             payload = {
                 'generation': generation,
@@ -361,6 +362,7 @@ class UniversalEvolutionEngine:
                 'lineage_age': elite['age'],
                 'islands': islands,
                 'island_wave_idx': wave_idx,
+                'force_vault_overwrite': bool(force_vault_overwrite),
             }
             if batch_best is not None:
                 payload['batch_best_score'] = batch_best
@@ -895,10 +897,11 @@ class UniversalEvolutionEngine:
                         pool.shutdown(wait=False, cancel_futures=True)
                         sys.exit(0)
 
-                    print(f"Gen {generation} | 💀 GLOBAL DOOMSDAY. Failed to beat Absolute {absolute_ceiling_score}. Running Cross-Island Tournament...")
-
                     recal_eval = self.confirm_evaluate_fn if self.confirm_evaluate_fn is not None else self.evaluate_fn
                     recal_supports_crn = _supports_life_seeds(recal_eval)
+                    n_recal = self.tournament_lives if (recal_supports_crn and self.confirm_evaluate_fn is not None) else 5
+
+                    print(f"Gen {generation} | 💀 GLOBAL DOOMSDAY. Failed to beat Absolute {absolute_ceiling_score}. Running {n_recal}-Life Cross-Island Tournament...")
 
                     # Deduplicate identical genomes across [vault] + islands for efficiency
                     candidates = [("vault", -1, absolute_best_dna)] + [
@@ -918,7 +921,6 @@ class UniversalEvolutionEngine:
                         cand_to_unique.append(match_idx)
 
                     if recal_supports_crn:
-                        n_recal = 15 if self.confirm_evaluate_fn is not None else 5
                         recal_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=n_recal))
                         unique_scores = list(pool.map(
                             lambda d: int(recal_eval(d, life_seeds=recal_seeds)),
@@ -932,12 +934,24 @@ class UniversalEvolutionEngine:
                     for (lbl, cid, _), sc in zip(candidates, cand_scores):
                         tourney_by_id[cid] = sc
 
+                    vault_fresh = tourney_by_id.get(-1, 0)
                     best_c_idx = int(np.argmax(cand_scores))
                     winner_label, winner_cid, winner_dna = candidates[best_c_idx]
                     winner_fresh = cand_scores[best_c_idx]
 
-                    if winner_fresh > absolute_ceiling_score:
-                        absolute_ceiling_score = winner_fresh
+                    vault_replaced = False
+                    if winner_cid != -1 and winner_fresh > vault_fresh:
+                        old_ceiling = absolute_ceiling_score
+                        absolute_ceiling_score = int(winner_fresh)
+                        absolute_best_dna = winner_dna.copy()
+                        vault_replaced = True
+                        print(
+                            f"Gen {generation} | 👑 VAULT REPLACED BY TOURNAMENT WINNER [{winner_label}]! "
+                            f"Head-to-Head ({n_recal} lives): {winner_fresh} vs Old Vault {vault_fresh} "
+                            f"(Ceiling: {old_ceiling} -> {absolute_ceiling_score})"
+                        )
+                    elif winner_fresh > absolute_ceiling_score:
+                        absolute_ceiling_score = int(winner_fresh)
                         absolute_best_dna = winner_dna.copy()
 
                     elite = islands[0]
@@ -1053,7 +1067,7 @@ class UniversalEvolutionEngine:
                         )
 
                     doom_counter = 0
-                    persist_island_state()
+                    persist_island_state(force_vault_overwrite=vault_replaced)
 
                 generation += batch_size
                 island['age'] += batch_size

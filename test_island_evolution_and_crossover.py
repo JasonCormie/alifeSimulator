@@ -631,6 +631,12 @@ def test_global_doomsday_cross_island_tournament():
     state['doom_counter'] = 99  # Next non-ceiling wave exceeds max_doom_patience=100
 
     saved = []
+    tourney_seed_lengths = []
+
+    def confirm_fn(dna, life_seeds=None):
+        if life_seeds is not None:
+            tourney_seed_lengths.append(len(life_seeds))
+        return int(dna[0])
 
     def save_fn(payload):
         saved.append(payload)
@@ -646,7 +652,7 @@ def test_global_doomsday_cross_island_tournament():
         fitness_baseline=200,
         base_patience=500,
         max_doom_patience=100,
-        confirm_evaluate_fn=lambda dna, life_seeds=None: int(dna[0]),
+        confirm_evaluate_fn=confirm_fn,
         calibrate_initial_hurdle=False,
         crossover_fn=lambda a, b, mode="domain_block": np.array([5000.0, 999.0]),
         num_islands=4,
@@ -658,6 +664,9 @@ def test_global_doomsday_cross_island_tournament():
         pass
 
     assert len(saved) > 0
+    assert tourney_seed_lengths and all(n == 50 for n in tourney_seed_lengths), (
+        f"Expected 50-life Cross-Island Tournament, got seed lengths: {tourney_seed_lengths}"
+    )
     res = saved[-1]
     assert res['absolute_ceiling_score'] == 18000, f"Expected Vault updated to Branch B 18000, got {res['absolute_ceiling_score']}"
     assert res['islands'][0]['dna'][1] == 3.0, "Elite not anchored to tournament winner (Branch B)!"
@@ -889,6 +898,118 @@ def test_lineage_dot_islands_and_sex_rendering():
     print("  PASS")
 
 
+def test_tournament_dethrones_stale_high_ceiling_vault():
+    print("Running test_tournament_dethrones_stale_high_ceiling_vault...")
+    # Stale Vault holds inflated 15-life peak ceiling=20586, but its real 50-life score is 12400.
+    # I2:BR_B beats it head-to-head on the 50-life tournament at 14100 (< 20586, > 12400).
+    # Verify BOTH engine state AND tier_3_best.npz on disk are replaced with I2:BR_B at 14100!
+    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    curr = Curriculum(blueprint=bp, seed=256087)
+    target_tier = 3
+
+    vault_dna = generate_dna(bp, curr, target_tier, seed=256087)
+    i2_dna = mutate_dna(vault_dna, bp, curr, target_tier, scale="macro")
+    i0_dna = mutate_dna(vault_dna, bp, curr, target_tier, scale="micro")
+    i1_dna = mutate_dna(vault_dna, bp, curr, target_tier, scale="standard")
+    i3_dna = mutate_dna(vault_dna, bp, curr, target_tier, scale="wasteland")
+
+    # Tag slot 0 of physio or compare via identity lookup
+    def score_dna(dna):
+        if np.array_equal(dna, i2_dna):
+            return 14100
+        if np.array_equal(dna, vault_dna):
+            return 12400
+        if np.array_equal(dna, i0_dna):
+            return 12000
+        if np.array_equal(dna, i1_dna):
+            return 11500
+        if np.array_equal(dna, i3_dna):
+            return 11000
+        return 5000
+
+    orig_dir = state_manager.CHAMPIONS_DIR
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_manager.CHAMPIONS_DIR = tmpdir
+            # Seed disk .npz with inflated stale Vault peak=20586
+            islands = [
+                {'id': 0, 'role': 'elite', 'dna': i0_dna, 'local_target_score': 15000, 'local_best_score': 15000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'champ_i0_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(i0_dna.copy(), 'champ_i0_100', 0.0, 15000, 15000, 0)]},
+                {'id': 1, 'role': 'branch_a', 'dna': i1_dna, 'local_target_score': 14500, 'local_best_score': 14500, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'champ_i1_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(i1_dna.copy(), 'champ_i1_100', 0.0, 14500, 14500, 0)]},
+                {'id': 2, 'role': 'branch_b', 'dna': i2_dna, 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'champ_i2_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(i2_dna.copy(), 'champ_i2_100', 0.0, 14000, 14000, 0)]},
+                {'id': 3, 'role': 'wasteland', 'dna': i3_dna, 'local_target_score': 11000, 'local_best_score': 11000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'waste_i3_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+            ]
+            state_manager.save_and_log_state(
+                generation=500, best_score=15000, stag_counter=0.0,
+                ancestry=islands[0]['ancestry_stack'], node_id='champ_i0_100',
+                nodes=['"champ_i0_100" [label="Gen 100\\nScore 15000", fillcolor="lightgreen"];'],
+                edges=[], dna=i0_dna, lineage_total=0.0, lineage_count=0, tier=target_tier,
+                local_target_score=15000, seed=256087,
+                absolute_best_dna=vault_dna, absolute_ceiling_score=20586,
+                local_best_score=15000, doom_counter=99, rollback_count=0, lineage_age=0,
+                islands=islands, island_wave_idx=0,
+            )
+
+            def load_fn():
+                return state_manager.load_or_initialize_state(
+                    lambda: generate_dna(bp, curr, target_tier, seed=256087),
+                    bp, curr, target_tier, seed=256087, return_dict=True
+                )
+
+            def save_fn(payload):
+                state_manager.save_and_log_state(
+                    payload['generation'], payload['local_target_score'], payload['local_stagnation_counter'],
+                    payload['ancestry_stack'], payload['current_node_id'], payload['dot_nodes'],
+                    payload['dot_edges'], payload['best_dna'], payload['lineage_total'],
+                    payload['lineage_count'], target_tier,
+                    seed=256087,
+                    absolute_best_dna=payload.get('absolute_best_dna'),
+                    absolute_ceiling_score=payload.get('absolute_ceiling_score'),
+                    local_best_score=payload.get('local_best_score'),
+                    doom_counter=payload.get('doom_counter', 0),
+                    rollback_count=payload.get('rollback_count', 0),
+                    lineage_age=payload.get('lineage_age', 0),
+                    islands=payload.get('islands'),
+                    island_wave_idx=payload.get('island_wave_idx', 0),
+                    force_vault_overwrite=payload.get('force_vault_overwrite', False),
+                )
+                if payload['islands'][0]['node_id'].startswith('doom_'):
+                    raise _StopTest()
+
+            engine = UniversalEvolutionEngine(
+                evaluate_fn=lambda d, life_seeds=None: score_dna(d),
+                mutate_fn=lambda d, scale="standard": np.zeros_like(d),
+                load_state_fn=load_fn,
+                save_state_fn=save_fn,
+                population_size=4,
+                fitness_baseline=200,
+                base_patience=500,
+                max_doom_patience=100,
+                confirm_evaluate_fn=lambda d, life_seeds=None: score_dna(d),
+                calibrate_initial_hurdle=False,
+                crossover_fn=lambda a, b, mode="domain_block": np.zeros_like(a),
+                num_islands=4,
+                tournament_lives=50,
+            )
+            try:
+                engine.run()
+            except _StopTest:
+                pass
+
+            # Verify .npz on disk AND reloaded state both hold I2:BR_B at 14100 (dethroned stale 20586 Vault!)
+            reloaded = load_fn()
+            assert reloaded['absolute_ceiling_score'] == 14100, (
+                f"Expected stale 20586 Vault replaced with 14100, got {reloaded['absolute_ceiling_score']}"
+            )
+            assert np.array_equal(reloaded['absolute_best_dna'], i2_dna), (
+                "Reloaded tier_3_best.npz did NOT contain Tournament winner I2:BR_B DNA!"
+            )
+    finally:
+        state_manager.CHAMPIONS_DIR = orig_dir
+
+    print("  Stale 20586 Vault dethroned on disk & in state by 50-life winner I2:BR_B (14100 vs 12400)")
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_multiscale_mutation_scaling_and_masks()
     test_domain_block_and_wasteland_graft_crossover()
@@ -898,4 +1019,5 @@ if __name__ == "__main__":
     test_global_doomsday_cross_island_tournament()
     test_state_manager_islands_roundtrip()
     test_lineage_dot_islands_and_sex_rendering()
-    print("\nALL 8 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")
+    test_tournament_dethrones_stale_high_ceiling_vault()
+    print("\nALL 9 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")

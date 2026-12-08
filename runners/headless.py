@@ -117,9 +117,10 @@ def evaluate_wrapper(dna, num_lives=5, trim=1, life_seeds=None):
     return trimmed_mean_score(scores, trim=trim)
 
 def confirm_evaluate_wrapper(dna, life_seeds=None):
-    """High-confidence 15-life trimmed-mean confirmation panel (middle 13 lives) with optional CRN life_seeds."""
+    """High-confidence trimmed-mean confirmation panel (15 lives normally, 50 lives in Cross-Island Tournaments)."""
     if life_seeds is not None:
-        return evaluate_wrapper(dna, num_lives=len(life_seeds), trim=1, life_seeds=life_seeds)
+        trim = 2 if len(life_seeds) >= 40 else 1
+        return evaluate_wrapper(dna, num_lives=len(life_seeds), trim=trim, life_seeds=life_seeds)
     return evaluate_wrapper(dna, num_lives=15, trim=1)
 
 def mutate_wrapper(dna, scale="standard"):
@@ -153,6 +154,7 @@ def save_wrapper(state):
         lineage_age=state.get('lineage_age', 0),
         islands=state.get('islands'),
         island_wave_idx=state.get('island_wave_idx', 0),
+        force_vault_overwrite=state.get('force_vault_overwrite', False),
     )
     current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
     batch_best = state.get('batch_best_score', state['local_target_score'])
