@@ -156,11 +156,22 @@ def save_wrapper(state):
         island_wave_idx=state.get('island_wave_idx', 0),
         force_vault_overwrite=state.get('force_vault_overwrite', False),
     )
-    current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
-    batch_best = state.get('batch_best_score', state['local_target_score'])
     os.makedirs("history", exist_ok=True)
-    with open(os.path.join("history", f"history_tier_{TARGET_TIER}.csv"), "a") as f:
-        f.write(f"{state['generation']},{batch_best},{state['local_target_score']},{current_avg}\n")
+    csv_path = os.path.join("history", f"history_tier_{TARGET_TIER}.csv")
+    if state.get('islands') is not None:
+        ev_isl = state.get('event_island_id', 0)
+        ev_target = state.get('event_target_score', state['local_target_score'])
+        ev_avg = state.get('event_lineage_avg', 0)
+        ev_op = str(state.get('event_op', 'save')).replace(',', ';')
+        batch_best = state.get('batch_best_score', ev_target)
+        ceiling = state.get('absolute_ceiling_score', 0) or 0
+        with open(csv_path, "a") as f:
+            f.write(f"{state['generation']},{batch_best},{ev_target},{ev_avg},{ev_isl},{ev_op},{ceiling}\n")
+    else:
+        current_avg = int(state['lineage_total'] / state['lineage_count']) if state['lineage_count'] > 0 else 0
+        batch_best = state.get('batch_best_score', state['local_target_score'])
+        with open(csv_path, "a") as f:
+            f.write(f"{state['generation']},{batch_best},{state['local_target_score']},{current_avg}\n")
 
 if __name__ == '__main__':
     mp.freeze_support()

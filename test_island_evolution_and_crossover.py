@@ -1010,6 +1010,110 @@ def test_tournament_dethrones_stale_high_ceiling_vault():
     print("  PASS")
 
 
+def test_50_life_vault_replacement_confirmation():
+    print("Running test_50_life_vault_replacement_confirmation...")
+    # Case 1: Child rolls 18000 on 5-life & 15-life (> ceiling 14100), but on the 50-life Vault
+    # panel scores 12400 vs Vault 13800 -> MUST reject Vault overwrite while allowing normal local promotion!
+    vault_dna = np.array([13800.0, 0.0], dtype=np.float64)
+    fluke_dna = np.array([18000.0, 1.0], dtype=np.float64)
+    real_dna = np.array([15200.0, 2.0], dtype=np.float64)
+
+    def _make_state():
+        st = _make_legacy_state(vault_dna, target=14000, ceiling=14100)
+        st['islands'] = [
+            {'id': 0, 'role': 'elite', 'dna': vault_dna.copy(), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'elite_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'elite_0', 0.0, 14000, 14000, 0)]},
+            {'id': 1, 'role': 'branch_a', 'dna': vault_dna.copy(), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'br_a_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'br_a_0', 0.0, 14000, 14000, 0)]},
+            {'id': 2, 'role': 'branch_b', 'dna': vault_dna.copy(), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'br_b_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'br_b_0', 0.0, 14000, 14000, 0)]},
+            {'id': 3, 'role': 'wasteland', 'dna': vault_dna.copy(), 'local_target_score': 10000, 'local_best_score': 10000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'waste_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+        ]
+        st['island_wave_idx'] = 0
+        return st
+
+    seen_lens_1 = []
+    saved_1 = []
+
+    def confirm_fluke(dna, life_seeds=None):
+        if life_seeds is not None:
+            seen_lens_1.append(len(life_seeds))
+            if len(life_seeds) == 50:
+                return 12400 if dna[1] == 1.0 else 13800
+        return int(dna[0])
+
+    def save_1(payload):
+        saved_1.append(payload)
+        raise _StopTest()
+
+    eng1 = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        mutate_fn=lambda d, scale="standard": fluke_dna.copy(),
+        load_state_fn=_make_state,
+        save_state_fn=save_1,
+        population_size=4,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=50000,
+        confirm_evaluate_fn=confirm_fluke,
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": fluke_dna.copy(),
+        num_islands=4,
+        vault_confirm_lives=50,
+    )
+    try:
+        eng1.run()
+    except _StopTest:
+        pass
+
+    assert 15 in seen_lens_1 and 50 in seen_lens_1, f"Expected both 15-life and 50-life confirm panels: {seen_lens_1}"
+    assert saved_1[-1]['absolute_ceiling_score'] == 14100, "Fluke overwrote Vault ceiling!"
+    assert np.array_equal(saved_1[-1]['absolute_best_dna'], vault_dna), "Fluke overwrote Vault DNA!"
+    assert np.array_equal(saved_1[-1]['islands'][0]['dna'], fluke_dna), "Local promotion should still succeed on 15-life pass"
+
+    # Case 2: Genuine champion rolls 18000 on 5-life & 15-life, and 15200 vs Vault 13800 on 50-life panel
+    # -> MUST replace Vault AND record its verified 50-life score (15200), NOT inflated 15-life 18000!
+    seen_lens_2 = []
+    saved_2 = []
+
+    def confirm_real(dna, life_seeds=None):
+        if life_seeds is not None:
+            seen_lens_2.append(len(life_seeds))
+            if len(life_seeds) == 50:
+                return 15200 if dna[1] == 2.0 else 13800
+            return 18000 if dna[1] == 2.0 else 13800
+        return int(dna[0])
+
+    def save_2(payload):
+        saved_2.append(payload)
+        raise _StopTest()
+
+    eng2 = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: 18000 if d[1] == 2.0 else 13800,
+        mutate_fn=lambda d, scale="standard": real_dna.copy(),
+        load_state_fn=_make_state,
+        save_state_fn=save_2,
+        population_size=4,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=50000,
+        confirm_evaluate_fn=confirm_real,
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": real_dna.copy(),
+        num_islands=4,
+        vault_confirm_lives=50,
+    )
+    try:
+        eng2.run()
+    except _StopTest:
+        pass
+
+    assert 15 in seen_lens_2 and 50 in seen_lens_2, f"Expected both 15-life and 50-life confirm panels: {seen_lens_2}"
+    assert saved_2[-1]['absolute_ceiling_score'] == 15200, (
+        f"Expected Vault ceiling set to 50-life verified 15200, got {saved_2[-1]['absolute_ceiling_score']}"
+    )
+    assert np.array_equal(saved_2[-1]['absolute_best_dna'], real_dna), "Real 50-life winner did not replace Vault DNA!"
+    print("  2-stage 15-life -> 50-life Vault confirmation verified (fluke rejected, real winner recorded at 50-life score)")
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_multiscale_mutation_scaling_and_masks()
     test_domain_block_and_wasteland_graft_crossover()
@@ -1020,4 +1124,5 @@ if __name__ == "__main__":
     test_state_manager_islands_roundtrip()
     test_lineage_dot_islands_and_sex_rendering()
     test_tournament_dethrones_stale_high_ceiling_vault()
-    print("\nALL 9 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")
+    test_50_life_vault_replacement_confirmation()
+    print("\nALL 10 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")
