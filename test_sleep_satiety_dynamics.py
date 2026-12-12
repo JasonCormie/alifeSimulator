@@ -383,7 +383,7 @@ def test_satiety_peptide_decomposition():
     print(f"  Ghrelin Fasting: ghrelin={env.satiety_ghrelin[0]:.4f}, orexin drive={orexin:.4f}")
 
     # 3. Leptin Oviposition Gating
-    # Ensure egg laying requires both stomach >= 70% AND leptin >= 0.70
+    # Ensure egg laying requires both stomach >= 70% AND leptin >= 0.60
     SURPLUS_THRESHOLD = 0.70 * env.max_stomach
     env.stomach[0] = SURPLUS_THRESHOLD + 50.0  # Transient stomach surplus
     env.satiety_leptin[0] = 0.40  # Low long-term adipose reserves
@@ -395,16 +395,16 @@ def test_satiety_peptide_decomposition():
     can_lay_underfed_leptin = (
         env.frames_lived >= 300 and
         env.stomach[0] >= SURPLUS_THRESHOLD and
-        env.satiety_leptin[0] >= 0.70 and
+        env.satiety_leptin[0] >= 0.60 and
         env.egg_cooldown <= 0
     )
-    assert not can_lay_underfed_leptin, "Oviposition must be blocked if tonic leptin < 0.70 despite stomach food"
+    assert not can_lay_underfed_leptin, "Oviposition must be blocked if tonic leptin < 0.60 despite stomach food"
 
     env.satiety_leptin[0] = 0.85  # Tonic lipid store replenished
     can_lay_fed_leptin = (
         env.frames_lived >= 300 and
         env.stomach[0] >= SURPLUS_THRESHOLD and
-        env.satiety_leptin[0] >= 0.70 and
+        env.satiety_leptin[0] >= 0.60 and
         env.egg_cooldown <= 0
     )
     assert can_lay_fed_leptin, "Oviposition must be permitted when both acute food and tonic leptin are satisfied"
@@ -911,6 +911,66 @@ def test_neuromuscular_rate_coding_and_calcium_tension():
     print("  ✅ Sleep motor atonia verified (0 spikes, 0.0 Ca2+, 0.0 contractile tension).")
 
 
+def test_headless_vs_gui_oviposition_and_leptin_parity():
+    """
+    Validates exact headless evaluate_life() vs GUI step() oviposition & leptin parity:
+    1. Low tonic leptin (0.40) blocks egg laying even with >=70% stomach in BOTH paths.
+    2. Sustained surplus on Tier 4 charges leptin >= 0.60 and lays/incubates eggs (250f) in BOTH paths.
+    """
+    print("\n--- Test 9: Headless vs GUI Oviposition & Leptin Parity ---")
+    from models.environment import EnvironmentBlueprint
+    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    curr = Curriculum(blueprint=bp, seed=256087)
+    env_bp = EnvironmentBlueprint(width=900.0, height=800.0, num_foods=0, num_birds=0)
+    dna = np.concatenate([np.zeros(bp.synapse_count, dtype=np.float64), bp.physio_start.copy()])
+    dna[bp.synapse_count + 18] = 50.0  # short embryonic
+    dna[bp.synapse_count + 19] = 50.0  # short juvenile
+
+    def _prep(env_obj, init_lept):
+        env_obj.reset(dna=dna, starting_yolk=4600.0, curriculum_tier=4, life_seed=4242)
+        env_obj.frames_lived = 250
+        env_obj.egg_cooldown = 0
+        env_obj.stomach[0] = 0.80 * env_obj.max_stomach
+        env_obj.satiety_leptin[0] = init_lept
+
+    # 1. Low leptin (0.40) must block egg laying in BOTH evaluate_life() and step()
+    e_gui = WormEnvironment(dna, bp, curr, 4600.0, env_bp, curriculum_tier=4)
+    _prep(e_gui, 0.40)
+    e_gui.step(fast_mode=True)
+    assert e_gui.eggs_laid_total == 0, f"GUI step() should block oviposition at leptin=0.40, laid={e_gui.eggs_laid_total}"
+
+    e_hl = WormEnvironment(dna, bp, curr, 4600.0, env_bp, curriculum_tier=4)
+    _prep(e_hl, 0.40)
+    sc_low = e_hl.evaluate_life(max_frames=255)
+    assert sc_low < 20000 and not np.any(e_hl.headless_eggs_active), "Headless kernel must also block oviposition at leptin=0.40!"
+
+    # 2. High leptin (0.65) permits immediate oviposition with identical 250-frame timer in BOTH paths
+    _prep(e_gui, 0.65)
+    e_gui.step(fast_mode=True)
+    assert e_gui.eggs_laid_total == 1 and len(e_gui.eggs) == 1
+    assert e_gui.eggs[0].max_timer == 250, f"Expected unified 250-frame egg incubation timer in GUI step(), got {e_gui.eggs[0].max_timer}"
+
+    _prep(e_hl, 0.65)
+    sc_high = e_hl.evaluate_life(max_frames=255)
+    assert np.any(e_hl.headless_eggs_active), "Headless kernel must lay egg at stomach>=70% & leptin=0.65"
+    assert np.isclose(e_hl.headless_eggs_buffer[0, 0], 245.0), f"Expected unified 250f timer (245f remaining after 5 steps), got {e_hl.headless_eggs_buffer[0, 0]}"
+
+    # 3. Sustained surplus with SATED input drives leptin from 0.50 -> >= 0.60 within 200 frames
+    e_dyn = WormEnvironment(dna, bp, curr, 5000.0, env_bp, curriculum_tier=4)
+    e_dyn.reset(dna=dna, starting_yolk=5000.0, curriculum_tier=4, life_seed=4242)
+    e_dyn.frames_lived = 250
+    e_dyn.egg_cooldown = 0
+    for _ in range(250):
+        e_dyn.stomach[0] = 5200.0
+        dead, _, _, _ = e_dyn.step(fast_mode=True)
+        if e_dyn.eggs_laid_total > 0 or dead:
+            break
+    assert e_dyn.eggs_laid_total >= 1 and e_dyn.satiety_leptin[0] >= 0.60, (
+        f"Expected sustained 86% stomach to cross leptin>=0.60 & lay egg within 250f, got lept={e_dyn.satiety_leptin[0]:.3f}, eggs={e_dyn.eggs_laid_total}"
+    )
+    print(f"  ✅ Headless vs GUI parity verified (low leptin=0.40 blocked in both; surplus crossed leptin={e_dyn.satiety_leptin[0]:.3f} -> egg laid, 250f timer).")
+
+
 if __name__ == "__main__":
     test_a1_presynaptic_attenuation_and_ach_throttling()
     test_a2a_somnogenic_vlpo_drive()
@@ -920,6 +980,7 @@ if __name__ == "__main__":
     test_biophysical_interoceptive_rate_coding_and_lesion_realism()
     test_exteroceptive_and_interoceptive_sensory_rate_coding()
     test_neuromuscular_rate_coding_and_calcium_tension()
+    test_headless_vs_gui_oviposition_and_leptin_parity()
     print("\n=================================================================")
     print("🎉 ALL PHASE 5.6 SLEEP & SATIETY DYNAMICS TESTS PASSED!")
     print("=================================================================")

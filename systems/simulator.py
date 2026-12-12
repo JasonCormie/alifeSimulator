@@ -907,10 +907,15 @@ def run_amortized_headless_kernel(
                     csr_indices, csr_indptr, csc_indices, csc_indptr
                 )
 
-        # Oviposition
+        # Oviposition (unified stomach + tonic leptin parity with step())
+        intero_unlocked = (
+            (idx_sated >= 0 and allowed_node_mask[idx_sated]) or
+            (idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus])
+        )
+        leptin_ok = (satiety_leptin is None) or (not intero_unlocked) or (satiety_leptin[0] >= 0.60)
         if egg_cooldown > 0:
             egg_cooldown -= 1
-        elif current_frame >= min_maturation_age and stomach[0] >= (0.70 * max_stomach):
+        elif current_frame >= min_maturation_age and stomach[0] >= (0.70 * max_stomach) and leptin_ok:
             stomach[0] -= (0.35 * max_stomach)
             egg_cooldown = 250
             for e_idx in range(len(eggs_active)):
@@ -1859,14 +1864,13 @@ class WormEnvironment:
             (self.blueprint.idx_sated >= 0 and self.allowed_node_mask[self.blueprint.idx_sated]) or
             (self.blueprint.idx_hunger_hypothalamus >= 0 and self.allowed_node_mask[self.blueprint.idx_hunger_hypothalamus])
         )
-        leptin_ok = (self.satiety_leptin[0] >= 0.70) if intero_unlocked else True
+        leptin_ok = (self.satiety_leptin[0] >= 0.60) if intero_unlocked else True
         if self.frames_lived >= MIN_MATURATION_AGE and self.stomach[0] >= SURPLUS_THRESHOLD and leptin_ok and self.egg_cooldown <= 0:
             self.stomach[0] -= REPRODUCTIVE_TAX
             self.egg_cooldown = 250  # Enforce resting period between clutches
 
             offspring_dna = mutate_dna(self.dna, self.blueprint, self.curriculum, self.curriculum_tier)
-            offspring_emb = offspring_dna[self.blueprint.synapse_count + 18] if len(offspring_dna) > self.blueprint.synapse_count + 18 else p_emb
-            new_egg = LocalEgg(self.next_egg_id, self.worm_x[0], self.worm_y[0], offspring_dna, max_timer=int(offspring_emb))
+            new_egg = LocalEgg(self.next_egg_id, self.worm_x[0], self.worm_y[0], offspring_dna, max_timer=250)
             self.next_egg_id += 1
             self.eggs.append(new_egg)
             self.eggs_laid_total += 1
@@ -1883,7 +1887,7 @@ class WormEnvironment:
                 if self.birds_active[b]:
                     dist_to_egg = math.hypot(self.birds_x[b] - egg.x, self.birds_y[b] - egg.y)
                     if dist_to_egg < 25.0:
-                        egg.health -= 2.5
+                        egg.health -= 2.0
                         if egg.health <= 0.0:
                             egg.destroyed = True
                             break

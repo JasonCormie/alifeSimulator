@@ -318,6 +318,154 @@ def test_6_retinohabenular_light_suppression_and_full_simulation():
     print(f"  [PASS] Retinohabenular daylight recovery, reset(), and full WormEnvironment step/evaluate_life verified.")
 
 
+def test_7_no_post_meal_or_relief_rebound_and_bilateral_v11_parity():
+    print("\n=================================================================")
+    print("🧪 7. NO POST-MEAL/RELIEF REBOUND BURST & BILATERAL V11 PARITY")
+    print("=================================================================")
+    bp, cm, worm = _make_env("species_org_v11.json", tier_idx=5)
+    lat_l = bp.idx_lhb_lateral
+    lat_r = bp.idx_lhb_lateral_r
+    med_l = bp.idx_lhb_medial
+    med_r = bp.idx_lhb_medial_r
+    assert lat_r >= 0 and med_r >= 0 and lat_r != lat_l and med_r != med_l
+
+    def _call_v11(w, frame_idx):
+        return brain_step(
+            frame_idx,
+            w.activations, w.weights, w.inputs, w.neuron_health,
+            w.calcium, w.vesicles, w.node_traces,
+            w.astrocyte_gaba, w.ambient_gaba, w.dopamine, w.serotonin,
+            w.norepinephrine, w.acetylcholine, w.melatonin,
+            w.stomach, w.max_stomach,
+            w.allowed_node_mask, w.resurrected_nodes, w.resurrected_domains, w.coma_counter,
+            w.refractory_timers, w.node_to_domain,
+            w.signals, bp.node_signs,
+            w.adenosine_pool, w.metabolic_waste,
+            w.neuron_fatigue, w.synaptic_tags,
+            w.csr_indices, w.csr_indptr, w.csc_indices, w.csc_indptr,
+            bp.neuron_type, bp.distance_buffer, bp.r_max,
+            bp.node_biophysics_type,
+            w.vesicular_zinc,
+            w.sac_ach, w.sac_gaba,
+            bp.num_neurons, w.max_astrocyte_gaba, bp.gaba_recovery_rate,
+            bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+            bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+            w.num_domains, bp.trace_decay, bp.decay_rate,
+            bp.flat_domains, bp.domain_offsets, w.max_vesicle_pool,
+            w.physio_dna,
+            bp.flat_anatomy_mask, w.flat_tier_mask,
+            bp.protected_nodes_mask, bp.neuro_domains_mask,
+            bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
+            bp.idx_eye_l, bp.idx_eye_r,
+            w.vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+            bp.motor_domain_mask,
+            bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold,
+            w.circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+            w.rem_ach, w.satiety_cck, w.satiety_leptin, w.satiety_ghrelin, w.a1_receptors,
+            bp.fear_domains_mask,
+            w.nitric_oxide,
+            bp.idx_stomach_cramp,
+            bp.visual_domains_mask,
+            bp.abgc_domains_mask,
+            bp.dg_domains_mask,
+            w.idx_bite,
+            w.ecb_2ag,
+            w.domain_ip3,
+            w.domain_lactate,
+            bp.idx_lhb_lateral,
+            bp.idx_lhb_medial,
+            w.lhb_state,
+            w.domain_potassium,
+            bp.idx_amygdala_bla,
+            w.domain_d_serine,
+            w.domain_glycine,
+            w.cb_state,
+            bp.idx_io_climbing_l,
+            bp.idx_io_climbing_r,
+            bp.idx_vestib_proprio_l,
+            bp.idx_vestib_proprio_r,
+            bp.aldoc_domains_mask,
+            bp.cerebellar_domains_mask,
+            w.oxytocin,
+            w.oxt_metabolite,
+            bp.idx_oxytocin_pvn,
+            bp.idx_smell_bots_l,
+            bp.idx_smell_bots_r,
+            bp.idx_touch_l,
+            bp.idx_touch_r,
+            w.iprgc_melanopsin,
+            0.5,
+            w.lc_state,
+            w.cx43_state,
+            w.dopegal,
+            bp.node_hemisphere,
+            bp.domain_hemisphere,
+            w.signal_history,
+            bp.splenial_seam_mask,
+            bp.tau_callosum,
+            bp.tau_callosum_fast,
+            w.gaba_b_clamp,
+            bp.idx_amygdala_bla_r,
+            bp.idx_amygdala_cea_r,
+            bp.idx_lhb_lateral_r,
+            bp.idx_lhb_medial_r,
+            bp.spinal_domain_mask,
+            w.rng_state
+        )
+
+    # A. Post-meal CCK reward suppression must NOT charge h_T or crash dopamine on release
+    worm.weights.fill(0.0)
+    worm.circadian_phase[0] = np.pi * 1.5
+    worm.domain_potassium[:] = 4.0
+    worm.dopamine.fill(0.45)
+    worm.satiety_cck[0] = 0.65
+    worm.lhb_state[4] = 0.25
+    for f in range(8):
+        worm.inputs.fill(0.0)
+        worm.dopamine.fill(0.45)
+        _call_v11(worm, 2000 + f)
+        assert worm.inputs[lat_l] <= -0.60 and worm.inputs[lat_r] <= -0.60, "Both L/R LHbL must receive reward suppression"
+        assert worm.inputs[med_l] <= -0.45 and worm.inputs[med_r] <= -0.45, "Both L/R LHbM must receive reward suppression"
+
+    assert worm.lhb_state[4] <= 0.30, f"Post-meal VTA inhibition must NOT prime rebound h_T, got {worm.lhb_state[4]:.3f}"
+    worm.satiety_cck[0] = 0.0
+    worm.inputs.fill(0.0)
+    worm.dopamine.fill(0.45)
+    for f in range(10):
+        _call_v11(worm, 2010 + f)
+    assert float(np.mean(worm.dopamine)) > 0.25, (
+        f"Post-meal release must NOT rebound-crash dopamine (got mean DA={float(np.mean(worm.dopamine)):.4f})"
+    )
+
+    # B. Active avoidance relief must also relax h_T symmetrically across L/R
+    worm.reset()
+    worm.weights.fill(0.0)
+    worm.lhb_state[1] = 0.75
+    worm.lhb_state[2] = 0.85
+    worm.lhb_state[4] = 0.25
+    worm.dopamine.fill(0.30)
+    worm.inputs.fill(0.0)
+    _call_v11(worm, 2100)
+    assert worm.inputs[lat_l] <= -0.45 and worm.inputs[lat_r] <= -0.45
+    assert worm.lhb_state[4] <= 0.30, f"Avoidance relief must NOT prime rebound h_T, got {worm.lhb_state[4]:.3f}"
+
+    # C. Right-hemisphere LHB_LATERAL_R omission + RMTg DA pause parity
+    worm.reset()
+    worm.weights.fill(0.0)
+    worm.allowed_node_mask[lat_l] = False
+    worm.allowed_node_mask[lat_r] = True
+    worm.lhb_state[0] = 0.85
+    worm.activations[bp.idx_bite] = 1.0
+    worm.dopamine.fill(0.65)
+    worm.physio_dna[22] = 1.50
+    worm.physio_dna[23] = 1.50
+    worm.inputs.fill(0.0)
+    _call_v11(worm, 2200)
+    assert worm.inputs[lat_r] > 0.80, f"Right LHB_LATERAL_R must receive omission drive, got {worm.inputs[lat_r]:.3f}"
+    assert float(np.mean(worm.dopamine)) < 0.20, f"Right LHB_LATERAL_R must trigger RMTg DA pause, got {float(np.mean(worm.dopamine)):.3f}"
+    print("  [PASS] Zero post-meal/relief rebound DA wipeout & full bilateral v11 L/R LHb parity verified.")
+
+
 if __name__ == "__main__":
     test_1_anatomy_bbb_curriculum_and_genes()
     test_2_tvscc_rebound_bursting_and_kir41_potassium_coupling()
@@ -325,4 +473,5 @@ if __name__ == "__main__":
     test_4_vta_reward_suppression_and_avoidance_relief()
     test_5_stressor_controllability_drn_serotonin_and_chronic_clamp()
     test_6_retinohabenular_light_suppression_and_full_simulation()
+    test_7_no_post_meal_or_relief_rebound_and_bilateral_v11_parity()
     print("\n🎉 ALL LATERAL HABENULA (LHbL / LHbM) ANTI-REWARD CIRCUIT TESTS PASSED!")
