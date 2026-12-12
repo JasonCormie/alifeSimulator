@@ -11,7 +11,13 @@ import multiprocessing as mp
 import fcntl
 
 from systems.evolution_engine import UniversalEvolutionEngine
-from systems.state_manager import save_and_log_state, load_or_initialize_state, resolve_lineage_seed
+from systems.state_manager import (
+    save_and_log_state,
+    load_or_initialize_state,
+    resolve_lineage_seed,
+    generate_validation_seeds,
+    append_benchmark_log,
+)
 from systems.simulator import WormEnvironment
 from core.genetics import generate_dna, mutate_dna, crossover_dna
 from models.organism import OrganismBlueprint
@@ -41,6 +47,8 @@ parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tie
 parser.add_argument('--screen-seeds', type=int, default=None, help="Audit N random seeds for Tier 0 viability and report leaderboard.")
 parser.add_argument('--telemetry', action="store_true", help="Enable diagnostic telemetry logging.")
 parser.add_argument('--islands', type=int, default=4, help="Number of evolutionary islands (default: 4; set 1 for legacy single-lineage mode).")
+parser.add_argument('--benchmark-interval', type=int, default=10000, help="Generations between periodic unseen validation benchmarks (default: 10000).")
+parser.add_argument('--benchmark-lives', type=int, default=60, help="Number of fixed unseen seeds in the validation benchmark panel (default: 60).")
 args, _ = parser.parse_known_args()
 TARGET_TIER = args.tier
 ENABLE_TELEMETRY = args.telemetry
@@ -52,6 +60,7 @@ if args.screen_seeds is not None:
     sys.exit(0)
 
 LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed, species_path=args.species)
+VALIDATION_SEEDS = generate_validation_seeds(LINEAGE_SEED, TARGET_TIER, count=args.benchmark_lives)
 blueprint = OrganismBlueprint(json_path=args.species, seed=LINEAGE_SEED)
 curriculum = Curriculum(blueprint=blueprint, seed=LINEAGE_SEED)
 active_tier = curriculum.get_tier(TARGET_TIER)
@@ -123,6 +132,96 @@ def confirm_evaluate_wrapper(dna, life_seeds=None):
         return evaluate_wrapper(dna, num_lives=len(life_seeds), trim=trim, life_seeds=life_seeds)
     return evaluate_wrapper(dna, num_lives=15, trim=1)
 
+
+def _evaluate_validation_life(task):
+    """Evaluates one fixed unseen validation life and returns (u_idx, score, frames_lived, matured_eggs)."""
+    u_idx, dna, seed = task
+    current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
+    env = get_thread_worker_env()
+    env.reset(dna=dna, starting_yolk=current_starting_yolk, curriculum_tier=TARGET_TIER, life_seed=int(seed))
+    score = int(env.evaluate_life(diag_logger=None))
+    frames = int(env.frames_lived)
+    matured_eggs = int(getattr(env, 'last_matured_eggs_count', 0))
+    return u_idx, score, frames, matured_eggs
+
+
+def validation_benchmark_wrapper(generation, event, vault_dna, islands, pool):
+    """Evaluates Vault and all unique live islands on the fixed unseen 60-seed panel and logs CSV."""
+    candidates = [("vault", -1, vault_dna)]
+    for isl in (islands or []):
+        candidates.append((f"I{isl['id']}", int(isl['id']), isl['dna']))
+
+    unique_dnas = []
+    cand_to_unique = []
+    for _, _, cand_dna in candidates:
+        match_idx = None
+        for u_idx, u_dna in enumerate(unique_dnas):
+            if np.array_equal(cand_dna, u_dna):
+                match_idx = u_idx
+                break
+        if match_idx is None:
+            match_idx = len(unique_dnas)
+            unique_dnas.append(cand_dna)
+        cand_to_unique.append(match_idx)
+
+    tasks = [
+        (u_idx, unique_dnas[u_idx], seed)
+        for u_idx in range(len(unique_dnas))
+        for seed in VALIDATION_SEEDS
+    ]
+    results = list(pool.map(_evaluate_validation_life, tasks))
+
+    scores_by_u = [[] for _ in range(len(unique_dnas))]
+    frames_by_u = [[] for _ in range(len(unique_dnas))]
+    eggs_by_u = [[] for _ in range(len(unique_dnas))]
+    for u_idx, sc, fr, eg in results:
+        scores_by_u[u_idx].append(sc)
+        frames_by_u[u_idx].append(fr)
+        eggs_by_u[u_idx].append(eg)
+
+    trim_val = 2 if len(VALIDATION_SEEDS) >= 40 else 1
+    v_u = cand_to_unique[0]
+    v_scores = scores_by_u[v_u]
+    v_frames = frames_by_u[v_u]
+    v_eggs = eggs_by_u[v_u]
+
+    v_mean = int(round(float(np.mean(v_scores)))) if v_scores else 0
+    v_tm = trimmed_mean_score(v_scores, trim=trim_val)
+    v_med = int(round(float(statistics.median(v_scores)))) if v_scores else 0
+    v_avgf = int(round(float(np.mean(v_frames)))) if v_frames else 0
+    v_egg_lives = sum(1 for e in v_eggs if e > 0)
+    v_total_eggs = sum(v_eggs)
+
+    best_isl_id = -1
+    best_isl_tm = 0
+    isl_parts = []
+    for (lbl, cid, _), u_idx in zip(candidates[1:], cand_to_unique[1:]):
+        isl_tm = trimmed_mean_score(scores_by_u[u_idx], trim=trim_val)
+        isl_parts.append(f"{lbl}:{isl_tm}")
+        if best_isl_id < 0 or isl_tm > best_isl_tm:
+            best_isl_id = cid
+            best_isl_tm = isl_tm
+
+    append_benchmark_log(
+        tier=TARGET_TIER,
+        generation=generation,
+        event=event,
+        vault_val_mean=v_mean,
+        vault_val_tm=v_tm,
+        vault_val_med=v_med,
+        vault_val_avgf=v_avgf,
+        vault_val_eggs=v_egg_lives,
+        best_isl_id=best_isl_id,
+        best_isl_val_tm=best_isl_tm,
+    )
+    isl_summary = " ".join(isl_parts) if isl_parts else "none"
+    print(
+        f"Gen {generation} | 📊 [VAL-{len(VALIDATION_SEEDS)}:{event}] "
+        f"Vault TM: {v_tm} (Mean: {v_mean}, Med: {v_med}, AvgF: {v_avgf}, "
+        f"Eggs: {v_egg_lives}/{len(VALIDATION_SEEDS)} [{v_total_eggs} tot]) | "
+        f"Best Island I{best_isl_id}: TM {best_isl_tm} | All: {isl_summary}"
+    )
+
 def mutate_wrapper(dna, scale="standard"):
     return mutate_dna(dna, blueprint, curriculum, TARGET_TIER, scale=scale)
 
@@ -130,7 +229,7 @@ def crossover_wrapper(dna_a, dna_b, mode="domain_block"):
     return crossover_dna(dna_a, dna_b, blueprint, curriculum, TARGET_TIER, mode=mode)
 
 def load_wrapper():
-    return load_or_initialize_state(
+    loaded = load_or_initialize_state(
         lambda: generate_dna(blueprint, curriculum, TARGET_TIER, seed=LINEAGE_SEED),
         blueprint,
         curriculum,
@@ -138,6 +237,10 @@ def load_wrapper():
         seed=LINEAGE_SEED,
         return_dict=True
     )
+    bench_csv = os.path.join("history", f"benchmark_tier_{TARGET_TIER}.csv")
+    if (not os.path.exists(bench_csv)) or os.path.getsize(bench_csv) == 0:
+        loaded['last_benchmark_gen'] = 0
+    return loaded
 
 def save_wrapper(state):
     save_and_log_state(
@@ -155,7 +258,11 @@ def save_wrapper(state):
         islands=state.get('islands'),
         island_wave_idx=state.get('island_wave_idx', 0),
         force_vault_overwrite=state.get('force_vault_overwrite', False),
+        dethrone_streak=state.get('dethrone_streak', 0),
+        last_benchmark_gen=state.get('last_benchmark_gen', 0),
     )
+    if state.get('event_op') in ('val_init', 'val_periodic'):
+        return
     os.makedirs("history", exist_ok=True)
     csv_path = os.path.join("history", f"history_tier_{TARGET_TIER}.csv")
     if state.get('islands') is not None:
@@ -191,5 +298,7 @@ if __name__ == '__main__':
         calibrate_initial_hurdle=True,
         crossover_fn=crossover_wrapper,
         num_islands=args.islands,
+        validation_benchmark_fn=validation_benchmark_wrapper,
+        benchmark_interval_gens=args.benchmark_interval,
     )
     engine.run()

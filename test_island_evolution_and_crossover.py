@@ -1339,6 +1339,8 @@ def test_tournament_vault_win_reanchors_stale_ceiling_and_stage2_crn_dethrones()
                     islands=payload.get('islands'),
                     island_wave_idx=payload.get('island_wave_idx', 0),
                     force_vault_overwrite=payload.get('force_vault_overwrite', False),
+                    dethrone_streak=payload.get('dethrone_streak', 0),
+                    last_benchmark_gen=payload.get('last_benchmark_gen', 0),
                 )
                 raise _StopTest()
 
@@ -1363,14 +1365,338 @@ def test_tournament_vault_win_reanchors_stale_ceiling_and_stage2_crn_dethrones()
                 pass
 
             reloaded_b = load_fn()
-            assert reloaded_b['absolute_ceiling_score'] == 15000, (
-                f"Expected Stage 2 +6.9% CRN winner to dethrone 15300 -> 15000, got {reloaded_b['absolute_ceiling_score']}"
+            assert reloaded_b['absolute_ceiling_score'] == 15300, (
+                f"Expected DETHRONE to keep absolute_ceiling_score intact at 15300, got {reloaded_b['absolute_ceiling_score']}"
             )
-            assert np.array_equal(reloaded_b['absolute_best_dna'], cand_dna)
+            assert np.array_equal(reloaded_b['absolute_best_dna'], cand_dna), "DETHRONE must replace Vault DNA on disk!"
+            assert reloaded_b['dethrone_streak'] == 1, f"Expected dethrone_streak=1, got {reloaded_b['dethrone_streak']}"
+            assert reloaded_b['doom_counter'] > 0, "DETHRONE must NOT reset doom_counter to 0!"
+            dot_src_b = open(os.path.join(tmpdir, f"tier_{target_tier}_lineage.dot")).read()
+            assert "DETHRONE " in dot_src_b and 'color="slategray"' in dot_src_b, "Expected slate DETHRONE DOT node!"
+            assert "PEAK " not in dot_src_b, "DETHRONE below ceiling must NOT emit a gold PEAK label!"
+            dot_bin = shutil.which("dot")
+            if dot_bin is not None:
+                proc = subprocess.run([dot_bin, "-Tsvg", os.path.join(tmpdir, f"tier_{target_tier}_lineage.dot")], capture_output=True, text=True)
+                assert proc.returncode == 0 and proc.stderr.strip() == "", f"Graphviz dot warning/failure: {proc.stderr}"
     finally:
         state_manager.CHAMPIONS_DIR = orig_dir
 
-    print("  Tournament Vault win re-anchored stale ceiling & Stage 2 +2% CRN winner dethroned inflated Vault")
+    print("  Tournament Vault win re-anchored stale ceiling & Stage 2 +6.9% CRN winner DETHRONED Vault without collapsing ceiling")
+    print("  PASS")
+
+
+def test_dethrone_escalating_margin_and_streak_reset():
+    print("Running test_dethrone_escalating_margin_and_streak_reset...")
+    # Verify escalating +4% -> +6% -> +8% head-to-head dethrone bar across Core & Wasteland,
+    # non-reset of doom_counter, preservation of absolute_ceiling_score, slate DETHRONE vs gold PEAK DOT nodes,
+    # state persistence of dethrone_streak, and reset on both true upward PEAK and Doomsday Tournament.
+    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    curr = Curriculum(blueprint=bp, seed=256087)
+    target_tier = 4
+
+    dna_base = generate_dna(bp, curr, target_tier, seed=256087)
+    dna_c1 = mutate_dna(dna_base, bp, curr, target_tier, scale="micro")     # +4.3% (clears 4% bar at streak=0)
+    dna_c2 = mutate_dna(dna_base, bp, curr, target_tier, scale="standard")  # +5.0% (fails 6% bar at streak=1)
+    dna_w1 = mutate_dna(dna_base, bp, curr, target_tier, scale="wasteland") # +6.4% (clears 6% bar at streak=1 on Wasteland)
+    dna_c3 = mutate_dna(dna_base, bp, curr, target_tier, scale="macro")     # +7.1% (fails 8% bar at streak=2)
+    dna_pk = mutate_dna(dna_base, bp, curr, target_tier, scale="micro")     # 16200 (> ceiling 15500 -> true PEAK!)
+
+    orig_dir = state_manager.CHAMPIONS_DIR
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_manager.CHAMPIONS_DIR = tmpdir
+
+            def _seed_state(vault_dna, ceiling, streak, doom, wave_idx, gen=1000):
+                islands = [
+                    {'id': 0, 'role': 'elite', 'dna': dna_base.copy(), 'local_target_score': 15200, 'local_best_score': 15200, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'champ_i0_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(dna_base.copy(), 'champ_i0_100', 0.0, 15200, 15200, 0)]},
+                    {'id': 1, 'role': 'branch_a', 'dna': dna_base.copy(), 'local_target_score': 14800, 'local_best_score': 14800, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'champ_i1_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(dna_base.copy(), 'champ_i1_100', 0.0, 14800, 14800, 0)]},
+                    {'id': 2, 'role': 'branch_b', 'dna': dna_base.copy(), 'local_target_score': 14600, 'local_best_score': 14600, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'champ_i2_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(dna_base.copy(), 'champ_i2_100', 0.0, 14600, 14600, 0)]},
+                    {'id': 3, 'role': 'wasteland', 'dna': dna_base.copy(), 'local_target_score': 11000, 'local_best_score': 11000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'waste_i3_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+                ]
+                state_manager.save_and_log_state(
+                    generation=gen, best_score=15200, stag_counter=0.0,
+                    ancestry=islands[0]['ancestry_stack'], node_id='champ_i0_100',
+                    nodes=[
+                        '"champ_i0_100" [label="I0:ELITE (micro)\\nGen 100\\nScore 15200", fillcolor="lightgreen"];',
+                        '"waste_i3_100" [label="I3:WASTE (waste)\\nGen 100\\nScore 11000", fillcolor="plum"];',
+                    ],
+                    edges=[], dna=dna_base, lineage_total=0.0, lineage_count=0, tier=target_tier,
+                    local_target_score=15200, seed=256087,
+                    absolute_best_dna=vault_dna, absolute_ceiling_score=ceiling,
+                    local_best_score=15200, doom_counter=doom, rollback_count=0, lineage_age=0,
+                    islands=islands, island_wave_idx=wave_idx,
+                    force_vault_overwrite=True, dethrone_streak=streak, last_benchmark_gen=gen,
+                )
+
+            def load_fn():
+                return state_manager.load_or_initialize_state(
+                    lambda: generate_dna(bp, curr, target_tier, seed=256087),
+                    bp, curr, target_tier, seed=256087, return_dict=True
+                )
+
+            def _run_one_wave(cand_dna, cand_50_score, vault_50_score=14000, max_doom=50000, stop_on_tourney=False):
+                saved_payloads = []
+
+                def eval_w(dna, life_seeds=None):
+                    n_l = len(life_seeds) if life_seeds is not None else 5
+                    if np.array_equal(dna, cand_dna):
+                        return cand_50_score if n_l >= 40 else 15800
+                    if n_l >= 40:
+                        return vault_50_score
+                    return 14000
+
+                def save_w(payload):
+                    saved_payloads.append(payload)
+                    state_manager.save_and_log_state(
+                        payload['generation'], payload['local_target_score'], payload['local_stagnation_counter'],
+                        payload['ancestry_stack'], payload['current_node_id'], payload['dot_nodes'],
+                        payload['dot_edges'], payload['best_dna'], payload['lineage_total'],
+                        payload['lineage_count'], target_tier,
+                        seed=256087,
+                        absolute_best_dna=payload.get('absolute_best_dna'),
+                        absolute_ceiling_score=payload.get('absolute_ceiling_score'),
+                        local_best_score=payload.get('local_best_score'),
+                        doom_counter=payload.get('doom_counter', 0),
+                        rollback_count=payload.get('rollback_count', 0),
+                        lineage_age=payload.get('lineage_age', 0),
+                        islands=payload.get('islands'),
+                        island_wave_idx=payload.get('island_wave_idx', 0),
+                        force_vault_overwrite=payload.get('force_vault_overwrite', False),
+                        dethrone_streak=payload.get('dethrone_streak', 0),
+                        last_benchmark_gen=payload.get('last_benchmark_gen', 0),
+                    )
+                    if not stop_on_tourney or payload['islands'][0]['node_id'].startswith('doom_'):
+                        raise _StopTest()
+
+                eng = UniversalEvolutionEngine(
+                    evaluate_fn=eval_w,
+                    mutate_fn=lambda d, scale="micro": cand_dna.copy(),
+                    load_state_fn=load_fn,
+                    save_state_fn=save_w,
+                    population_size=4,
+                    fitness_baseline=200,
+                    base_patience=500,
+                    max_doom_patience=max_doom,
+                    confirm_evaluate_fn=eval_w,
+                    calibrate_initial_hurdle=False,
+                    crossover_fn=lambda a, b, mode="domain_block": cand_dna.copy(),
+                    num_islands=4,
+                    vault_confirm_lives=50,
+                    tournament_lives=50,
+                )
+                try:
+                    eng.run()
+                except _StopTest:
+                    pass
+                return load_fn(), saved_payloads
+
+            # 1. Core DETHRONE at streak=0 (bar +4%): 14600 vs 14000 (+4.3%) -> PASSES!
+            _seed_state(dna_base, ceiling=15500, streak=0, doom=40, wave_idx=0, gen=1000)
+            st1, _ = _run_one_wave(dna_c1, cand_50_score=14600, vault_50_score=14000)
+            assert st1['dethrone_streak'] == 1, f"Expected streak 0->1, got {st1['dethrone_streak']}"
+            assert st1['absolute_ceiling_score'] == 15500, "DETHRONE must preserve ceiling 15500!"
+            assert st1['doom_counter'] == 43, f"Expected doom_counter 40+3=43 (not reset!), got {st1['doom_counter']}"
+            assert np.array_equal(st1['absolute_best_dna'], dna_c1), "Vault DNA must update to dna_c1"
+            dot1 = open(os.path.join(tmpdir, f"tier_{target_tier}_lineage.dot")).read()
+            assert "DETHRONE " in dot1 and "+4.3% vs V" in dot1 and 'color="slategray"' in dot1
+
+            # 2. Core DETHRONE attempt at streak=1 (bar +6%): 14700 vs 14000 (+5.0%) -> REJECTED for Vault (local promotion still allowed)
+            st2, _ = _run_one_wave(dna_c2, cand_50_score=14700, vault_50_score=14000)
+            assert st2['dethrone_streak'] == 1, f"5% below 6% bar must keep streak=1, got {st2['dethrone_streak']}"
+            assert np.array_equal(st2['absolute_best_dna'], dna_c1), "5% below 6% bar must NOT overwrite Vault DNA!"
+
+            # 3. Wasteland DETHRONE at streak=1 (bar +6%): 14900 vs 14000 (+6.4%) -> PASSES!
+            _seed_state(dna_c1, ceiling=15500, streak=1, doom=50, wave_idx=3, gen=1020)
+            st3, _ = _run_one_wave(dna_w1, cand_50_score=14900, vault_50_score=14000)
+            assert st3['dethrone_streak'] == 2, f"Expected Wasteland streak 1->2, got {st3['dethrone_streak']}"
+            assert st3['absolute_ceiling_score'] == 15500, "Wasteland DETHRONE must preserve ceiling 15500!"
+            assert st3['doom_counter'] == 53, f"Wasteland DETHRONE must NOT reset doom_counter (got {st3['doom_counter']})"
+            assert np.array_equal(st3['absolute_best_dna'], dna_w1), "Wasteland DETHRONE must update Vault DNA!"
+            dot3 = open(os.path.join(tmpdir, f"tier_{target_tier}_lineage.dot")).read()
+            assert "waste_i3_1020" in dot3 and "DETHRONE " in dot3 and "+6.4% vs V" in dot3
+
+            # 4. Core DETHRONE attempt at streak=2 (bar +8%): 15000 vs 14000 (+7.1%) -> REJECTED for Vault
+            _seed_state(dna_w1, ceiling=15500, streak=2, doom=60, wave_idx=0, gen=1040)
+            st4, _ = _run_one_wave(dna_c3, cand_50_score=15000, vault_50_score=14000)
+            assert st4['dethrone_streak'] == 2, f"7.1% below 8% bar must keep streak=2, got {st4['dethrone_streak']}"
+            assert np.array_equal(st4['absolute_best_dna'], dna_w1), "7.1% below 8% bar must NOT overwrite Vault DNA!"
+
+            # 5. True upward PEAK at streak=2 (16200 > ceiling 15500): resets streak -> 0 AND doom_counter -> 0!
+            _seed_state(dna_w1, ceiling=15500, streak=2, doom=75, wave_idx=0, gen=1060)
+            st5, _ = _run_one_wave(dna_pk, cand_50_score=16200, vault_50_score=14000)
+            assert st5['absolute_ceiling_score'] == 16200, f"Expected true PEAK ceiling 16200, got {st5['absolute_ceiling_score']}"
+            assert st5['dethrone_streak'] == 0, f"True PEAK must reset dethrone_streak to 0, got {st5['dethrone_streak']}"
+            assert st5['doom_counter'] == 0, f"True PEAK must reset doom_counter to 0, got {st5['doom_counter']}"
+            assert np.array_equal(st5['absolute_best_dna'], dna_pk)
+            dot5 = open(os.path.join(tmpdir, f"tier_{target_tier}_lineage.dot")).read()
+            assert "PEAK " in dot5 and 'color="goldenrod"' in dot5 and "Score 16200" in dot5
+
+            # 6. Doomsday Tournament resets dethrone_streak=3 -> 0!
+            _seed_state(dna_pk, ceiling=16200, streak=3, doom=99, wave_idx=0, gen=1100)
+            st6, _ = _run_one_wave(dna_base, cand_50_score=13500, vault_50_score=14000, max_doom=100, stop_on_tourney=True)
+            assert st6['dethrone_streak'] == 0, f"Doomsday Tournament must reset dethrone_streak to 0, got {st6['dethrone_streak']}"
+            assert st6['doom_counter'] == 0
+
+            dot_bin = shutil.which("dot")
+            if dot_bin is not None:
+                proc = subprocess.run([dot_bin, "-Tsvg", os.path.join(tmpdir, f"tier_{target_tier}_lineage.dot")], capture_output=True, text=True)
+                assert proc.returncode == 0 and proc.stderr.strip() == "", f"Graphviz dot warning/failure: {proc.stderr}"
+    finally:
+        state_manager.CHAMPIONS_DIR = orig_dir
+
+    print("  Escalating +4% -> +6% -> +8% DETHRONE bar, safeguards, DOT markers, and PEAK/Tournament streak resets verified")
+    print("  PASS")
+
+
+def test_validation_benchmark_triggers_csv_and_plot_overlay():
+    print("Running test_validation_benchmark_triggers_csv_and_plot_overlay...")
+    import matplotlib
+    matplotlib.use("Agg")
+    import plot_evolution
+
+    # 1. Deterministic 60-seed generation
+    s_a = state_manager.generate_validation_seeds(256087, 4, count=60)
+    s_b = state_manager.generate_validation_seeds(256087, 4, count=60)
+    s_other_tier = state_manager.generate_validation_seeds(256087, 3, count=60)
+    assert s_a == s_b and len(s_a) == 60 and len(set(s_a)) == 60
+    assert s_a != s_other_tier and all(x > 0 for x in s_a)
+
+    # 2. Engine benchmark trigger lifecycle: init -> periodic -> tournament (no double trigger on tournament wave)
+    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    curr = Curriculum(blueprint=bp, seed=256087)
+    target_tier = 4
+    dna0 = generate_dna(bp, curr, target_tier, seed=256087)
+
+    orig_champ = state_manager.CHAMPIONS_DIR
+    orig_hist = state_manager.HISTORY_DIR
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            champ_dir = os.path.join(tmpdir, "champions")
+            hist_dir = os.path.join(tmpdir, "history")
+            state_manager.CHAMPIONS_DIR = champ_dir
+            state_manager.HISTORY_DIR = hist_dir
+
+            islands = [
+                {'id': 0, 'role': 'elite', 'dna': dna0.copy(), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'champ_i0_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(dna0.copy(), 'champ_i0_100', 0.0, 14000, 14000, 0)]},
+                {'id': 1, 'role': 'branch_a', 'dna': dna0.copy(), 'local_target_score': 13800, 'local_best_score': 13800, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'champ_i1_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(dna0.copy(), 'champ_i1_100', 0.0, 13800, 13800, 0)]},
+                {'id': 2, 'role': 'branch_b', 'dna': dna0.copy(), 'local_target_score': 13600, 'local_best_score': 13600, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'champ_i2_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(dna0.copy(), 'champ_i2_100', 0.0, 13600, 13600, 0)]},
+                {'id': 3, 'role': 'wasteland', 'dna': dna0.copy(), 'local_target_score': 10000, 'local_best_score': 10000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'waste_i3_100', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+            ]
+            state_manager.save_and_log_state(
+                generation=100, best_score=14000, stag_counter=0.0,
+                ancestry=islands[0]['ancestry_stack'], node_id='champ_i0_100',
+                nodes=[
+                    '"i0_seed_50" [label="I0:ELITE Seed\\nGen 50\\nTarget 13000", fillcolor="lightgreen"];',
+                    '"champ_i0_100" [shape=box, label="PEAK I0:ELITE (micro)\\nGen 100\\nScore 14500", fillcolor="lightgreen", peripheries=2, color="goldenrod", penwidth=2.5];',
+                    '"champ_i1_105" [shape=box, label="DETHRONE I1:BR_A (std)\\nGen 105\\nScore 14100 (+4.5% vs V)", fillcolor="lightskyblue", peripheries=2, color="slategray", penwidth=2.2];',
+                ],
+                edges=['"i0_seed_50" -> "champ_i0_100";'],
+                dna=dna0, lineage_total=0.0, lineage_count=0, tier=target_tier,
+                local_target_score=14000, seed=256087,
+                absolute_best_dna=dna0, absolute_ceiling_score=14500,
+                local_best_score=14000, doom_counter=0, rollback_count=0, lineage_age=0,
+                islands=islands, island_wave_idx=0, dethrone_streak=0, last_benchmark_gen=0,
+            )
+
+            bench_events = []
+
+            def bench_cb(generation, event, vault_dna, islands, pool):
+                idx = len(bench_events)
+                bench_events.append((generation, event))
+                state_manager.append_benchmark_log(
+                    tier=target_tier,
+                    generation=generation,
+                    event=event,
+                    vault_val_mean=13100 + idx * 250,
+                    vault_val_tm=13200 + idx * 250,
+                    vault_val_med=13300 + idx * 200,
+                    vault_val_avgf=1650 + idx * 40,
+                    vault_val_eggs=4 + idx,
+                    best_isl_id=1,
+                    best_isl_val_tm=13250 + idx * 260,
+                    history_dir=hist_dir,
+                )
+
+            def load_fn():
+                return state_manager.load_or_initialize_state(
+                    lambda: generate_dna(bp, curr, target_tier, seed=256087),
+                    bp, curr, target_tier, seed=256087, return_dict=True
+                )
+
+            def save_fn(payload):
+                state_manager.save_and_log_state(
+                    payload['generation'], payload['local_target_score'], payload['local_stagnation_counter'],
+                    payload['ancestry_stack'], payload['current_node_id'], payload['dot_nodes'],
+                    payload['dot_edges'], payload['best_dna'], payload['lineage_total'],
+                    payload['lineage_count'], target_tier,
+                    seed=256087,
+                    absolute_best_dna=payload.get('absolute_best_dna'),
+                    absolute_ceiling_score=payload.get('absolute_ceiling_score'),
+                    local_best_score=payload.get('local_best_score'),
+                    doom_counter=payload.get('doom_counter', 0),
+                    rollback_count=payload.get('rollback_count', 0),
+                    lineage_age=payload.get('lineage_age', 0),
+                    islands=payload.get('islands'),
+                    island_wave_idx=payload.get('island_wave_idx', 0),
+                    force_vault_overwrite=payload.get('force_vault_overwrite', False),
+                    dethrone_streak=payload.get('dethrone_streak', 0),
+                    last_benchmark_gen=payload.get('last_benchmark_gen', 0),
+                )
+                if payload.get('event_op', '').startswith('tournament:'):
+                    raise _StopTest()
+
+            eng = UniversalEvolutionEngine(
+                evaluate_fn=lambda d, life_seeds=None: 13000,
+                mutate_fn=lambda d, scale="micro": dna0.copy(),
+                load_state_fn=load_fn,
+                save_state_fn=save_fn,
+                population_size=4,
+                fitness_baseline=200,
+                base_patience=500,
+                max_doom_patience=17,
+                confirm_evaluate_fn=lambda d, life_seeds=None: 13000,
+                calibrate_initial_hurdle=False,
+                crossover_fn=lambda a, b, mode="domain_block": dna0.copy(),
+                num_islands=4,
+                tournament_lives=50,
+                validation_benchmark_fn=bench_cb,
+                benchmark_interval_gens=9,
+            )
+            try:
+                eng.run()
+            except _StopTest:
+                pass
+
+            ev_names = [e for _, e in bench_events]
+            assert ev_names[0] == "init", f"First benchmark must be 'init', got {bench_events}"
+            assert "periodic" in ev_names, f"Expected periodic benchmark trigger, got {bench_events}"
+            assert any(e.startswith("tournament:") for e in ev_names), f"Expected tournament benchmark trigger, got {bench_events}"
+            # Ensure tournament wave did not double-fire periodic at the exact same gen
+            t_gens = [g for g, e in bench_events if e.startswith("tournament:")]
+            p_gens = [g for g, e in bench_events if e == "periodic"]
+            assert not set(t_gens).intersection(set(p_gens)), f"Double benchmark trigger on tournament gen: {bench_events}"
+
+            # Verify CSV format & plot_evolution parsing + rendering both with and without benchmark overlay
+            bench_csv = os.path.join(hist_dir, f"benchmark_tier_{target_tier}.csv")
+            bench_rows = plot_evolution._load_benchmark_csv(bench_csv)
+            assert len(bench_rows) == len(bench_events) and bench_rows[0]["vault_tm"] == 13200
+
+            dot_path = os.path.join(champ_dir, f"tier_{target_tier}_lineage.dot")
+            dot_info = plot_evolution._parse_lineage_dot(dot_path)
+            assert len(dot_info["peaks"]) == 1, f"Expected 1 gold PEAK, got {dot_info['peaks']}"
+            assert len(dot_info["dethrones"]) == 1, f"Expected 1 slate DETHRONE, got {dot_info['dethrones']}"
+
+            out_with = os.path.join(tmpdir, "chart_with_bench.png")
+            out_without = os.path.join(tmpdir, "chart_without_bench.png")
+            plot_evolution._plot_multi_island([], dot_info, target_tier, out_with, show_gui=False, bench_rows=bench_rows)
+            plot_evolution._plot_multi_island([], dot_info, target_tier, out_without, show_gui=False, bench_rows=None)
+            assert os.path.exists(out_with) and os.path.getsize(out_with) > 10000
+            assert os.path.exists(out_without) and os.path.getsize(out_without) > 10000
+    finally:
+        state_manager.CHAMPIONS_DIR = orig_champ
+        state_manager.HISTORY_DIR = orig_hist
+
+    print("  Fixed 60-seed validation triggers (init/periodic/tournament), CSV logging, PEAK vs DETHRONE parsing, and plot overlay verified")
     print("  PASS")
 
 
@@ -1387,4 +1713,6 @@ if __name__ == "__main__":
     test_50_life_vault_replacement_confirmation()
     test_vault_takeover_below_local_target_promotes_and_logs_50l_dot()
     test_tournament_vault_win_reanchors_stale_ceiling_and_stage2_crn_dethrones()
-    print("\nALL 12 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")
+    test_dethrone_escalating_margin_and_streak_reset()
+    test_validation_benchmark_triggers_csv_and_plot_overlay()
+    print("\nALL 14 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")

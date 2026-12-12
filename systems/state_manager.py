@@ -8,6 +8,51 @@ from core.curriculum import Curriculum
 from models.organism import OrganismBlueprint
 
 CHAMPIONS_DIR = "champions"
+HISTORY_DIR = "history"
+BENCHMARK_CSV_HEADER = (
+    "gen,event,vault_val_mean,vault_val_tm,vault_val_med,"
+    "vault_val_avgf,vault_val_eggs,best_isl_id,best_isl_val_tm"
+)
+
+
+def generate_validation_seeds(lineage_seed, tier, count=60):
+    """Deterministically derives `count` fixed unseen validation seeds disjoint from training CRN draws."""
+    seed_int = abs(int(lineage_seed)) if lineage_seed is not None else 0
+    tier_int = abs(int(tier))
+    count_int = max(1, int(count))
+    ss = np.random.SeedSequence([seed_int, tier_int, 20261212, count_int])
+    rng = np.random.Generator(np.random.PCG64(ss))
+    return tuple(int(s) for s in rng.integers(1, 2**31 - 1, size=count_int))
+
+
+def append_benchmark_log(
+    tier,
+    generation,
+    event,
+    vault_val_mean,
+    vault_val_tm,
+    vault_val_med,
+    vault_val_avgf,
+    vault_val_eggs,
+    best_isl_id,
+    best_isl_val_tm,
+    history_dir=None,
+):
+    """Appends one fixed-seed validation benchmark snapshot to history/benchmark_tier_{tier}.csv."""
+    out_dir = history_dir if history_dir is not None else HISTORY_DIR
+    os.makedirs(out_dir, exist_ok=True)
+    csv_path = os.path.join(out_dir, f"benchmark_tier_{tier}.csv")
+    needs_header = (not os.path.exists(csv_path)) or (os.path.getsize(csv_path) == 0)
+    safe_event = str(event or "periodic").replace(",", ";").replace("\n", " ").strip()
+    with open(csv_path, "a") as f:
+        if needs_header:
+            f.write(BENCHMARK_CSV_HEADER + "\n")
+        f.write(
+            f"{int(generation)},{safe_event},{int(round(vault_val_mean))},{int(round(vault_val_tm))},"
+            f"{int(round(vault_val_med))},{int(round(vault_val_avgf))},{int(vault_val_eggs)},"
+            f"{int(best_isl_id)},{int(round(best_isl_val_tm))}\n"
+        )
+    return csv_path
 
 
 def get_persisted_seed(tier):
@@ -456,9 +501,12 @@ def _write_lineage_dot(tier_dot_file, nodes, edges, islands=None):
             f.write('        </TR>\n')
             f.write('        <TR>\n')
             f.write('          <TD BGCOLOR="white">Box: Asexual (micro/std/macro)</TD>\n')
-            f.write('          <TD BGCOLOR="lightyellow">Double Gold Border: Vault Peak</TD>\n')
+            f.write('          <TD BGCOLOR="lightyellow">Double Gold Border: Vault Peak (Strict Up)</TD>\n')
+            f.write('          <TD BGCOLOR="#e8edf2">Double Slate Border: Vault Dethrone (H2H)</TD>\n')
             f.write('          <TD BGCOLOR="lightcoral">Red: Stagnation Rollback</TD>\n')
-            f.write('          <TD BGCOLOR="white"><FONT COLOR="dodgerblue3">--&gt; sex</FONT> | <FONT COLOR="darkmagenta">--&gt; graft</FONT> | <FONT COLOR="indigo">=&gt; winner</FONT> | <FONT COLOR="darkorange3">=&gt; repop</FONT></TD>\n')
+            f.write('        </TR>\n')
+            f.write('        <TR>\n')
+            f.write('          <TD COLSPAN="4" BGCOLOR="white"><FONT COLOR="dodgerblue3">--&gt; sex</FONT> | <FONT COLOR="darkmagenta">--&gt; graft</FONT> | <FONT COLOR="indigo">=&gt; winner</FONT> | <FONT COLOR="darkorange3">=&gt; repop</FONT></TD>\n')
             f.write('        </TR>\n')
             f.write('      </TABLE>\n')
             f.write('    >];\n')
@@ -633,6 +681,8 @@ def save_and_log_state(
     islands=None,
     island_wave_idx=0,
     force_vault_overwrite=False,
+    dethrone_streak=0,
+    last_benchmark_gen=0,
 ):
     """
     Saves the DNA, the visual Graphviz tree, and full session memory atomically.
@@ -674,6 +724,8 @@ def save_and_log_state(
         'doom_counter': int(doom_counter),
         'rollback_count': int(rollback_count),
         'lineage_age': int(lineage_age),
+        'dethrone_streak': max(0, int(dethrone_streak)),
+        'last_benchmark_gen': max(0, int(last_benchmark_gen)),
     }
     if islands is not None:
         state['islands'] = islands
@@ -822,6 +874,8 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
     lineage_age = 0
     islands = None
     island_wave_idx = 0
+    dethrone_streak = 0
+    last_benchmark_gen = 0
     if seed is None:
         seed = getattr(curriculum, 'seed', getattr(blueprint, 'topology_seed', getattr(blueprint, 'seed', None)))
 
@@ -878,6 +932,8 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             doom_counter = int(state.get('doom_counter', 0))
             rollback_count = int(state.get('rollback_count', 0))
             lineage_age = int(state.get('lineage_age', 0))
+            dethrone_streak = max(0, int(state.get('dethrone_streak', 0)))
+            last_benchmark_gen = max(0, int(state.get('last_benchmark_gen', 0)))
 
             active_cand = state.get('active_dna', None)
             if isinstance(active_cand, np.ndarray):
@@ -1029,6 +1085,8 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             'lineage_age': lineage_age,
             'islands': islands,
             'island_wave_idx': island_wave_idx,
+            'dethrone_streak': dethrone_streak,
+            'last_benchmark_gen': last_benchmark_gen,
         }
 
     return (

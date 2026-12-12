@@ -59,14 +59,43 @@ def _load_history_csv(csv_file):
     return rows
 
 
+def _load_benchmark_csv(csv_file):
+    """Loads fixed-seed unseen validation benchmark snapshots from history/benchmark_tier_{tier}.csv."""
+    if not csv_file or not os.path.exists(csv_file):
+        return []
+    rows = []
+    with open(csv_file, "r") as f:
+        for line in f:
+            parts = [p.strip() for p in line.strip().split(",")]
+            if len(parts) < 9 or parts[0].lower() == "gen":
+                continue
+            try:
+                rows.append({
+                    "gen": float(parts[0]),
+                    "event": parts[1],
+                    "vault_mean": float(parts[2]),
+                    "vault_tm": float(parts[3]),
+                    "vault_med": float(parts[4]),
+                    "vault_avgf": float(parts[5]),
+                    "vault_eggs": int(float(parts[6])),
+                    "best_isl_id": int(float(parts[7])),
+                    "best_isl_tm": float(parts[8]),
+                })
+            except ValueError:
+                continue
+    rows.sort(key=lambda r: r["gen"])
+    return rows
+
+
 def _parse_lineage_dot(dot_file):
-    """Extracts multi-island milestones, operators, peaks, and Cross-Island Tournaments from the DOT file."""
+    """Extracts multi-island milestones, operators, peaks, dethrones, and Cross-Island Tournaments from the DOT file."""
     if not os.path.exists(dot_file):
         return None
 
     island_events = {}  # isl_id -> list of dicts
     tournaments = []    # list of (gen, winner, target)
     peaks = []          # list of (gen, isl_id, score, op)
+    dethrones = []      # list of (gen, isl_id, score, op)
     seed_gens = []
 
     with open(dot_file, "r") as f:
@@ -107,7 +136,8 @@ def _parse_lineage_dot(dot_file):
 
             m_sc = _SCORE_RE.search(line)
             score = int(m_sc.group(1)) if m_sc else None
-            is_peak = ("peripheries=2" in line) or ("PEAK " in line)
+            is_dethrone = ("DETHRONE " in line) or ('color="slategray"' in line and "peripheries=2" in line)
+            is_peak = (not is_dethrone) and (("PEAK " in line) or ("peripheries=2" in line))
 
             if nid.startswith("stag_"):
                 op = "stag"
@@ -133,10 +163,12 @@ def _parse_lineage_dot(dot_file):
                 op = "other"
 
             if score is not None:
-                ev = {"gen": gen, "score": score, "op": op, "peak": is_peak, "nid": nid}
+                ev = {"gen": gen, "score": score, "op": op, "peak": is_peak, "dethrone": is_dethrone, "nid": nid}
                 island_events.setdefault(isl, []).append(ev)
                 if is_peak:
                     peaks.append((gen, isl, score, op))
+                elif is_dethrone:
+                    dethrones.append((gen, isl, score, op))
 
     if not seed_gens and not island_events:
         return None
@@ -145,6 +177,7 @@ def _parse_lineage_dot(dot_file):
         island_events[k].sort(key=lambda e: e["gen"])
     tournaments.sort(key=lambda t: t[0])
     peaks.sort(key=lambda p: p[0])
+    dethrones.sort(key=lambda d: d[0])
 
     island_start_gen = min(seed_gens) if seed_gens else min(
         e["gen"] for evs in island_events.values() for e in evs
@@ -154,6 +187,7 @@ def _parse_lineage_dot(dot_file):
         "island_events": island_events,
         "tournaments": tournaments,
         "peaks": peaks,
+        "dethrones": dethrones,
     }
 
 
@@ -164,7 +198,62 @@ def _island_label_color(isl_id):
     return f"I{isl_id}", palette[isl_id % len(palette)]
 
 
-def _plot_single_lineage(rows, tier, window, output_img, show_gui):
+def _overlay_benchmark_on_ax(ax, bench_rows, x_min=None, annotate_latest=False):
+    """Overlays noise-free fixed-seed validation benchmark curves (Vault TM and Best Island TM)."""
+    if not bench_rows:
+        return
+    pts = [r for r in bench_rows if (x_min is None or r["gen"] >= x_min)]
+    if not pts:
+        return
+    bg = [r["gen"] for r in pts]
+    v_tm = [r["vault_tm"] for r in pts]
+    ax.plot(
+        bg, v_tm,
+        color="#1a1a1a",
+        linewidth=2.3,
+        marker="o",
+        markerfacecolor="#e53935",
+        markeredgecolor="#1a1a1a",
+        markersize=6.0,
+        label="Vault Val-60 (Unseen TM)",
+        zorder=9,
+    )
+    isl_pts = [r for r in pts if r["best_isl_id"] >= 0 and r["best_isl_tm"] > 0]
+    if isl_pts:
+        ax.plot(
+            [r["gen"] for r in isl_pts],
+            [r["best_isl_tm"] for r in isl_pts],
+            color="#00695c",
+            linestyle="-.",
+            linewidth=1.5,
+            marker="s",
+            markersize=4.0,
+            alpha=0.85,
+            label="Best Island Val-60 TM",
+            zorder=8,
+        )
+    if annotate_latest:
+        last = pts[-1]
+        if len(pts) >= 2:
+            delta = int(round(last["vault_tm"] - pts[0]["vault_tm"]))
+            lbl = f"Val-60: {int(round(last['vault_tm'])):,} ({delta:+,})"
+        else:
+            lbl = f"Val-60: {int(round(last['vault_tm'])):,}"
+        ax.annotate(
+            lbl,
+            xy=(last["gen"], last["vault_tm"]),
+            xytext=(-8, 10),
+            textcoords="offset points",
+            ha="right",
+            fontsize=8.2,
+            fontweight="bold",
+            color="#b71c1c",
+            bbox=dict(boxstyle="round,pad=0.22", facecolor="#fff8f8", edgecolor="#e53935", alpha=0.9),
+            zorder=10,
+        )
+
+
+def _plot_single_lineage(rows, tier, window, output_img, show_gui, bench_rows=None):
     gens = np.array([r["gen"] for r in rows])
     bests = np.array([r["score"] for r in rows])
     targets = np.array([r["target"] for r in rows])
@@ -180,6 +269,7 @@ def _plot_single_lineage(rows, tier, window, output_img, show_gui):
     valid_avg = ~np.isnan(avgs)
     if np.any(valid_avg):
         ax.plot(gens[valid_avg], avgs[valid_avg], label="Lineage Era Average", color="#e67e22", linewidth=2.2)
+    _overlay_benchmark_on_ax(ax, bench_rows, annotate_latest=True)
 
     ax.set_title(f"Evolution Engine: Tier {tier} Progress (Single-Lineage)")
     ax.set_xlabel("Generation")
@@ -190,12 +280,14 @@ def _plot_single_lineage(rows, tier, window, output_img, show_gui):
     fig.savefig(output_img, dpi=150)
     print(f"✅ Chart saved as '{output_img}'.")
     _maybe_show(show_gui, output_img)
+    plt.close(fig)
 
 
-def _plot_island_events_on_ax(ax, dot_info, csv_rows, x_min=None, show_tourney_labels=True):
+def _plot_island_events_on_ax(ax, dot_info, csv_rows, bench_rows=None, x_min=None, show_tourney_labels=True):
     island_events = dot_info["island_events"]
     tournaments = dot_info["tournaments"]
     peaks = dot_info["peaks"]
+    dethrones = dot_info.get("dethrones", [])
     start_gen = dot_info["island_start_gen"]
 
     # Plot per-island verified milestone lines + operator markers
@@ -210,12 +302,12 @@ def _plot_island_events_on_ax(ax, dot_info, csv_rows, x_min=None, show_tourney_l
         ax.plot(xs, ys, color=color, linewidth=1.7, alpha=0.85, linestyle=ls, label=lbl, zorder=3)
 
         # Highlight sexual recombination (SEX = diamond, GRAFT = triangle) vs asexual (small dot)
-        asex_x = [e["gen"] for e in evs if e["op"] not in ("sex", "graft") and not e["peak"]]
-        asex_y = [e["score"] for e in evs if e["op"] not in ("sex", "graft") and not e["peak"]]
-        sex_x = [e["gen"] for e in evs if e["op"] == "sex" and not e["peak"]]
-        sex_y = [e["score"] for e in evs if e["op"] == "sex" and not e["peak"]]
-        graft_x = [e["gen"] for e in evs if e["op"] == "graft" and not e["peak"]]
-        graft_y = [e["score"] for e in evs if e["op"] == "graft" and not e["peak"]]
+        asex_x = [e["gen"] for e in evs if e["op"] not in ("sex", "graft") and not e["peak"] and not e.get("dethrone")]
+        asex_y = [e["score"] for e in evs if e["op"] not in ("sex", "graft") and not e["peak"] and not e.get("dethrone")]
+        sex_x = [e["gen"] for e in evs if e["op"] == "sex" and not e["peak"] and not e.get("dethrone")]
+        sex_y = [e["score"] for e in evs if e["op"] == "sex" and not e["peak"] and not e.get("dethrone")]
+        graft_x = [e["gen"] for e in evs if e["op"] == "graft" and not e["peak"] and not e.get("dethrone")]
+        graft_y = [e["score"] for e in evs if e["op"] == "graft" and not e["peak"] and not e.get("dethrone")]
 
         if asex_x:
             ax.scatter(asex_x, asex_y, color=color, s=16, alpha=0.75, zorder=4)
@@ -224,7 +316,21 @@ def _plot_island_events_on_ax(ax, dot_info, csv_rows, x_min=None, show_tourney_l
         if graft_x:
             ax.scatter(graft_x, graft_y, color="#26e0a8", edgecolors="#7b1fa2", linewidths=1.1, marker="^", s=44, zorder=5)
 
-    # Plot Vault Peaks (gold stars)
+    # Plot Vault Dethrones (silver/slate pentagons — head-to-head swap without breaking all-time peak)
+    deth_pts = [(g, isl_id, sc, op) for g, isl_id, sc, op in dethrones if (x_min is None or g >= x_min)]
+    if deth_pts:
+        ax.scatter(
+            [p[0] for p in deth_pts],
+            [p[2] for p in deth_pts],
+            color="#b0bec5",
+            edgecolors="#37474f",
+            linewidths=1.2,
+            marker="p",
+            s=90,
+            zorder=6,
+        )
+
+    # Plot Vault Peaks (gold stars — strictly monotonic upward ceiling breaks)
     for g, isl_id, sc, op in peaks:
         if x_min is not None and g < x_min:
             continue
@@ -238,6 +344,9 @@ def _plot_island_events_on_ax(ax, dot_info, csv_rows, x_min=None, show_tourney_l
             fontweight="bold",
             color="#8a6200",
         )
+
+    # Overlay fixed-seed unseen validation benchmark curve (noise-free progress meter)
+    _overlay_benchmark_on_ax(ax, bench_rows, x_min=x_min, annotate_latest=show_tourney_labels)
 
     # Overlay per-island CSV Era Averages (handles both legacy I0-only and new 7-col per-island rows)
     ext_rows = [r for r in csv_rows if r["island"] is not None and not np.isnan(r["avg"]) and (x_min is None or r["gen"] >= x_min)]
@@ -282,10 +391,11 @@ def _plot_island_events_on_ax(ax, dot_info, csv_rows, x_min=None, show_tourney_l
             )
 
 
-def _plot_multi_island(rows, dot_info, tier, output_img, show_gui, islands_only=False):
+def _plot_multi_island(rows, dot_info, tier, output_img, show_gui, islands_only=False, bench_rows=None):
     start_gen = dot_info["island_start_gen"]
     tournaments = dot_info["tournaments"]
     island_events = dot_info["island_events"]
+    dethrones = dot_info.get("dethrones", [])
 
     # Split pre-island trunk rows
     pre_rows = [r for r in rows if r["gen"] < start_gen]
@@ -322,7 +432,7 @@ def _plot_multi_island(rows, dot_info, tier, output_img, show_gui, islands_only=
             transform=ax_full.get_xaxis_transform(),
             va="top", ha="left", fontsize=8.5, fontweight="bold", color="#333333",
         )
-        _plot_island_events_on_ax(ax_full, dot_info, rows, x_min=start_gen, show_tourney_labels=False)
+        _plot_island_events_on_ax(ax_full, dot_info, rows, bench_rows=bench_rows, x_min=start_gen, show_tourney_labels=False)
         ax_full.set_title(f"Evolution Engine: Tier {tier} Full History (Single-Lineage Trunk + 4-Island Era)", fontsize=12, fontweight="bold")
         ax_full.set_xlabel("Generation")
         ax_full.set_ylabel("Fitness Score (Trimmed Mean)")
@@ -330,8 +440,13 @@ def _plot_multi_island(rows, dot_info, tier, output_img, show_gui, islands_only=
         ax_full.legend(loc="upper left", ncol=4, fontsize=8, framealpha=0.88)
 
     # --- PANEL 2 (BOTTOM-LEFT): Zoomed 4-Island Era Trajectories ---
-    _plot_island_events_on_ax(ax_zoom, dot_info, rows, x_min=start_gen, show_tourney_labels=True)
-    ax_zoom.set_title(f"4-Island Era Zoom (Gen {start_gen:,} → Latest)", fontsize=11, fontweight="bold")
+    _plot_island_events_on_ax(ax_zoom, dot_info, rows, bench_rows=bench_rows, x_min=start_gen, show_tourney_labels=True)
+    zoom_title = f"4-Island Era Zoom (Gen {start_gen:,} → Latest)"
+    if bench_rows:
+        last_b = bench_rows[-1]
+        delta_s = f" ({int(round(last_b['vault_tm'] - bench_rows[0]['vault_tm'])):+,})" if len(bench_rows) >= 2 else ""
+        zoom_title += f" | Val-60 Vault TM: {int(round(last_b['vault_tm'])):,}{delta_s} | Eggs: {last_b['vault_eggs']}/60"
+    ax_zoom.set_title(zoom_title, fontsize=10.5, fontweight="bold")
     ax_zoom.set_xlabel("Generation")
     ax_zoom.set_ylabel("Verified Milestone / Era Avg Score")
     ax_zoom.grid(True, alpha=0.25)
@@ -341,9 +456,15 @@ def _plot_multi_island(rows, dot_info, tier, output_img, show_gui, islands_only=
     handles.extend([
         Line2D([0], [0], marker="D", color="w", markerfacecolor="#00bcd4", markeredgecolor="#2b82d9", markersize=7, label="SEX (domain_block)"),
         Line2D([0], [0], marker="^", color="w", markerfacecolor="#26e0a8", markeredgecolor="#7b1fa2", markersize=8, label="GRAFT (wasteland)"),
-        Line2D([0], [0], marker="*", color="w", markerfacecolor="#f5b800", markeredgecolor="#6b4e00", markersize=11, label="Vault Peak"),
-        Line2D([0], [0], color="#7b4bb7", linestyle=":", linewidth=1.3, label="Tournament (T#)"),
+        Line2D([0], [0], marker="*", color="w", markerfacecolor="#f5b800", markeredgecolor="#6b4e00", markersize=11, label="Vault Peak (Up)"),
     ])
+    if dethrones:
+        handles.append(
+            Line2D([0], [0], marker="p", color="w", markerfacecolor="#b0bec5", markeredgecolor="#37474f", markersize=8, label="Vault Dethrone (H2H)")
+        )
+    handles.append(
+        Line2D([0], [0], color="#7b4bb7", linestyle=":", linewidth=1.3, label="Tournament (T#)")
+    )
     ax_zoom.legend(handles=handles, loc="lower left", ncol=2, fontsize=8, framealpha=0.88)
 
     # --- PANEL 3 (BOTTOM-RIGHT): Promotions per Era by Island + Operator Mix ---
@@ -395,6 +516,7 @@ def _plot_multi_island(rows, dot_info, tier, output_img, show_gui, islands_only=
     fig.savefig(output_img, dpi=150, bbox_inches="tight")
     print(f"✅ Multi-island chart saved as '{output_img}' ({n_eras} Eras, {len(tournaments)} Tournaments).")
     _maybe_show(show_gui, output_img)
+    plt.close(fig)
 
 
 def _maybe_show(show_gui, output_img):
@@ -423,6 +545,11 @@ def main():
     if not os.path.exists(csv_file) and os.path.exists(f"history_tier_{args.tier}.csv"):
         csv_file = f"history_tier_{args.tier}.csv"
 
+    bench_file = os.path.join("history", f"benchmark_tier_{args.tier}.csv")
+    if not os.path.exists(bench_file) and os.path.exists(f"benchmark_tier_{args.tier}.csv"):
+        bench_file = f"benchmark_tier_{args.tier}.csv"
+    bench_rows = _load_benchmark_csv(bench_file)
+
     dot_file = os.path.join("champions", f"tier_{args.tier}_lineage.dot")
     dot_info = _parse_lineage_dot(dot_file)
 
@@ -435,9 +562,12 @@ def main():
     show_gui = not args.no_show
 
     if dot_info is not None:
-        _plot_multi_island(rows, dot_info, args.tier, output_img, show_gui, islands_only=args.islands_only)
+        _plot_multi_island(
+            rows, dot_info, args.tier, output_img, show_gui,
+            islands_only=args.islands_only, bench_rows=bench_rows,
+        )
     else:
-        _plot_single_lineage(rows, args.tier, args.window, output_img, show_gui)
+        _plot_single_lineage(rows, args.tier, args.window, output_img, show_gui, bench_rows=bench_rows)
 
 
 if __name__ == "__main__":

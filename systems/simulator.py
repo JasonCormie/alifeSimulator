@@ -1649,6 +1649,9 @@ class WormEnvironment:
         if self.spawn_radius is not None:
             safe_dist = min(float(self.spawn_radius), safe_dist)
 
+        self.last_food_eaten_count = int(food_eaten_count)
+        self.last_matured_eggs_count = int(matured_eggs_count)
+        self.last_bird_attack_count = int(bird_attack_count)
         life_score = int((self.frames_lived // 10) + safe_dist + food_bonus + egg_bonus - (bird_attack_count * 1000))
         return max(1, life_score)
 
