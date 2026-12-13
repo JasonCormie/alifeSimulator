@@ -15,9 +15,9 @@ from matplotlib.lines import Line2D
 
 
 ISLAND_META = {
-    0: ("I0: Elite", "#2e9d4c"),
-    1: ("I1: Branch A", "#2b82d9"),
-    2: ("I2: Branch B", "#d99a1e"),
+    0: ("I0: Elite (15L)", "#2e9d4c"),
+    1: ("I1: Neutral Drift (5L)", "#2b82d9"),
+    2: ("I2: Hill Climber (9L)", "#d99a1e"),
     3: ("I3: Wasteland", "#9c3ec9"),
 }
 

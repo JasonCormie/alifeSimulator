@@ -133,6 +133,32 @@ def confirm_evaluate_wrapper(dna, life_seeds=None):
     return evaluate_wrapper(dna, num_lives=15, trim=1)
 
 
+def _evaluate_single_life_score(task):
+    """Evaluates one CRN life on the thread-local environment and returns (dna_idx, score)."""
+    dna_idx, dna, seed = task
+    current_starting_yolk = getattr(active_tier, 'starting_yolk', 500.0)
+    env = get_thread_worker_env()
+    env.reset(dna=dna, starting_yolk=current_starting_yolk, curriculum_tier=TARGET_TIER, life_seed=int(seed))
+    return dna_idx, int(env.evaluate_life(diag_logger=diag_logger))
+
+
+def evaluate_panel_wrapper(dnas, life_seeds, pool):
+    """Flattens all (genome, life_seed) pairs across every worker thread for 100% CPU saturation."""
+    if not dnas:
+        return []
+    tasks = [
+        (idx, dnas[idx], int(seed))
+        for idx in range(len(dnas))
+        for seed in life_seeds
+    ]
+    results = list(pool.map(_evaluate_single_life_score, tasks))
+    scores_by_idx = [[] for _ in range(len(dnas))]
+    for idx, sc in results:
+        scores_by_idx[idx].append(sc)
+    trim = 2 if len(life_seeds) >= 40 else 1
+    return [trimmed_mean_score(sc_list, trim=trim) for sc_list in scores_by_idx]
+
+
 def _evaluate_validation_life(task):
     """Evaluates one fixed unseen validation life and returns (u_idx, score, frames_lived, matured_eggs)."""
     u_idx, dna, seed = task
@@ -300,5 +326,6 @@ if __name__ == '__main__':
         num_islands=args.islands,
         validation_benchmark_fn=validation_benchmark_wrapper,
         benchmark_interval_gens=args.benchmark_interval,
+        evaluate_panel_fn=evaluate_panel_wrapper,
     )
     engine.run()

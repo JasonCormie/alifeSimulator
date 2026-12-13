@@ -848,9 +848,9 @@ def test_lineage_dot_islands_and_sex_rendering():
                 "subgraph cluster_island_3",
                 "subgraph cluster_e1_island_0",
                 "subgraph cluster_e1_island_2",
-                'Island 0: ELITE (Core Source)',
-                'Island 1: BRANCH A (Core Source)',
-                'Island 2: BRANCH B (Core Source)',
+                'Island 0: ELITE (Strict Polisher)',
+                'Island 1: NEUTRAL DRIFT (5L Stepping-Stone)',
+                'Island 2: HILL CLIMBER (9L Paired)',
                 'Island 3: RADIOACTIVE WASTELAND (Mutator Sink)',
                 'shape=hexagon',
                 'label="sex"',
@@ -1358,6 +1358,7 @@ def test_tournament_vault_win_reanchors_stale_ceiling_and_stage2_crn_dethrones()
                 crossover_fn=lambda a, b, mode="domain_block": cand_dna.copy(),
                 num_islands=4,
                 vault_confirm_lives=50,
+                allow_mid_era_dethrone=True,
             )
             try:
                 eng_b.run()
@@ -1440,7 +1441,7 @@ def test_dethrone_escalating_margin_and_streak_reset():
                 def eval_w(dna, life_seeds=None):
                     n_l = len(life_seeds) if life_seeds is not None else 5
                     if np.array_equal(dna, cand_dna):
-                        return cand_50_score if n_l >= 40 else 15800
+                        return cand_50_score if n_l >= 40 else 16100
                     if n_l >= 40:
                         return vault_50_score
                     return 14000
@@ -1483,6 +1484,7 @@ def test_dethrone_escalating_margin_and_streak_reset():
                     num_islands=4,
                     vault_confirm_lives=50,
                     tournament_lives=50,
+                    allow_mid_era_dethrone=True,
                 )
                 try:
                     eng.run()
@@ -1700,6 +1702,394 @@ def test_validation_benchmark_triggers_csv_and_plot_overlay():
     print("  PASS")
 
 
+def test_flattened_panel_evaluator_all_stages():
+    print("Running test_flattened_panel_evaluator_all_stages...")
+    # Verify evaluate_panel_fn is invoked across ALL CRN stages: 5L wave, 9L I2 confirm,
+    # 15L I0 confirm, 50L Vault Stage 2, and 50L Cross-Island Tournament.
+    base_dna = np.array([14000.0, 0.0], dtype=np.float64)
+    cand_dna = np.array([15600.0, 1.0], dtype=np.float64)
+    panel_calls = []
+
+    def panel_fn(dnas, life_seeds, pool):
+        panel_calls.append((len(dnas), len(life_seeds)))
+        out = []
+        for d in dnas:
+            if d[1] == 1.0:
+                out.append(16200 if len(life_seeds) >= 40 else 15600)
+            else:
+                out.append(14000)
+        return out
+
+    # Run 1: I0 wave -> 5L wave + 15L Stage 1 + 50L Stage 2 PEAK
+    st = _make_legacy_state(base_dna, target=14200, ceiling=15000)
+    st['islands'] = [
+        {'id': 0, 'role': 'elite', 'dna': base_dna.copy(), 'local_target_score': 14200, 'local_best_score': 14200, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i0_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(base_dna.copy(), 'i0_0', 0.0, 14200, 14200, 0)]},
+        {'id': 1, 'role': 'branch_a', 'dna': base_dna.copy(), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i1_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(base_dna.copy(), 'i1_0', 0.0, 14000, 14000, 0)]},
+        {'id': 2, 'role': 'branch_b', 'dna': base_dna.copy(), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i2_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(base_dna.copy(), 'i2_0', 0.0, 14000, 14000, 0)]},
+        {'id': 3, 'role': 'wasteland', 'dna': base_dna.copy(), 'local_target_score': 11000, 'local_best_score': 11000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i3_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+    ]
+    st['island_wave_idx'] = 0
+
+    def stop_save(payload):
+        raise _StopTest()
+
+    eng1 = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        mutate_fn=lambda d, scale="micro": cand_dna.copy(),
+        load_state_fn=lambda: st,
+        save_state_fn=stop_save,
+        population_size=4,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=50000,
+        confirm_evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": cand_dna.copy(),
+        num_islands=4,
+        vault_confirm_lives=50,
+        evaluate_panel_fn=panel_fn,
+    )
+    try:
+        eng1.run()
+    except _StopTest:
+        pass
+
+    lens1 = [l for _, l in panel_calls]
+    assert 5 in lens1 and 15 in lens1 and 50 in lens1, f"Expected 5L/15L/50L panel calls, got {panel_calls}"
+
+    # Run 2: I2 wave (non-ceiling climb) -> 5L wave + 9L paired confirm
+    panel_calls.clear()
+    st2 = _make_legacy_state(base_dna, target=14200, ceiling=18000)
+    st2['islands'] = [dict(x) for x in st['islands']]
+    st2['island_wave_idx'] = 2
+    eng2 = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        mutate_fn=lambda d, scale="micro": np.array([14500.0, 2.0]),
+        load_state_fn=lambda: st2,
+        save_state_fn=stop_save,
+        population_size=4,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=50000,
+        confirm_evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": np.array([14500.0, 2.0]),
+        num_islands=4,
+        branch_b_confirm_lives=9,
+        evaluate_panel_fn=lambda dnas, seeds, pool: (panel_calls.append((len(dnas), len(seeds))) or [int(d[0]) for d in dnas]),
+    )
+    try:
+        eng2.run()
+    except _StopTest:
+        pass
+
+    lens2 = [l for _, l in panel_calls]
+    assert 5 in lens2 and 9 in lens2 and 15 not in lens2, f"Expected 5L+9L (not 15L) on I2, got {panel_calls}"
+
+    # Run 3: Global Doomsday Tournament -> 50L Tournament via evaluate_panel_fn
+    panel_calls.clear()
+    st3 = _make_legacy_state(base_dna, target=14200, ceiling=18000)
+    st3['islands'] = [dict(x) for x in st['islands']]
+    st3['doom_counter'] = 99
+    eng3 = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        mutate_fn=lambda d, scale="micro": np.array([12000.0, 0.0]),
+        load_state_fn=lambda: st3,
+        save_state_fn=stop_save,
+        population_size=4,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=100,
+        confirm_evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": np.array([12000.0, 0.0]),
+        num_islands=4,
+        tournament_lives=50,
+        evaluate_panel_fn=lambda dnas, seeds, pool: (panel_calls.append((len(dnas), len(seeds))) or [int(d[0]) for d in dnas]),
+    )
+    try:
+        eng3.run()
+    except _StopTest:
+        pass
+
+    lens3 = [l for _, l in panel_calls]
+    assert 50 in lens3, f"Expected 50L Tournament panel call, got {panel_calls}"
+    print("  Flattened evaluate_panel_fn invoked across 5L, 9L, 15L, 50L Vault, and 50L Tournament stages")
+    print("  PASS")
+
+
+def test_branch_a_neutral_drift_multistage_and_bounded_recovery():
+    print("Running test_branch_a_neutral_drift_multistage_and_bounded_recovery...")
+    # Stage 1: I1 starts at 14000 (core_ref=14500, 85% floor=12325). Mutant A scores 13700 (-2.1% >= 0.97*14000=13580)
+    #          -> MUST be adopted in memory on I1 with ZERO 15L confirms and ZERO disk saves!
+    # Stage 2: Next I1 wave mutates FROM Mutant A (dna[1]==1.0) -> produces Mutant B scoring 15200 (> local_best 14000)
+    #          -> MUST promote Mutant B, emit DOT node, and persist state!
+    base_dna = np.array([14000.0, 0.0], dtype=np.float64)
+    st = _make_legacy_state(base_dna, target=14500, ceiling=16000)
+    st['islands'] = [
+        {'id': 0, 'role': 'elite', 'dna': np.array([14500.0, 10.0]), 'local_target_score': 14500, 'local_best_score': 14500, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i0_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(np.array([14500.0, 10.0]), 'i0_0', 0.0, 14500, 14500, 0)]},
+        {'id': 1, 'role': 'branch_a', 'dna': np.array([14000.0, 0.0]), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i1_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(np.array([14000.0, 0.0]), 'i1_0', 0.0, 14000, 14000, 0)]},
+        {'id': 2, 'role': 'branch_b', 'dna': np.array([14000.0, 20.0]), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i2_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(np.array([14000.0, 20.0]), 'i2_0', 0.0, 14000, 14000, 0)]},
+        {'id': 3, 'role': 'wasteland', 'dna': np.array([12000.0, 30.0]), 'local_target_score': 12000, 'local_best_score': 12000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i3_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+    ]
+    st['island_wave_idx'] = 1
+
+    confirm_calls = {'n': 0}
+    saved = []
+    stage2_unlocked = {'ok': False}
+
+    def mutate_2step(dna, scale="micro"):
+        if dna[1] == 0.0:
+            # Stage-1 slightly costly scaffolding mutation (-2.1%)
+            return np.array([13700.0, 1.0])
+        if dna[1] == 1.0:
+            # Stage-2 synergy only possible if Stage-1 survived!
+            stage2_unlocked['ok'] = True
+            return np.array([15200.0, 2.0])
+        return np.array([11000.0, dna[1]])  # Keep other islands idle during test
+
+    def confirm_fn(dna, life_seeds=None):
+        confirm_calls['n'] += 1
+        return int(dna[0])
+
+    def save_fn(payload):
+        saved.append(payload)
+        if payload['islands'][1]['dna'][1] == 2.0:
+            raise _StopTest()
+
+    eng = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        mutate_fn=mutate_2step,
+        load_state_fn=lambda: st,
+        save_state_fn=save_fn,
+        population_size=4,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=50000,
+        confirm_evaluate_fn=confirm_fn,
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": np.array([11000.0, a[1]]),
+        num_islands=4,
+    )
+    try:
+        eng.run()
+    except _StopTest:
+        pass
+
+    assert stage2_unlocked['ok'], "Stage-1 (-2.1%) neutral mutation did NOT survive on I1 to unlock Stage-2!"
+    assert confirm_calls['n'] == 1, f"Expected confirm_fn called ONLY once (warmup), got {confirm_calls['n']}"
+    assert len(saved) == 1, f"Expected ZERO disk saves on Stage-1 sideways step and 1 save on Stage-2 breakthrough, got {len(saved)}"
+    assert saved[-1]['islands'][1]['local_best_score'] == 15200
+    assert saved[-1]['islands'][1]['dna'][1] == 2.0
+
+    # Part B: Die-off recovery when I1 falls below 85% floor (12325) for 3 consecutive waves
+    st_die = _make_legacy_state(base_dna, target=14500, ceiling=16000)
+    st_die['islands'] = [
+        {'id': 0, 'role': 'elite', 'dna': np.array([14500.0, 10.0]), 'local_target_score': 14500, 'local_best_score': 14500, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i0_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(np.array([14500.0, 10.0]), 'i0_0', 0.0, 14500, 14500, 0)]},
+        {'id': 1, 'role': 'branch_a', 'dna': np.array([14000.0, 0.0]), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i1_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 2, 'ancestry_stack': [(np.array([14000.0, 0.0]), 'i1_0', 0.0, 14000, 14000, 0)]},
+        {'id': 2, 'role': 'branch_b', 'dna': np.array([14000.0, 20.0]), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i2_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(np.array([14000.0, 20.0]), 'i2_0', 0.0, 14000, 14000, 0)]},
+        {'id': 3, 'role': 'wasteland', 'dna': np.array([12000.0, 30.0]), 'local_target_score': 12000, 'local_best_score': 12000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i3_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+    ]
+    st_die['island_wave_idx'] = 1
+    reseed_obs = []
+    eng_die = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        mutate_fn=lambda d, scale="micro": np.array([10500.0, d[1]]),
+        load_state_fn=lambda: st_die,
+        save_state_fn=lambda p: (reseed_obs.append(p), (_ for _ in ()).throw(_StopTest()) if p['islands'][1]['node_id'].startswith('branch_reseed_i1_') else None),
+        population_size=4,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=50000,
+        confirm_evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": np.array([10500.0, 888.0]),
+        num_islands=4,
+    )
+    try:
+        eng_die.run()
+    except _StopTest:
+        pass
+    assert reseed_obs and reseed_obs[-1]['islands'][1]['node_id'].startswith('branch_reseed_i1_')
+    assert reseed_obs[-1]['islands'][1]['dieoff_strikes'] == 0
+    assert reseed_obs[-1]['islands'][0]['dna'][1] == 10.0 and reseed_obs[-1]['islands'][2]['dna'][1] == 20.0
+    print("  I1 neutral-drift Stage-1 (-2.1%) survived with 0 confirm/disk overhead, unlocked Stage-2, and bounded die-off recovery works")
+    print("  PASS")
+
+
+def test_branch_b_9life_paired_hill_climber_no_ema_lockup():
+    print("Running test_branch_b_9life_paired_hill_climber_no_ema_lockup...")
+    # I2 has an inflated historical local_best_score=17500 & local_target_score=16500, while live parent scores 14000.
+    # Child scores 14400 on 5L and 14350 vs parent 14000 on 9L paired CRN (< 16500, >= 80% floor 11600)
+    # -> MUST run 9L confirm (NOT 15L) and promote immediately without EMA lockup!
+    base_dna = np.array([14000.0, 0.0], dtype=np.float64)
+    child_dna = np.array([14400.0, 5.0], dtype=np.float64)
+    st = _make_legacy_state(base_dna, target=14500, ceiling=16000)
+    st['islands'] = [
+        {'id': 0, 'role': 'elite', 'dna': np.array([14500.0, 10.0]), 'local_target_score': 14500, 'local_best_score': 14500, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i0_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(np.array([14500.0, 10.0]), 'i0_0', 0.0, 14500, 14500, 0)]},
+        {'id': 1, 'role': 'branch_a', 'dna': np.array([14000.0, 20.0]), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i1_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(np.array([14000.0, 20.0]), 'i1_0', 0.0, 14000, 14000, 0)]},
+        {'id': 2, 'role': 'branch_b', 'dna': base_dna.copy(), 'local_target_score': 16500, 'local_best_score': 17500, 'stagnation_counter': 150.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i2_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(base_dna.copy(), 'i2_0', 0.0, 16500, 17500, 0)]},
+        {'id': 3, 'role': 'wasteland', 'dna': np.array([12000.0, 30.0]), 'local_target_score': 12000, 'local_best_score': 12000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i3_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+    ]
+    st['island_wave_idx'] = 2
+
+    seen_confirm_lens = []
+    observed_i2_dna = []
+
+    def confirm_9(dna, life_seeds=None):
+        if life_seeds is not None:
+            seen_confirm_lens.append(len(life_seeds))
+            return 14350 if dna[1] == 5.0 else 14000
+        return int(dna[0])
+
+    # Stop right after I2 completes its wave (on next wave's eval for I3)
+    waves_run = {'n': 0}
+    def eval_fn(dna, life_seeds=None):
+        if dna[1] == 30.0:
+            observed_i2_dna.append(st['islands'][2]['dna'].copy())
+            raise _StopTest()
+        return int(dna[0])
+
+    eng = UniversalEvolutionEngine(
+        evaluate_fn=eval_fn,
+        mutate_fn=lambda d, scale="micro": child_dna.copy(),
+        load_state_fn=lambda: st,
+        save_state_fn=lambda p: None,
+        population_size=4,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=50000,
+        confirm_evaluate_fn=confirm_9,
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": child_dna.copy(),
+        num_islands=4,
+        branch_b_confirm_lives=9,
+    )
+    try:
+        eng.run()
+    except _StopTest:
+        pass
+
+    assert seen_confirm_lens and all(n == 9 for n in seen_confirm_lens), f"Expected 9-life confirm on I2, got {seen_confirm_lens}"
+    # Verify via engine's internal island update: re-run stopping on save when child is xover (logged to DOT)
+    saved_i2 = []
+    st_x = _make_legacy_state(base_dna, target=14500, ceiling=16000)
+    st_x['islands'] = [dict(x) for x in st['islands']]
+    st_x['island_wave_idx'] = 2
+    eng_x = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: int(d[0]),
+        mutate_fn=lambda d, scale="micro": np.array([14450.0, 6.0]) if d[1] == 99.0 else np.array([13000.0, 0.0]),
+        load_state_fn=lambda: st_x,
+        save_state_fn=lambda p: (saved_i2.append(p), (_ for _ in ()).throw(_StopTest())),
+        population_size=6,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=50000,
+        confirm_evaluate_fn=lambda d, life_seeds=None: 14450 if d[1] == 6.0 else 14000,
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": np.array([14450.0, 99.0]),
+        num_islands=4,
+        branch_b_confirm_lives=9,
+    )
+    try:
+        eng_x.run()
+    except _StopTest:
+        pass
+    assert saved_i2, "I2 paired 9-life winner did not promote & persist!"
+    assert saved_i2[-1]['islands'][2]['dna'][1] == 6.0
+    assert saved_i2[-1]['islands'][2]['local_target_score'] == 14450, "I2 local_target_score should track live verified 9L fitness (14450), not stay locked at 16500!"
+    assert saved_i2[-1]['islands'][2]['stagnation_counter'] == 0.0
+    print("  I2 9-life paired CRN hill-climber promoted cleanly past inflated 16500 EMA hurdle")
+    print("  PASS")
+
+
+def test_elite_soft_stagnation_hurdle_decay_and_default_no_dethrone():
+    print("Running test_elite_soft_stagnation_hurdle_decay_and_default_no_dethrone...")
+    # Part A: I0 starts at inflated target=16500, era_avg=13500 (lineage_count=60), stagnation_counter=198.
+    # Crossing 200 stagnant gens must softly decay I0's target by 2% (16500 -> 16170), floored at 1.05 * era_avg.
+    base_dna = np.array([13500.0, 0.0], dtype=np.float64)
+    st = _make_legacy_state(base_dna, target=16500, ceiling=15300)
+    st['islands'] = [
+        {'id': 0, 'role': 'elite', 'dna': base_dna.copy(), 'local_target_score': 16500, 'local_best_score': 17000, 'stagnation_counter': 198.0, 'rollback_count': 0, 'age': 200, 'node_id': 'i0_0', 'lineage_total': 13500.0 * 60, 'lineage_count': 60, 'dieoff_strikes': 0, 'ancestry_stack': [(base_dna.copy(), 'i0_0', 13500.0, 16500, 17000, 0)]},
+        {'id': 1, 'role': 'branch_a', 'dna': base_dna.copy(), 'local_target_score': 13500, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i1_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(base_dna.copy(), 'i1_0', 0.0, 13500, 14000, 0)]},
+        {'id': 2, 'role': 'branch_b', 'dna': base_dna.copy(), 'local_target_score': 13500, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i2_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(base_dna.copy(), 'i2_0', 0.0, 13500, 14000, 0)]},
+        {'id': 3, 'role': 'wasteland', 'dna': base_dna.copy(), 'local_target_score': 11000, 'local_best_score': 11000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i3_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+    ]
+    st['island_wave_idx'] = 0
+
+    # Stop via periodic benchmark right after wave 1 completes so we can inspect I0's decayed target cleanly
+    captured = []
+    eng_decay = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: 13500,
+        mutate_fn=lambda d, scale="micro": base_dna.copy(),
+        load_state_fn=lambda: st,
+        save_state_fn=lambda p: (captured.append(p), (_ for _ in ()).throw(_StopTest()) if p.get('event_op') == 'val_periodic' else None),
+        population_size=4,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=50000,
+        confirm_evaluate_fn=lambda d, life_seeds=None: 13500,
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": base_dna.copy(),
+        num_islands=4,
+        validation_benchmark_fn=lambda **kw: None,
+        benchmark_interval_gens=3,
+    )
+    st['last_benchmark_gen'] = 100
+    try:
+        eng_decay.run()
+    except _StopTest:
+        pass
+    assert captured, "Expected periodic save after I0 wave"
+    decayed_target = captured[-1]['islands'][0]['local_target_score']
+    assert decayed_target == int(round(16500 * 0.98)), f"Expected I0 soft hurdle decay 16500 -> 16170, got {decayed_target}"
+
+    # Part B: Default allow_mid_era_dethrone=False rejects sub-ceiling +6.9% challenger from overwriting Vault!
+    vault_dna = np.array([14030.0, 0.0], dtype=np.float64)
+    challenger_dna = np.array([15600.0, 9.0], dtype=np.float64)
+    st_nodeth = _make_legacy_state(vault_dna, target=14200, ceiling=15300)
+    st_nodeth['islands'] = [
+        {'id': 0, 'role': 'elite', 'dna': vault_dna.copy(), 'local_target_score': 14200, 'local_best_score': 14200, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i0_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'i0_0', 0.0, 14200, 14200, 0)]},
+        {'id': 1, 'role': 'branch_a', 'dna': vault_dna.copy(), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i1_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'i1_0', 0.0, 14000, 14000, 0)]},
+        {'id': 2, 'role': 'branch_b', 'dna': vault_dna.copy(), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i2_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'i2_0', 0.0, 14000, 14000, 0)]},
+        {'id': 3, 'role': 'wasteland', 'dna': vault_dna.copy(), 'local_target_score': 11000, 'local_best_score': 11000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i3_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+    ]
+    st_nodeth['island_wave_idx'] = 0
+
+    def subceil_eval(dna, life_seeds=None):
+        n_l = len(life_seeds) if life_seeds is not None else 5
+        if dna[1] == 9.0:
+            return 15000 if n_l >= 40 else 15600
+        return 14030 if n_l >= 40 else 14100
+
+    saved_nodeth = []
+    eng_nodeth = UniversalEvolutionEngine(
+        evaluate_fn=subceil_eval,
+        mutate_fn=lambda d, scale="micro": challenger_dna.copy(),
+        load_state_fn=lambda: st_nodeth,
+        save_state_fn=lambda p: (saved_nodeth.append(p), (_ for _ in ()).throw(_StopTest())),
+        population_size=4,
+        fitness_baseline=200,
+        base_patience=500,
+        max_doom_patience=50000,
+        confirm_evaluate_fn=subceil_eval,
+        calibrate_initial_hurdle=False,
+        crossover_fn=lambda a, b, mode="domain_block": challenger_dna.copy(),
+        num_islands=4,
+        vault_confirm_lives=50,
+    )
+    try:
+        eng_nodeth.run()
+    except _StopTest:
+        pass
+    assert saved_nodeth, "Local I0 promotion should still succeed even when sub-ceiling Vault overwrite is rejected"
+    assert np.array_equal(saved_nodeth[-1]['absolute_best_dna'], vault_dna), "Default allow_mid_era_dethrone=False must NOT overwrite Vault with sub-ceiling winner!"
+    assert saved_nodeth[-1]['absolute_ceiling_score'] == 15300
+    assert saved_nodeth[-1]['dethrone_streak'] == 0
+    print("  I0 soft stagnation hurdle decay (16500 -> 16170) and default noise-free Vault protection verified")
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_multiscale_mutation_scaling_and_masks()
     test_domain_block_and_wasteland_graft_crossover()
@@ -1715,4 +2105,8 @@ if __name__ == "__main__":
     test_tournament_vault_win_reanchors_stale_ceiling_and_stage2_crn_dethrones()
     test_dethrone_escalating_margin_and_streak_reset()
     test_validation_benchmark_triggers_csv_and_plot_overlay()
-    print("\nALL 14 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")
+    test_flattened_panel_evaluator_all_stages()
+    test_branch_a_neutral_drift_multistage_and_bounded_recovery()
+    test_branch_b_9life_paired_hill_climber_no_ema_lockup()
+    test_elite_soft_stagnation_hurdle_decay_and_default_no_dethrone()
+    print("\nALL 18 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")

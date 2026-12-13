@@ -42,7 +42,9 @@ class UniversalEvolutionEngine:
                  crossover_fn=None, num_islands=1, tournament_lives=50,
                  vault_confirm_lives=50, dethrone_base_margin=0.04,
                  dethrone_step_margin=0.02, validation_benchmark_fn=None,
-                 benchmark_interval_gens=10000):
+                 benchmark_interval_gens=10000, evaluate_panel_fn=None,
+                 allow_mid_era_dethrone=False, vault_trigger_margin=0.03,
+                 neutral_drift_tolerance=0.97, branch_b_confirm_lives=9):
         # Injected Domain Functions
         self.evaluate_fn = evaluate_fn
         self.mutate_fn = mutate_fn
@@ -58,6 +60,11 @@ class UniversalEvolutionEngine:
         self.dethrone_step_margin = max(0.0, float(dethrone_step_margin))
         self.validation_benchmark_fn = validation_benchmark_fn
         self.benchmark_interval_gens = max(1, int(benchmark_interval_gens or 10000))
+        self.evaluate_panel_fn = evaluate_panel_fn
+        self.allow_mid_era_dethrone = bool(allow_mid_era_dethrone)
+        self.vault_trigger_margin = max(0.0, float(vault_trigger_margin))
+        self.neutral_drift_tolerance = max(0.0, min(1.0, float(neutral_drift_tolerance)))
+        self.branch_b_confirm_lives = max(1, int(branch_b_confirm_lives or 9))
         
         # Engine Hyperparameters (saturates 100% of logical CPU cores by default)
         self.population_size = population_size or max(1, mp.cpu_count())
@@ -69,6 +76,36 @@ class UniversalEvolutionEngine:
 
     def _dethrone_margin(self, dethrone_streak):
         return self.dethrone_base_margin + (self.dethrone_step_margin * max(0, int(dethrone_streak)))
+
+    def _eval_panel(self, dnas, life_seeds, pool, fallback_fn, supports_crn):
+        """Evaluates a panel of genomes across matched CRN seeds, saturating all cores via evaluate_panel_fn when available."""
+        if not dnas:
+            return []
+        if supports_crn and life_seeds is not None and self.evaluate_panel_fn is not None:
+            return [int(s) for s in self.evaluate_panel_fn(dnas, life_seeds, pool)]
+        if supports_crn and life_seeds is not None:
+            return [int(s) for s in pool.map(lambda d: fallback_fn(d, life_seeds=life_seeds), dnas)]
+        return [int(s) for s in pool.map(fallback_fn, dnas)]
+
+    @staticmethod
+    def _compute_core_ref(absolute_ceiling_score, elite):
+        """Self-anchored reference fitness for viability floors (never inflated by noisy EMA spikes)."""
+        ceil = int(absolute_ceiling_score or 0)
+        e_tgt = int(elite.get('local_target_score', 0) or 0) if isinstance(elite, dict) else 0
+        if ceil > 0 and e_tgt > 0:
+            return min(ceil, e_tgt)
+        if ceil > 0:
+            return ceil
+        if e_tgt > 0:
+            return e_tgt
+        return 0
+
+    def _vault_trigger_threshold(self, absolute_ceiling_score, apply_margin=True):
+        """5-life Vault challenge gate (adds a small noise buffer on explorer islands to avoid wasted Stage 1/2 triggers)."""
+        ceil = int(absolute_ceiling_score or 0)
+        if ceil <= 0 or (not apply_margin) or self.vault_trigger_margin <= 0.0:
+            return ceil
+        return int(round(ceil * (1.0 + self.vault_trigger_margin)))
 
     def _call_mutate(self, dna, scale="standard", supports_scale=False):
         if supports_scale:
@@ -264,8 +301,18 @@ class UniversalEvolutionEngine:
             n_waste = max(1, int(round(rem * 0.60))) if rem > 0 else 0
             n_macro = max(0, rem - n_waste)
             slots = (['wasteland'] * n_waste) + (['macro'] * n_macro) + (['xover'] * n_xover)
+        elif role == 'branch_b':
+            # Paired Structural Hill-Climber (richer macro/standard mix alongside micro, xover, graft)
+            n_xover = max(1, int(round(num_children * 0.14))) if (can_xover and sibling_cores and num_children >= 4) else 0
+            n_graft = max(1, int(round(num_children * 0.14))) if (can_xover and wasteland_isl is not None and num_children >= 4) else 0
+            rem = max(0, num_children - n_xover - n_graft)
+            n_macro = max(1, int(round(rem * 0.40))) if rem >= 3 else 0
+            rem2 = max(0, rem - n_macro)
+            n_std = (rem2 + 1) // 2
+            n_micro = max(0, rem2 - n_std)
+            slots = (['micro'] * n_micro) + (['standard'] * n_std) + (['macro'] * n_macro) + (['xover'] * n_xover) + (['graft'] * n_graft)
         else:
-            # Independent Core Branch (branch_a, branch_b, ...)
+            # Independent Core Branch (branch_a: Neutral-Drift Stepping-Stone Explorer, or extra branches)
             n_xover = max(1, int(round(num_children * 0.14))) if (can_xover and sibling_cores and num_children >= 4) else 0
             n_graft = max(1, int(round(num_children * 0.14))) if (can_xover and wasteland_isl is not None and num_children >= 4) else 0
             rem = max(0, num_children - n_xover - n_graft)
@@ -303,7 +350,8 @@ class UniversalEvolutionEngine:
                 children_mate_nodes.append(None)
             elif slot == 'xover':
                 if role == 'elite':
-                    mate = max(sibling_cores, key=lambda x: x['local_target_score'])
+                    # Sample evenly across sibling explorer niches (Neutral-Drift I1 & Paired Hill-Climber I2)
+                    mate = sibling_cores[int(crn_rng.integers(0, len(sibling_cores)))]
                     post_scale = "micro"
                 elif role == 'wasteland':
                     mate = core_islands[int(crn_rng.integers(0, len(core_islands)))]
@@ -425,17 +473,17 @@ class UniversalEvolutionEngine:
                 if eval_supports_crn:
                     batch_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=5))
                     wave_dna = [parent_dna] + children_dna
-                    wave_scores = list(pool.map(lambda d: self.evaluate_fn(d, life_seeds=batch_seeds), wave_dna))
+                    wave_scores = self._eval_panel(wave_dna, batch_seeds, pool, self.evaluate_fn, supports_crn=True)
                     parent_batch_score = wave_scores[0]
                     batch_scores = wave_scores[1:]
                 else:
-                    if is_wasteland:
+                    if is_wasteland or island['role'] in ('branch_a', 'branch_b'):
                         wave_dna = [parent_dna] + children_dna
-                        wave_scores = list(pool.map(self.evaluate_fn, wave_dna))
+                        wave_scores = self._eval_panel(wave_dna, None, pool, self.evaluate_fn, supports_crn=False)
                         parent_batch_score = wave_scores[0]
                         batch_scores = wave_scores[1:]
                     else:
-                        batch_scores = list(pool.map(self.evaluate_fn, children_dna))
+                        batch_scores = self._eval_panel(children_dna, None, pool, self.evaluate_fn, supports_crn=False)
                         parent_batch_score = None
 
                 batch_size = len(batch_scores)
@@ -449,16 +497,208 @@ class UniversalEvolutionEngine:
                 best_child_mate_node = children_mate_nodes[best_child_idx]
 
                 core_islands = [isl for isl in islands if isl['role'] != 'wasteland']
+                core_ref = self._compute_core_ref(absolute_ceiling_score, islands[0])
+
+                def _island_local_patience(isl):
+                    p_ref = max(int(isl['local_target_score']), int(isl['local_best_score']))
+                    scaled = min(self.max_doom_patience, self.base_patience + (p_ref // 100))
+                    pat = scaled * 2 if p_ref > self.score_threshold else scaled
+                    if isl['rollback_count'] > 0:
+                        pat = max(1, pat // (2 ** isl['rollback_count']))
+                    return pat
+
+                def _emit_core_milestone_dot(isl, promoted_score, child_tag, mate_node, is_peak, is_dethrone, dethrone_pct_val, prev_champ_avg):
+                    new_node_id = f"champ_i{isl['id']}_{generation}"
+                    vault_ev = (is_peak or is_dethrone)
+                    if is_peak:
+                        crown = "PEAK "
+                        vault_border = ', peripheries=2, color="goldenrod", penwidth=2.5'
+                        dethrone_suffix = ""
+                    elif is_dethrone:
+                        crown = "DETHRONE "
+                        vault_border = ', peripheries=2, color="slategray", penwidth=2.2'
+                        dethrone_suffix = f" (+{dethrone_pct_val:.1f}% vs V)"
+                    else:
+                        crown = ""
+                        vault_border = ""
+                        dethrone_suffix = ""
+                    is_xover = child_tag.startswith("xover:")
+                    is_graft = child_tag.startswith("graft:")
+
+                    if is_xover:
+                        mate_ref = child_tag.split(":", 1)[1]
+                        node_attrs = vault_border if vault_ev else ', color="dodgerblue3", penwidth=1.8'
+                        dot_nodes.append(
+                            f'"{new_node_id}" [shape=hexagon, label="{crown}SEX [{tag}]\\nI{isl["id"]} x {mate_ref} (domain_block)\\nGen {generation} | Score {promoted_score}{dethrone_suffix}", fillcolor="cyan"{node_attrs}];'
+                        )
+                    elif is_graft:
+                        mate_ref = child_tag.split(":", 1)[1]
+                        node_attrs = vault_border if vault_ev else ', color="darkmagenta", penwidth=2.0'
+                        dot_nodes.append(
+                            f'"{new_node_id}" [shape=hexagon, label="{crown}GRAFT [{tag}]\\nI{isl["id"]} x {mate_ref}:WASTE\\nGen {generation} | Score {promoted_score}{dethrone_suffix}", fillcolor="aquamarine"{node_attrs}];'
+                        )
+                    else:
+                        if isl['role'] == 'elite':
+                            node_color = "lightgreen"
+                        elif isl['role'] == 'branch_a':
+                            node_color = "lightskyblue"
+                        else:
+                            node_color = "khaki"
+                        dot_nodes.append(
+                            f'"{new_node_id}" [shape=box, label="{crown}{tag} ({child_tag})\\nGen {generation}\\nScore {promoted_score}{dethrone_suffix}", fillcolor="{node_color}"{vault_border}];'
+                        )
+
+                    dot_edges.append(f'"{isl["node_id"]}" -> "{new_node_id}";')
+                    if mate_node is not None and mate_node != isl['node_id']:
+                        if is_graft:
+                            dot_edges.append(
+                                f'"{mate_node}" -> "{new_node_id}" [label="graft", style=dashed, color="darkmagenta", fontcolor="darkmagenta", penwidth=2.0, constraint=false];'
+                            )
+                        else:
+                            dot_edges.append(
+                                f'"{mate_node}" -> "{new_node_id}" [label="sex", style=dashed, color="dodgerblue3", fontcolor="dodgerblue3", penwidth=1.8, constraint=false];'
+                            )
+                    isl['node_id'] = new_node_id
+
+                    # Deduplicate micro-steps & cap per-island ancestry_stack <= 10 (<= 40 total across 4 islands)
+                    istack = isl['ancestry_stack']
+                    last_milestone_target = istack[-1][3] if len(istack) > 0 else None
+                    min_stack_step = max(25, int(last_milestone_target * 0.005)) if last_milestone_target is not None else 0
+                    if vault_ev or last_milestone_target is None or (isl['local_target_score'] - last_milestone_target) >= min_stack_step or (promoted_score > (istack[-1][4] if len(istack) > 0 else 0)):
+                        istack.append((
+                            isl['dna'].copy(), isl['node_id'], prev_champ_avg,
+                            isl['local_target_score'], isl['local_best_score'], 0
+                        ))
+                        if len(istack) > 10:
+                            istack[:] = [istack[0]] + istack[-9:]
+
+                def _handle_core_stagnation_recovery(isl):
+                    rolled_back = False
+                    istack = isl['ancestry_stack']
+
+                    while len(istack) > 0:
+                        popped_data = istack.pop()
+                        prev_dna = popped_data[0]
+                        reverted_node_id = popped_data[1]
+                        historical_target = popped_data[3]
+                        historical_best = popped_data[4]
+                        historical_rollback_count = popped_data[5] if len(popped_data) > 5 else 0
+                        candidate_rollback_count = historical_rollback_count + 1
+
+                        scaled_hist_patience = min(self.max_doom_patience, self.base_patience + (historical_target // 100))
+                        base_hist_patience = (
+                            scaled_hist_patience * 2
+                            if historical_target > self.score_threshold
+                            else scaled_hist_patience
+                        )
+                        halved_stagnation_timer = base_hist_patience // (2 ** candidate_rollback_count)
+
+                        if halved_stagnation_timer < 100:
+                            print(
+                                f"Gen {generation} [{tag}] | 🪓 BRANCH SEVERED! "
+                                f"{reverted_node_id} halved timer ({halved_stagnation_timer}) < 100."
+                            )
+                            continue
+
+                        if isl['node_id'] == reverted_node_id:
+                            continue
+
+                        print(
+                            f"Gen {generation} [{tag}] | ☠️ STAGNATION. Rolling back to: {reverted_node_id} "
+                            f"(Fatigue: {candidate_rollback_count} | Timer: {halved_stagnation_timer})"
+                        )
+                        isl['local_target_score'] = int(historical_target)
+                        isl['local_best_score'] = int(historical_best)
+                        isl['rollback_count'] = candidate_rollback_count
+
+                        stag_node_id = f"stag_i{isl['id']}_{generation}"
+                        dot_nodes.append(
+                            f'"{stag_node_id}" [label="{tag}\\nGen {generation}\\nStagnation", fillcolor="lightcoral"];'
+                        )
+                        dot_edges.append(f'"{isl["node_id"]}" -> "{stag_node_id}";')
+                        dot_edges.append(
+                            f'"{stag_node_id}" -> "{reverted_node_id}" [label="rollback", style=dotted, color="firebrick", fontcolor="firebrick", constraint=false];'
+                        )
+
+                        isl['stagnation_counter'] = 0.0
+                        isl['dieoff_strikes'] = 0
+                        isl['node_id'] = reverted_node_id
+                        isl['dna'] = prev_dna.copy()
+
+                        istack.append((
+                            isl['dna'].copy(), isl['node_id'], popped_data[2],
+                            historical_target, historical_best, candidate_rollback_count
+                        ))
+
+                        persist_island_state(event_island=isl, event_op="rollback")
+                        isl['lineage_total'], isl['lineage_count'] = 0.0, 0
+                        rolled_back = True
+                        break
+
+                    # Empty Stack Recovery (Scoped strictly to THIS island)
+                    if not rolled_back or len(istack) == 0:
+                        if isl['role'] == 'elite':
+                            new_hurdle = self._scaled_target(isl['local_target_score'], 0.90)
+                            print(
+                                f"Gen {generation} [{tag}] | ⚓ ELITE STACK EMPTY. "
+                                f"Re-anchoring to Vault DNA (Target {isl['local_target_score']} -> {new_hurdle})."
+                            )
+                            isl['dna'] = absolute_best_dna.copy()
+                            reseed_node_id = f"elite_reanchor_{generation}"
+                            dot_nodes.append(
+                                f'"{reseed_node_id}" [label="Elite Vault Re-Anchor\\nGen {generation}\\nTarget {new_hurdle}", fillcolor="orange"];'
+                            )
+                            dot_edges.append(f'"{isl["node_id"]}" -> "{reseed_node_id}";')
+                        else:
+                            sibling_cores = [s for s in core_islands if s['id'] != isl['id']]
+                            healthy_sib = max(sibling_cores, key=lambda x: x['local_target_score']) if sibling_cores else None
+                            reseed_base = max(int(isl['local_target_score']), int(isl['local_best_score'])) if isl['role'] in ('branch_a', 'branch_b') else int(isl['local_target_score'])
+                            new_hurdle = self._scaled_target(reseed_base, 0.85)
+                            mut_scale = "standard" if isl['role'] == 'branch_a' else "macro"
+                            if healthy_sib is not None and self.crossover_fn is not None:
+                                hybrid = self._call_crossover(
+                                    absolute_best_dna, healthy_sib['dna'],
+                                    mode="domain_block", supports_mode=crossover_supports_mode
+                                )
+                                isl['dna'] = self._call_mutate(hybrid, scale=mut_scale, supports_scale=mutate_supports_scale)
+                                sib_lbl = self._island_tag(healthy_sib)
+                            else:
+                                base_src = healthy_sib['dna'] if healthy_sib is not None else absolute_best_dna
+                                isl['dna'] = self._call_mutate(base_src, scale=mut_scale, supports_scale=mutate_supports_scale)
+                                sib_lbl = self._island_tag(healthy_sib) if healthy_sib is not None else "Vault"
+                            print(
+                                f"Gen {generation} [{tag}] | 🌱 BRANCH DEAD-END RECOVERY. "
+                                f"Re-seeding via Vault x {sib_lbl} hybrid + {mut_scale} (Target {isl['local_target_score']} -> {new_hurdle})."
+                            )
+                            reseed_node_id = f"branch_reseed_i{isl['id']}_{generation}"
+                            dot_nodes.append(
+                                f'"{reseed_node_id}" [shape=hexagon, label="SEX Re-Seed [{tag}]\\nVault x {sib_lbl} ({mut_scale})\\nGen {generation} | Target {new_hurdle}", fillcolor="orange", color="dodgerblue3", penwidth=1.8];'
+                            )
+                            dot_edges.append(
+                                f'"{isl["node_id"]}" -> "{reseed_node_id}" [label="dead-end", style=dotted, color="firebrick", fontcolor="firebrick"];'
+                            )
+                            if healthy_sib is not None:
+                                dot_edges.append(
+                                    f'"{healthy_sib["node_id"]}" -> "{reseed_node_id}" [label="sex", style=dashed, color="dodgerblue3", fontcolor="dodgerblue3", penwidth=1.8, constraint=false];'
+                                )
+
+                        isl['node_id'] = reseed_node_id
+                        isl['local_target_score'] = int(new_hurdle)
+                        isl['local_best_score'] = int(new_hurdle)
+                        isl['stagnation_counter'] = 0.0
+                        isl['rollback_count'] = 0
+                        isl['dieoff_strikes'] = 0
+                        isl['lineage_total'] = 0.0
+                        isl['lineage_count'] = 0
+                        isl['age'] = 0
+                        istack.clear()
+                        istack.append((isl['dna'].copy(), reseed_node_id, 0.0, int(new_hurdle), int(new_hurdle), 0))
+                        persist_island_state(event_island=isl, event_op="reseed")
 
                 if is_wasteland:
                     # =========================================================
                     # RADIOACTIVE WASTELAND (ISLAND N-1): STEPPING-STONE + SOURCE-SINK
                     # =========================================================
-                    core_targets = [isl['local_target_score'] for isl in core_islands]
-                    core_ref = int(np.median(core_targets)) if core_targets else int(absolute_ceiling_score or 0)
-                    if core_ref <= 0:
-                        core_ref = max(0, int(absolute_ceiling_score or 0))
-
                     viability_floor = int(0.65 * core_ref) if core_ref > 0 else 0
                     dieoff_floor = int(0.40 * core_ref) if core_ref > 0 else -1
                     beat_parent_batch = (batch_best_score > parent_batch_score)
@@ -470,37 +710,39 @@ class UniversalEvolutionEngine:
                     effective_best_score = batch_best_score
                     vault_confirm_score = None
                     stage2_ran = False
+                    vault_gate = self._vault_trigger_threshold(absolute_ceiling_score, apply_margin=True)
 
-                    if beat_parent_batch and batch_best_score > absolute_ceiling_score:
+                    if beat_parent_batch and batch_best_score > vault_gate:
                         vault_panel_lives = self.vault_confirm_lives
                         if self.confirm_evaluate_fn is not None:
                             if confirm_supports_crn:
-                                # Stage 1: Fast 15-life CRN filter against Vault
+                                # Stage 1: Fast 15-life CRN filter against Vault (parallelized across all cores)
                                 confirm_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=15))
-                                c_scores = list(pool.map(
-                                    lambda d: int(self.confirm_evaluate_fn(d, life_seeds=confirm_seeds)),
-                                    [absolute_best_dna, batch_best_dna]
-                                ))
+                                c_scores = self._eval_panel(
+                                    [absolute_best_dna, batch_best_dna], confirm_seeds, pool,
+                                    self.confirm_evaluate_fn, supports_crn=True
+                                )
                                 vault_confirm_score, effective_best_score = c_scores[0], c_scores[1]
                                 passed_stage1 = (
                                     effective_best_score > absolute_ceiling_score
                                     and effective_best_score > vault_confirm_score
                                 )
                                 if passed_stage1:
-                                    # Stage 2: High-confidence 50-life Vault replacement panel
+                                    # Stage 2: High-confidence 50-life Vault confirmation panel (parallelized across all cores)
                                     stage2_ran = True
                                     vault_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=vault_panel_lives))
-                                    v_scores = list(pool.map(
-                                        lambda d: int(self.confirm_evaluate_fn(d, life_seeds=vault_seeds)),
-                                        [absolute_best_dna, batch_best_dna]
-                                    ))
+                                    v_scores = self._eval_panel(
+                                        [absolute_best_dna, batch_best_dna], vault_seeds, pool,
+                                        self.confirm_evaluate_fn, supports_crn=True
+                                    )
                                     vault_confirm_score, effective_best_score = v_scores[0], v_scores[1]
                                     beats_ceiling = (
                                         effective_best_score > vault_confirm_score
                                         and effective_best_score > absolute_ceiling_score
                                     )
                                     dethrones_vault = (
-                                        (not beats_ceiling)
+                                        self.allow_mid_era_dethrone
+                                        and (not beats_ceiling)
                                         and vault_confirm_score > 0
                                         and effective_best_score > vault_confirm_score
                                         and effective_best_score >= int(round(vault_confirm_score * (1.0 + dethrone_req_margin)))
@@ -545,10 +787,11 @@ class UniversalEvolutionEngine:
                             )
                         else:
                             if stage2_ran:
+                                bar_info = f", Dethrone Bar: +{dethrone_req_margin * 100:.0f}%" if self.allow_mid_era_dethrone else ""
                                 print(
                                     f"Gen {generation} [{tag}] | 🔍 Wasteland {vault_panel_lives}-life Vault confirm rejected ({best_child_tag}): "
                                     f"Child {effective_best_score} vs Vault {vault_confirm_score} "
-                                    f"(Ceiling: {absolute_ceiling_score}, Dethrone Bar: +{dethrone_req_margin * 100:.0f}%)"
+                                    f"(Ceiling: {absolute_ceiling_score}{bar_info})"
                                 )
                             else:
                                 print(
@@ -658,9 +901,382 @@ class UniversalEvolutionEngine:
                                 f"Floor: {viability_floor} | Strikes: {island['dieoff_strikes']}/3 | "
                                 f"Stag: {island['stagnation_counter']:.0f}/{waste_patience} | Doom: {doom_counter}/{self.max_doom_patience}"
                             )
+                elif island['role'] == 'branch_a':
+                    # =========================================================
+                    # ISLAND 1 (branch_a): GENTLE NEUTRAL-DRIFT / STEPPING-STONE EXPLORER
+                    # Fast 5L CRN only (zero 15L local bottleneck) so neutral/slightly-costly
+                    # Stage-1 wiring changes persist long enough for Stage-2 synergies to arrive.
+                    # =========================================================
+                    viability_floor = int(0.85 * core_ref) if core_ref > 0 else 0
+                    neutral_floor = int(round(parent_batch_score * self.neutral_drift_tolerance)) if parent_batch_score is not None else 0
+                    beat_parent_batch = (batch_best_score > parent_batch_score) if parent_batch_score is not None else True
+                    passed_neutral = (batch_best_score >= neutral_floor) if parent_batch_score is not None else True
+
+                    ceiling_broken = False
+                    vault_dethroned = False
+                    dethrone_pct = 0.0
+                    dethrone_req_margin = self._dethrone_margin(dethrone_streak)
+                    effective_best_score = batch_best_score
+                    vault_confirm_score = None
+                    stage2_ran = False
+                    vault_gate = self._vault_trigger_threshold(absolute_ceiling_score, apply_margin=True)
+
+                    if beat_parent_batch and batch_best_score > vault_gate:
+                        vault_panel_lives = self.vault_confirm_lives
+                        if self.confirm_evaluate_fn is not None:
+                            if confirm_supports_crn:
+                                confirm_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=15))
+                                c_scores = self._eval_panel(
+                                    [absolute_best_dna, batch_best_dna], confirm_seeds, pool,
+                                    self.confirm_evaluate_fn, supports_crn=True
+                                )
+                                vault_confirm_score, effective_best_score = c_scores[0], c_scores[1]
+                                passed_stage1 = (
+                                    effective_best_score > absolute_ceiling_score
+                                    and effective_best_score > vault_confirm_score
+                                )
+                                if passed_stage1:
+                                    stage2_ran = True
+                                    vault_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=vault_panel_lives))
+                                    v_scores = self._eval_panel(
+                                        [absolute_best_dna, batch_best_dna], vault_seeds, pool,
+                                        self.confirm_evaluate_fn, supports_crn=True
+                                    )
+                                    vault_confirm_score, effective_best_score = v_scores[0], v_scores[1]
+                                    beats_ceiling = (
+                                        effective_best_score > vault_confirm_score
+                                        and effective_best_score > absolute_ceiling_score
+                                    )
+                                    dethrones_vault = (
+                                        self.allow_mid_era_dethrone
+                                        and (not beats_ceiling)
+                                        and vault_confirm_score > 0
+                                        and effective_best_score > vault_confirm_score
+                                        and effective_best_score >= int(round(vault_confirm_score * (1.0 + dethrone_req_margin)))
+                                    )
+                                    if beats_ceiling:
+                                        ceiling_broken = True
+                                    elif dethrones_vault:
+                                        vault_dethroned = True
+                                        dethrone_pct = 100.0 * (effective_best_score - vault_confirm_score) / max(1, vault_confirm_score)
+                            else:
+                                effective_best_score = int(self.confirm_evaluate_fn(batch_best_dna))
+                                ceiling_broken = (effective_best_score > absolute_ceiling_score)
+                        else:
+                            ceiling_broken = True
+
+                        if ceiling_broken:
+                            if vault_confirm_score is not None:
+                                print(
+                                    f"Gen {generation} [{tag}] | 🏆 SHATTERED THE CEILING ({best_child_tag})! "
+                                    f"Verified {vault_panel_lives}-Life High: {effective_best_score} vs Vault {vault_confirm_score} (Raw: {batch_best_score})"
+                                )
+                            else:
+                                print(
+                                    f"Gen {generation} [{tag}] | 🏆 SHATTERED THE CEILING ({best_child_tag})! "
+                                    f"New Absolute High: {effective_best_score}"
+                                )
+                            absolute_ceiling_score = effective_best_score
+                            absolute_best_dna = batch_best_dna.copy()
+                            doom_counter = 0
+                            dethrone_streak = 0
+                        elif vault_dethroned:
+                            absolute_best_dna = batch_best_dna.copy()
+                            doom_counter += batch_size
+                            dethrone_streak += 1
+                            next_req_pct = 100.0 * self._dethrone_margin(dethrone_streak)
+                            print(
+                                f"Gen {generation} [{tag}] | ⚔️ DETHRONED VAULT ({best_child_tag})! "
+                                f"Head-to-Head {vault_panel_lives}-Life: {effective_best_score} vs Vault {vault_confirm_score} "
+                                f"(+{dethrone_pct:.1f}% >= +{dethrone_req_margin * 100:.0f}%, Streak #{dethrone_streak}, "
+                                f"Next Bar: +{next_req_pct:.0f}%, Ceiling kept: {absolute_ceiling_score}, "
+                                f"Doom: {doom_counter}/{self.max_doom_patience})"
+                            )
+                        else:
+                            if stage2_ran:
+                                bar_info = f", Dethrone Bar: +{dethrone_req_margin * 100:.0f}%" if self.allow_mid_era_dethrone else ""
+                                print(
+                                    f"Gen {generation} [{tag}] | 🔍 {vault_panel_lives}-life Vault confirm rejected ({best_child_tag}): "
+                                    f"Child {effective_best_score} vs Vault {vault_confirm_score} "
+                                    f"(Ceiling: {absolute_ceiling_score}{bar_info})"
+                                )
+                            else:
+                                print(
+                                    f"Gen {generation} [{tag}] | 🔍 Ceiling fluke rejected ({best_child_tag}): "
+                                    f"Raw {batch_best_score} -> Verified {effective_best_score} (Ceiling: {absolute_ceiling_score})"
+                                )
+                            doom_counter += batch_size
+                    else:
+                        doom_counter += batch_size
+
+                    vault_event = (ceiling_broken or vault_dethroned)
+                    current_local_patience = _island_local_patience(island)
+                    if vault_event or (passed_neutral and effective_best_score >= viability_floor):
+                        prev_best = island['local_best_score']
+                        is_new_high = (effective_best_score > prev_best)
+                        island['dna'] = batch_best_dna.copy()
+                        island['local_target_score'] = int(effective_best_score)
+                        island['dieoff_strikes'] = 0
+
+                        if vault_event or is_new_high:
+                            if effective_best_score > prev_best:
+                                island['local_best_score'] = int(effective_best_score)
+                            island['stagnation_counter'] = 0.0
+                            island['rollback_count'] = 0
+                            prev_champ_avg = island['lineage_total'] / island['lineage_count'] if island['lineage_count'] > 0 else 0
+                            print(
+                                f"Gen {generation} [{tag}] | *** NEUTRAL BREAKTHROUGH: {effective_best_score} ({best_child_tag}, vs P:{parent_batch_score}) "
+                                f"| Best: {island['local_best_score']} | Era Avg: {int(prev_champ_avg)} ***"
+                            )
+                            _emit_core_milestone_dot(
+                                island, effective_best_score, best_child_tag, best_child_mate_node,
+                                ceiling_broken, vault_dethroned, dethrone_pct, prev_champ_avg
+                            )
+                            persist_island_state(
+                                batch_best=effective_best_score,
+                                force_vault_overwrite=vault_dethroned,
+                                event_island=island,
+                                event_op=(f"dethrone:{best_child_tag}" if vault_dethroned else best_child_tag),
+                            )
+                            island['lineage_total'], island['lineage_count'] = 0.0, 0
+                        else:
+                            # Sideways/neutral stepping stone adopted in memory (bounded drift patience, zero disk/DOT spam)
+                            island['stagnation_counter'] += batch_size
+                            current_avg = int(island['lineage_total'] / island['lineage_count']) if island['lineage_count'] > 0 else 0
+                            print(
+                                f"Gen {generation} [{tag}] | 🌿 NEUTRAL STEP ({best_child_tag}): {effective_best_score} vs P:{parent_batch_score} "
+                                f"(Floor: {viability_floor} | Best: {prev_best}) | Drift: {island['stagnation_counter']:.0f}/{current_local_patience} "
+                                f"| Doom: {doom_counter}/{self.max_doom_patience} | Avg: {current_avg}"
+                            )
+                            if doom_counter <= self.max_doom_patience and island['stagnation_counter'] > current_local_patience:
+                                _handle_core_stagnation_recovery(island)
+                    else:
+                        current_avg = int(island['lineage_total'] / island['lineage_count']) if island['lineage_count'] > 0 else 0
+                        if island['local_target_score'] > 300 and effective_best_score < (island['local_target_score'] * 0.25):
+                            island['stagnation_counter'] += batch_size * 2.0
+                        else:
+                            island['stagnation_counter'] += batch_size
+                        if viability_floor > 0 and batch_best_score < viability_floor:
+                            island['dieoff_strikes'] += 1
+                        else:
+                            island['dieoff_strikes'] = 0
+
+                        p_str = f" vs P:{parent_batch_score}" if parent_batch_score is not None else ""
+                        print(
+                            f"Gen {generation} [{tag}] (Age {island['age']}) | Best: {effective_best_score} ({best_child_tag}{p_str}) "
+                            f"(Floor {viability_floor} | Strikes {island['dieoff_strikes']}/3) | Stag: {island['stagnation_counter']:.0f}/{current_local_patience} "
+                            f"| Doom: {doom_counter}/{self.max_doom_patience} | Avg: {current_avg}"
+                        )
+                        if doom_counter <= self.max_doom_patience and (island['dieoff_strikes'] >= 3 or island['stagnation_counter'] > current_local_patience):
+                            _handle_core_stagnation_recovery(island)
+                elif island['role'] == 'branch_b':
+                    # =========================================================
+                    # ISLAND 2 (branch_b): PAIRED STRUCTURAL HILL-CLIMBER (9L CRN, NO EMA TRAP)
+                    # Promotes any child beating its parent on 9 matched CRN lives above 80% floor,
+                    # eliminating inflated EMA hurdle lockups while running 6.7x faster than 15L on 2 cores.
+                    # =========================================================
+                    viability_floor = int(0.80 * core_ref) if core_ref > 0 else 0
+                    ceiling_broken = False
+                    effective_best_score = batch_best_score
+                    paired_confirm_rejected = False
+                    vault_confirm_rejected = False
+                    parent_confirm_score = None
+                    vault_confirm_score = None
+                    vault_gate = self._vault_trigger_threshold(absolute_ceiling_score, apply_margin=True)
+
+                    beat_parent_batch = (batch_best_score > parent_batch_score) if (eval_supports_crn and parent_batch_score is not None) else True
+                    threatens_vault_5l = beat_parent_batch and (batch_best_score > vault_gate)
+                    needs_confirm = (self.confirm_evaluate_fn is not None and beat_parent_batch)
+
+                    if needs_confirm:
+                        if confirm_supports_crn:
+                            if threatens_vault_5l:
+                                confirm_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=15))
+                                if not np.array_equal(parent_dna, absolute_best_dna):
+                                    c_scores = self._eval_panel(
+                                        [parent_dna, batch_best_dna, absolute_best_dna], confirm_seeds, pool,
+                                        self.confirm_evaluate_fn, supports_crn=True
+                                    )
+                                    parent_confirm_score, effective_best_score, vault_confirm_score = c_scores[0], c_scores[1], c_scores[2]
+                                else:
+                                    c_scores = self._eval_panel(
+                                        [parent_dna, batch_best_dna], confirm_seeds, pool,
+                                        self.confirm_evaluate_fn, supports_crn=True
+                                    )
+                                    parent_confirm_score, effective_best_score = c_scores[0], c_scores[1]
+                                    vault_confirm_score = parent_confirm_score
+                                if effective_best_score <= vault_confirm_score:
+                                    vault_confirm_rejected = True
+                            else:
+                                confirm_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=self.branch_b_confirm_lives))
+                                c_scores = self._eval_panel(
+                                    [parent_dna, batch_best_dna], confirm_seeds, pool,
+                                    self.confirm_evaluate_fn, supports_crn=True
+                                )
+                                parent_confirm_score, effective_best_score = c_scores[0], c_scores[1]
+                                vault_confirm_score = parent_confirm_score
+                            if effective_best_score <= parent_confirm_score:
+                                paired_confirm_rejected = True
+                        else:
+                            effective_best_score = int(self.confirm_evaluate_fn(batch_best_dna))
+
+                    can_promote = beat_parent_batch and (not paired_confirm_rejected)
+                    can_break_ceiling = can_promote and threatens_vault_5l and (not vault_confirm_rejected)
+
+                    # Stage 2: High-confidence 50-life CRN Vault confirmation panel
+                    vault_50_score = None
+                    vault_50_cand_score = None
+                    vault_50_rejected = False
+                    vault_dethroned = False
+                    dethrone_pct = 0.0
+                    dethrone_req_margin = self._dethrone_margin(dethrone_streak)
+                    if (
+                        can_break_ceiling
+                        and effective_best_score > absolute_ceiling_score
+                        and needs_confirm
+                        and confirm_supports_crn
+                    ):
+                        vault_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=self.vault_confirm_lives))
+                        v_scores = self._eval_panel(
+                            [absolute_best_dna, batch_best_dna], vault_seeds, pool,
+                            self.confirm_evaluate_fn, supports_crn=True
+                        )
+                        vault_50_score, vault_50_cand_score = v_scores[0], v_scores[1]
+                        beats_ceiling = (
+                            vault_50_cand_score > vault_50_score
+                            and vault_50_cand_score > absolute_ceiling_score
+                        )
+                        dethrones_vault = (
+                            self.allow_mid_era_dethrone
+                            and (not beats_ceiling)
+                            and vault_50_score > 0
+                            and vault_50_cand_score > vault_50_score
+                            and vault_50_cand_score >= int(round(vault_50_score * (1.0 + dethrone_req_margin)))
+                        )
+                        if beats_ceiling:
+                            pass
+                        elif dethrones_vault:
+                            vault_dethroned = True
+                            dethrone_pct = 100.0 * (vault_50_cand_score - vault_50_score) / max(1, vault_50_score)
+                        else:
+                            can_break_ceiling = False
+                            vault_50_rejected = True
+
+                    new_vault_score = effective_best_score
+                    if can_break_ceiling and effective_best_score > absolute_ceiling_score:
+                        new_vault_score = vault_50_cand_score if vault_50_cand_score is not None else effective_best_score
+                        if vault_dethroned:
+                            absolute_best_dna = batch_best_dna.copy()
+                            doom_counter += batch_size
+                            dethrone_streak += 1
+                            next_req_pct = 100.0 * self._dethrone_margin(dethrone_streak)
+                            print(
+                                f"Gen {generation} [{tag}] | ⚔️ DETHRONED VAULT ({best_child_tag})! "
+                                f"Head-to-Head {self.vault_confirm_lives}-Life: {new_vault_score} vs Vault {vault_50_score} "
+                                f"(+{dethrone_pct:.1f}% >= +{dethrone_req_margin * 100:.0f}%, Streak #{dethrone_streak}, "
+                                f"Next Bar: +{next_req_pct:.0f}%, Ceiling kept: {absolute_ceiling_score}, "
+                                f"15-Life: {effective_best_score}, Doom: {doom_counter}/{self.max_doom_patience})"
+                            )
+                        else:
+                            if vault_50_score is not None:
+                                print(
+                                    f"Gen {generation} [{tag}] | 🏆 SHATTERED THE CEILING ({best_child_tag})! "
+                                    f"Verified {self.vault_confirm_lives}-Life High: {new_vault_score} vs Vault {vault_50_score} "
+                                    f"(15-Life: {effective_best_score}, Raw: {batch_best_score})"
+                                )
+                            else:
+                                print(
+                                    f"Gen {generation} [{tag}] | 🏆 SHATTERED THE CEILING ({best_child_tag})! "
+                                    f"New Absolute High: {new_vault_score}"
+                                )
+                            absolute_ceiling_score = new_vault_score
+                            absolute_best_dna = batch_best_dna.copy()
+                            doom_counter = 0
+                            dethrone_streak = 0
+                            ceiling_broken = True
+                    else:
+                        if needs_confirm:
+                            if vault_50_rejected:
+                                bar_info = f", Dethrone Bar: +{dethrone_req_margin * 100:.0f}%" if self.allow_mid_era_dethrone else ""
+                                print(
+                                    f"Gen {generation} [{tag}] | 🔍 {self.vault_confirm_lives}-life Vault confirm rejected ({best_child_tag}): "
+                                    f"Child {vault_50_cand_score} vs Vault {vault_50_score} "
+                                    f"(15-Life: {effective_best_score}, Ceiling: {absolute_ceiling_score}{bar_info})"
+                                )
+                            elif paired_confirm_rejected:
+                                n_l_lbl = 15 if threatens_vault_5l else self.branch_b_confirm_lives
+                                print(
+                                    f"Gen {generation} [{tag}] | 🔍 {n_l_lbl}L Paired confirm rejected ({best_child_tag}): "
+                                    f"Child {effective_best_score} <= Parent {parent_confirm_score} (Raw: {batch_best_score} vs {parent_batch_score})"
+                                )
+                        doom_counter += batch_size
+
+                    vault_event = (ceiling_broken or vault_dethroned)
+                    if can_promote and (vault_event or effective_best_score >= viability_floor):
+                        promoted_score = new_vault_score if vault_event else effective_best_score
+                        prev_best = island['local_best_score']
+                        prev_target = island['local_target_score']
+                        island['dna'] = batch_best_dna.copy()
+                        island['local_target_score'] = int(promoted_score)
+                        if promoted_score > prev_best:
+                            island['local_best_score'] = int(promoted_score)
+                        island['stagnation_counter'] = 0.0
+                        island['rollback_count'] = 0
+                        island['dieoff_strikes'] = 0
+                        prev_champ_avg = island['lineage_total'] / island['lineage_count'] if island['lineage_count'] > 0 else 0
+
+                        should_log_dot = (
+                            vault_event
+                            or (promoted_score > prev_best)
+                            or best_child_tag.startswith(("xover:", "graft:"))
+                            or (prev_target > 0 and promoted_score >= int(round(prev_target * 1.02)))
+                        )
+                        delta_p_str = f", vs P:{parent_confirm_score}, {promoted_score - parent_confirm_score:+d}" if parent_confirm_score is not None else ""
+                        if should_log_dot:
+                            print(
+                                f"Gen {generation} [{tag}] | *** PAIRED CLIMB: {promoted_score} ({best_child_tag}{delta_p_str}) "
+                                f"| Live: {island['local_target_score']} | Best: {island['local_best_score']} | Era Avg: {int(prev_champ_avg)} ***"
+                            )
+                            _emit_core_milestone_dot(
+                                island, promoted_score, best_child_tag, best_child_mate_node,
+                                ceiling_broken, vault_dethroned, dethrone_pct, prev_champ_avg
+                            )
+                            persist_island_state(
+                                batch_best=promoted_score,
+                                force_vault_overwrite=vault_dethroned,
+                                event_island=island,
+                                event_op=(f"dethrone:{best_child_tag}" if vault_dethroned else best_child_tag),
+                            )
+                            island['lineage_total'], island['lineage_count'] = 0.0, 0
+                        else:
+                            print(
+                                f"Gen {generation} [{tag}] | 📈 PAIRED STEP ({best_child_tag}{delta_p_str}): {promoted_score} "
+                                f"| Best: {island['local_best_score']} | Doom: {doom_counter}/{self.max_doom_patience}"
+                            )
+                    else:
+                        current_local_patience = _island_local_patience(island)
+                        current_avg = int(island['lineage_total'] / island['lineage_count']) if island['lineage_count'] > 0 else 0
+                        if island['local_target_score'] > 300 and effective_best_score < (island['local_target_score'] * 0.25):
+                            island['stagnation_counter'] += batch_size * 2.0
+                        else:
+                            island['stagnation_counter'] += batch_size
+                        if viability_floor > 0 and batch_best_score < viability_floor:
+                            island['dieoff_strikes'] += 1
+                        else:
+                            island['dieoff_strikes'] = 0
+
+                        p_str = f" vs P:{parent_batch_score}" if parent_batch_score is not None else ""
+                        print(
+                            f"Gen {generation} [{tag}] (Age {island['age']}) | Best: {effective_best_score} ({best_child_tag}{p_str}) "
+                            f"(Floor {viability_floor}) | Stag: {island['stagnation_counter']:.0f}/{current_local_patience} "
+                            f"| Doom: {doom_counter}/{self.max_doom_patience} | Avg: {current_avg}"
+                        )
+                        if doom_counter <= self.max_doom_patience and (island['dieoff_strikes'] >= 3 or island['stagnation_counter'] > current_local_patience):
+                            _handle_core_stagnation_recovery(island)
                 else:
                     # =========================================================
-                    # CORE ISLANDS (0: ELITE, 1..N-2: INDEPENDENT BRANCHES)
+                    # ELITE ISLAND (0: ELITE, or additional strict core islands)
+                    # Strict 15L paired CRN + EMA target with soft stagnation decay + 50L Vault check.
                     # =========================================================
                     ceiling_broken = False
                     effective_best_score = batch_best_score
@@ -691,16 +1307,16 @@ class UniversalEvolutionEngine:
                                 and not np.array_equal(parent_dna, absolute_best_dna)
                             )
                             if threatens_vault:
-                                c_scores = list(pool.map(
-                                    lambda d: int(self.confirm_evaluate_fn(d, life_seeds=confirm_seeds)),
-                                    [parent_dna, batch_best_dna, absolute_best_dna]
-                                ))
+                                c_scores = self._eval_panel(
+                                    [parent_dna, batch_best_dna, absolute_best_dna], confirm_seeds, pool,
+                                    self.confirm_evaluate_fn, supports_crn=True
+                                )
                                 parent_confirm_score, effective_best_score, vault_confirm_score = c_scores[0], c_scores[1], c_scores[2]
                             else:
-                                c_scores = list(pool.map(
-                                    lambda d: int(self.confirm_evaluate_fn(d, life_seeds=confirm_seeds)),
-                                    [parent_dna, batch_best_dna]
-                                ))
+                                c_scores = self._eval_panel(
+                                    [parent_dna, batch_best_dna], confirm_seeds, pool,
+                                    self.confirm_evaluate_fn, supports_crn=True
+                                )
                                 parent_confirm_score, effective_best_score = c_scores[0], c_scores[1]
                                 vault_confirm_score = parent_confirm_score
                             if effective_best_score <= parent_confirm_score:
@@ -713,7 +1329,7 @@ class UniversalEvolutionEngine:
                     can_promote = beat_parent_batch and (not paired_confirm_rejected)
                     can_break_ceiling = can_promote and (not vault_confirm_rejected)
 
-                    # Stage 2: High-confidence 50-life CRN Vault replacement panel
+                    # Stage 2: High-confidence 50-life CRN Vault confirmation panel (parallelized across all cores)
                     vault_50_score = None
                     vault_50_cand_score = None
                     vault_50_rejected = False
@@ -727,17 +1343,18 @@ class UniversalEvolutionEngine:
                         and confirm_supports_crn
                     ):
                         vault_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=self.vault_confirm_lives))
-                        v_scores = list(pool.map(
-                            lambda d: int(self.confirm_evaluate_fn(d, life_seeds=vault_seeds)),
-                            [absolute_best_dna, batch_best_dna]
-                        ))
+                        v_scores = self._eval_panel(
+                            [absolute_best_dna, batch_best_dna], vault_seeds, pool,
+                            self.confirm_evaluate_fn, supports_crn=True
+                        )
                         vault_50_score, vault_50_cand_score = v_scores[0], v_scores[1]
                         beats_ceiling = (
                             vault_50_cand_score > vault_50_score
                             and vault_50_cand_score > absolute_ceiling_score
                         )
                         dethrones_vault = (
-                            (not beats_ceiling)
+                            self.allow_mid_era_dethrone
+                            and (not beats_ceiling)
                             and vault_50_score > 0
                             and vault_50_cand_score > vault_50_score
                             and vault_50_cand_score >= int(round(vault_50_score * (1.0 + dethrone_req_margin)))
@@ -797,10 +1414,11 @@ class UniversalEvolutionEngine:
                     else:
                         if needs_confirm:
                             if vault_50_rejected:
+                                bar_info = f", Dethrone Bar: +{dethrone_req_margin * 100:.0f}%" if self.allow_mid_era_dethrone else ""
                                 print(
                                     f"Gen {generation} [{tag}] | 🔍 {self.vault_confirm_lives}-life Vault confirm rejected ({best_child_tag}): "
                                     f"Child {vault_50_cand_score} vs Vault {vault_50_score} "
-                                    f"(15-Life: {effective_best_score}, Ceiling: {absolute_ceiling_score}, Dethrone Bar: +{dethrone_req_margin * 100:.0f}%)"
+                                    f"(15-Life: {effective_best_score}, Ceiling: {absolute_ceiling_score}{bar_info})"
                                 )
                             elif paired_confirm_rejected:
                                 print(
@@ -852,69 +1470,10 @@ class UniversalEvolutionEngine:
                                 f"| EMA Target: {island['local_target_score']} | Era Avg: {int(prev_champ_avg)} ***"
                             )
 
-                        new_node_id = f"champ_i{island['id']}_{generation}"
-                        if ceiling_broken:
-                            crown = "PEAK "
-                            vault_border = ', peripheries=2, color="goldenrod", penwidth=2.5'
-                            dethrone_suffix = ""
-                        elif vault_dethroned:
-                            crown = "DETHRONE "
-                            vault_border = ', peripheries=2, color="slategray", penwidth=2.2'
-                            dethrone_suffix = f" (+{dethrone_pct:.1f}% vs V)"
-                        else:
-                            crown = ""
-                            vault_border = ""
-                            dethrone_suffix = ""
-                        is_xover = best_child_tag.startswith("xover:")
-                        is_graft = best_child_tag.startswith("graft:")
-
-                        if is_xover:
-                            mate_ref = best_child_tag.split(":", 1)[1]
-                            node_attrs = vault_border if vault_event else ', color="dodgerblue3", penwidth=1.8'
-                            dot_nodes.append(
-                                f'"{new_node_id}" [shape=hexagon, label="{crown}SEX [{tag}]\\nI{island["id"]} x {mate_ref} (domain_block)\\nGen {generation} | Score {promoted_score}{dethrone_suffix}", fillcolor="cyan"{node_attrs}];'
-                            )
-                        elif is_graft:
-                            mate_ref = best_child_tag.split(":", 1)[1]
-                            node_attrs = vault_border if vault_event else ', color="darkmagenta", penwidth=2.0'
-                            dot_nodes.append(
-                                f'"{new_node_id}" [shape=hexagon, label="{crown}GRAFT [{tag}]\\nI{island["id"]} x {mate_ref}:WASTE\\nGen {generation} | Score {promoted_score}{dethrone_suffix}", fillcolor="aquamarine"{node_attrs}];'
-                            )
-                        else:
-                            if island['role'] == 'elite':
-                                node_color = "lightgreen"
-                            elif island['role'] == 'branch_a':
-                                node_color = "lightskyblue"
-                            else:
-                                node_color = "khaki"
-                            dot_nodes.append(
-                                f'"{new_node_id}" [shape=box, label="{crown}{tag} ({best_child_tag})\\nGen {generation}\\nScore {promoted_score}{dethrone_suffix}", fillcolor="{node_color}"{vault_border}];'
-                            )
-
-                        dot_edges.append(f'"{island["node_id"]}" -> "{new_node_id}";')
-                        if best_child_mate_node is not None and best_child_mate_node != island['node_id']:
-                            if is_graft:
-                                dot_edges.append(
-                                    f'"{best_child_mate_node}" -> "{new_node_id}" [label="graft", style=dashed, color="darkmagenta", fontcolor="darkmagenta", penwidth=2.0, constraint=false];'
-                                )
-                            else:
-                                dot_edges.append(
-                                    f'"{best_child_mate_node}" -> "{new_node_id}" [label="sex", style=dashed, color="dodgerblue3", fontcolor="dodgerblue3", penwidth=1.8, constraint=false];'
-                                )
-                        island['node_id'] = new_node_id
-
-                        # Deduplicate micro-steps & cap per-island ancestry_stack <= 10 (<= 40 total across 4 islands)
-                        istack = island['ancestry_stack']
-                        last_milestone_target = istack[-1][3] if len(istack) > 0 else None
-                        min_stack_step = max(25, int(last_milestone_target * 0.005)) if last_milestone_target is not None else 0
-                        if vault_event or last_milestone_target is None or (island['local_target_score'] - last_milestone_target) >= min_stack_step:
-                            istack.append((
-                                island['dna'].copy(), island['node_id'], prev_champ_avg,
-                                island['local_target_score'], island['local_best_score'], 0
-                            ))
-                            if len(istack) > 10:
-                                istack[:] = [istack[0]] + istack[-9:]
-
+                        _emit_core_milestone_dot(
+                            island, promoted_score, best_child_tag, best_child_mate_node,
+                            ceiling_broken, vault_dethroned, dethrone_pct, prev_champ_avg
+                        )
                         persist_island_state(
                             batch_best=promoted_score,
                             force_vault_overwrite=vault_dethroned,
@@ -923,22 +1482,25 @@ class UniversalEvolutionEngine:
                         )
                         island['lineage_total'], island['lineage_count'] = 0.0, 0
                     else:
-
-                        scaled_local_patience = min(self.max_doom_patience, self.base_patience + (island['local_target_score'] // 100))
-                        current_local_patience = (
-                            scaled_local_patience * 2
-                            if island['local_target_score'] > self.score_threshold
-                            else scaled_local_patience
-                        )
-                        if island['rollback_count'] > 0:
-                            current_local_patience = max(1, current_local_patience // (2 ** island['rollback_count']))
-
+                        current_local_patience = _island_local_patience(island)
                         current_avg = int(island['lineage_total'] / island['lineage_count']) if island['lineage_count'] > 0 else 0
 
-                        if island['local_target_score'] > 300 and effective_best_score < (island['local_target_score'] * 0.25):
-                            island['stagnation_counter'] += batch_size * 2.0
-                        else:
-                            island['stagnation_counter'] += batch_size
+                        stag_inc = (batch_size * 2.0) if (island['local_target_score'] > 300 and effective_best_score < (island['local_target_score'] * 0.25)) else float(batch_size)
+                        prev_stag = island['stagnation_counter']
+                        island['stagnation_counter'] += stag_inc
+
+                        # Soft stagnation hurdle decay on Elite so inflated 15L EMA spikes cannot lock I0 indefinitely
+                        if island['lineage_count'] >= 50 and current_avg > 0 and (int(island['stagnation_counter'] // 200) > int(prev_stag // 200)):
+                            decay_floor = max(self.fitness_baseline, int(round(current_avg * 1.05)))
+                            if island['local_target_score'] > decay_floor:
+                                old_t = island['local_target_score']
+                                new_t = max(decay_floor, int(round(old_t * 0.98)))
+                                if new_t < old_t:
+                                    island['local_target_score'] = new_t
+                                    print(
+                                        f"Gen {generation} [{tag}] | 📉 Soft hurdle decay: "
+                                        f"Target {old_t} -> {new_t} (Era Avg: {current_avg}, Floor: {decay_floor})"
+                                    )
 
                         p_str = f" vs P:{parent_batch_score}" if parent_batch_score is not None else ""
                         print(
@@ -949,123 +1511,7 @@ class UniversalEvolutionEngine:
 
                         # PER-ISLAND LOCAL STAGNATION (never wipes sibling islands)
                         if doom_counter <= self.max_doom_patience and island['stagnation_counter'] > current_local_patience:
-                            rolled_back = False
-                            istack = island['ancestry_stack']
-
-                            while len(istack) > 0:
-                                popped_data = istack.pop()
-                                prev_dna = popped_data[0]
-                                reverted_node_id = popped_data[1]
-                                historical_target = popped_data[3]
-                                historical_best = popped_data[4]
-                                historical_rollback_count = popped_data[5] if len(popped_data) > 5 else 0
-                                candidate_rollback_count = historical_rollback_count + 1
-
-                                scaled_hist_patience = min(self.max_doom_patience, self.base_patience + (historical_target // 100))
-                                base_hist_patience = (
-                                    scaled_hist_patience * 2
-                                    if historical_target > self.score_threshold
-                                    else scaled_hist_patience
-                                )
-                                halved_stagnation_timer = base_hist_patience // (2 ** candidate_rollback_count)
-
-                                if halved_stagnation_timer < 100:
-                                    print(
-                                        f"Gen {generation} [{tag}] | 🪓 BRANCH SEVERED! "
-                                        f"{reverted_node_id} halved timer ({halved_stagnation_timer}) < 100."
-                                    )
-                                    continue
-
-                                if island['node_id'] == reverted_node_id:
-                                    continue
-
-                                print(
-                                    f"Gen {generation} [{tag}] | ☠️ STAGNATION. Rolling back to: {reverted_node_id} "
-                                    f"(Fatigue: {candidate_rollback_count} | Timer: {halved_stagnation_timer})"
-                                )
-                                island['local_target_score'] = int(historical_target)
-                                island['local_best_score'] = int(historical_best)
-                                island['rollback_count'] = candidate_rollback_count
-
-                                stag_node_id = f"stag_i{island['id']}_{generation}"
-                                dot_nodes.append(
-                                    f'"{stag_node_id}" [label="{tag}\\nGen {generation}\\nStagnation", fillcolor="lightcoral"];'
-                                )
-                                dot_edges.append(f'"{island["node_id"]}" -> "{stag_node_id}";')
-                                dot_edges.append(
-                                    f'"{stag_node_id}" -> "{reverted_node_id}" [label="rollback", style=dotted, color="firebrick", fontcolor="firebrick", constraint=false];'
-                                )
-
-                                island['stagnation_counter'] = 0.0
-                                island['node_id'] = reverted_node_id
-                                island['dna'] = prev_dna.copy()
-
-                                istack.append((
-                                    island['dna'].copy(), island['node_id'], popped_data[2],
-                                    historical_target, historical_best, candidate_rollback_count
-                                ))
-
-                                persist_island_state(event_island=island, event_op="rollback")
-                                island['lineage_total'], island['lineage_count'] = 0.0, 0
-                                rolled_back = True
-                                break
-
-                            # Empty Stack Recovery (Scoped strictly to THIS island)
-                            if not rolled_back or len(istack) == 0:
-                                if island['role'] == 'elite':
-                                    new_hurdle = self._scaled_target(island['local_target_score'], 0.90)
-                                    print(
-                                        f"Gen {generation} [{tag}] | ⚓ ELITE STACK EMPTY. "
-                                        f"Re-anchoring to Vault DNA (Target {island['local_target_score']} -> {new_hurdle})."
-                                    )
-                                    island['dna'] = absolute_best_dna.copy()
-                                    reseed_node_id = f"elite_reanchor_{generation}"
-                                    dot_nodes.append(
-                                        f'"{reseed_node_id}" [label="Elite Vault Re-Anchor\\nGen {generation}\\nTarget {new_hurdle}", fillcolor="orange"];'
-                                    )
-                                    dot_edges.append(f'"{island["node_id"]}" -> "{reseed_node_id}";')
-                                else:
-                                    sibling_cores = [isl for isl in core_islands if isl['id'] != island['id']]
-                                    healthy_sib = max(sibling_cores, key=lambda x: x['local_target_score']) if sibling_cores else None
-                                    new_hurdle = self._scaled_target(island['local_target_score'], 0.85)
-                                    if healthy_sib is not None and self.crossover_fn is not None:
-                                        hybrid = self._call_crossover(
-                                            absolute_best_dna, healthy_sib['dna'],
-                                            mode="domain_block", supports_mode=crossover_supports_mode
-                                        )
-                                        island['dna'] = self._call_mutate(hybrid, scale="macro", supports_scale=mutate_supports_scale)
-                                        sib_lbl = self._island_tag(healthy_sib)
-                                    else:
-                                        base_src = healthy_sib['dna'] if healthy_sib is not None else absolute_best_dna
-                                        island['dna'] = self._call_mutate(base_src, scale="macro", supports_scale=mutate_supports_scale)
-                                        sib_lbl = self._island_tag(healthy_sib) if healthy_sib is not None else "Vault"
-                                    print(
-                                        f"Gen {generation} [{tag}] | 🌱 BRANCH DEAD-END RECOVERY. "
-                                        f"Re-seeding via Vault x {sib_lbl} hybrid + macro (Target {island['local_target_score']} -> {new_hurdle})."
-                                    )
-                                    reseed_node_id = f"branch_reseed_i{island['id']}_{generation}"
-                                    dot_nodes.append(
-                                        f'"{reseed_node_id}" [shape=hexagon, label="SEX Re-Seed [{tag}]\\nVault x {sib_lbl} (macro)\\nGen {generation} | Target {new_hurdle}", fillcolor="orange", color="dodgerblue3", penwidth=1.8];'
-                                    )
-                                    dot_edges.append(
-                                        f'"{island["node_id"]}" -> "{reseed_node_id}" [label="dead-end", style=dotted, color="firebrick", fontcolor="firebrick"];'
-                                    )
-                                    if healthy_sib is not None:
-                                        dot_edges.append(
-                                            f'"{healthy_sib["node_id"]}" -> "{reseed_node_id}" [label="sex", style=dashed, color="dodgerblue3", fontcolor="dodgerblue3", penwidth=1.8, constraint=false];'
-                                        )
-
-                                island['node_id'] = reseed_node_id
-                                island['local_target_score'] = int(new_hurdle)
-                                island['local_best_score'] = int(new_hurdle)
-                                island['stagnation_counter'] = 0.0
-                                island['rollback_count'] = 0
-                                island['lineage_total'] = 0.0
-                                island['lineage_count'] = 0
-                                island['age'] = 0
-                                istack.clear()
-                                istack.append((island['dna'].copy(), reseed_node_id, 0.0, int(new_hurdle), int(new_hurdle), 0))
-                                persist_island_state(event_island=island, event_op="reseed")
+                            _handle_core_stagnation_recovery(island)
 
                 # =========================================================
                 # GLOBAL DOOMSDAY: CROSS-ISLAND CRN TOURNAMENT
@@ -1102,12 +1548,11 @@ class UniversalEvolutionEngine:
 
                     if recal_supports_crn:
                         recal_seeds = tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=n_recal))
-                        unique_scores = list(pool.map(
-                            lambda d: int(recal_eval(d, life_seeds=recal_seeds)),
-                            unique_dnas
-                        ))
+                        unique_scores = self._eval_panel(
+                            unique_dnas, recal_seeds, pool, recal_eval, supports_crn=True
+                        )
                     else:
-                        unique_scores = list(pool.map(lambda d: int(recal_eval(d)), unique_dnas))
+                        unique_scores = self._eval_panel(unique_dnas, None, pool, recal_eval, supports_crn=False)
 
                     cand_scores = [unique_scores[u_idx] for u_idx in cand_to_unique]
                     tourney_by_id = {}
