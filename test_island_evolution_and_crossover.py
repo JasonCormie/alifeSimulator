@@ -841,6 +841,7 @@ def test_lineage_dot_islands_and_sex_rendering():
 
             for expected_tok in (
                 "newrank=true;",
+                "splines=line;",
                 "subgraph cluster_legend",
                 "subgraph cluster_island_0",
                 "subgraph cluster_island_1",
@@ -892,6 +893,66 @@ def test_lineage_dot_islands_and_sex_rendering():
                 # Monotonic execution order across generations
                 assert y_pos["i0_seed_491637"] > y_pos["champ_i0_491700"] > y_pos["champ_i1_491750"] > y_pos["waste_i3_491800"] > y_pos["champ_i0_491900"] > y_pos["waste_repop_i3_492100"]
                 print(f"  Graphviz dot -Tsvg & -Tplain chronological Y-ordering validated ({os.path.getsize(svg_path)} bytes SVG, 0 warnings)")
+
+                # Tall-tree regression check: ~350 chronological generations across 4 islands
+                # with long-span constraint=false sex, graft, and backward rollback edges.
+                tall_nodes = [
+                    '"t5_start_0" [label="Tier 5 Start\\nTarget 8650", fillcolor="lightblue"];',
+                    '"i0_seed_1" [label="I0:ELITE Seed\\nGen 1", fillcolor="lightgreen"];',
+                    '"i1_seed_1" [label="I1:BR_A Seed\\nGen 1", fillcolor="lightskyblue"];',
+                    '"i2_seed_1" [label="I2:BR_B Seed\\nGen 1", fillcolor="khaki"];',
+                    '"i3_seed_1" [label="I3:WASTE Seed\\nGen 1", fillcolor="plum"];',
+                ]
+                tall_edges = [
+                    '"t5_start_0" -> "i0_seed_1";',
+                    '"t5_start_0" -> "i1_seed_1";',
+                    '"t5_start_0" -> "i2_seed_1";',
+                    '"t5_start_0" -> "i3_seed_1";',
+                ]
+                prev_ids = ["i0_seed_1", "i1_seed_1", "i2_seed_1", "i3_seed_1"]
+                anchor_i1 = "i1_seed_1"
+                anchor_i3 = "i3_seed_1"
+                for step_idx in range(1, 351):
+                    gen = step_idx * 28 + 1
+                    isl = step_idx % 4
+                    if isl == 3:
+                        nid = f"waste_i3_{gen}"
+                        tall_nodes.append(f'"{nid}" [shape=box, label="I3:WASTE\\nGen {gen}", fillcolor="plum"];')
+                        tall_edges.append(f'"{prev_ids[3]}" -> "{nid}";')
+                        prev_ids[3] = nid
+                        if step_idx % 40 == 3:
+                            anchor_i3 = nid
+                    else:
+                        nid = f"champ_i{isl}_{gen}"
+                        tall_nodes.append(f'"{nid}" [shape=box, label="I{isl}\\nGen {gen}", fillcolor="lightgreen"];')
+                        tall_edges.append(f'"{prev_ids[isl]}" -> "{nid}";')
+                        if step_idx % 3 == 0:
+                            tall_edges.append(
+                                f'"{anchor_i1}" -> "{nid}" [label="sex", style=dashed, color="dodgerblue3", fontcolor="dodgerblue3", penwidth=1.8, constraint=false];'
+                            )
+                        elif step_idx % 5 == 0:
+                            tall_edges.append(
+                                f'"{anchor_i3}" -> "{nid}" [label="graft", style=dashed, color="darkmagenta", fontcolor="darkmagenta", penwidth=2.0, constraint=false];'
+                            )
+                        prev_ids[isl] = nid
+                        if isl == 1 and step_idx == 25:
+                            anchor_i1 = nid
+                # Long-span backward rollback edge
+                rb_gen = 351 * 28 + 1
+                rb_nid = f"stag_i1_{rb_gen}"
+                tall_nodes.append(f'"{rb_nid}" [shape=box, label="Rollback\\nGen {rb_gen}", fillcolor="lightcoral"];')
+                tall_edges.append(f'"{prev_ids[1]}" -> "{rb_nid}";')
+                tall_edges.append(
+                    f'"{rb_nid}" -> "{anchor_i1}" [label="rollback", style=dotted, color="firebrick", fontcolor="firebrick", constraint=false];'
+                )
+                tall_dot_path = os.path.join(tmpdir, "tier_5_tall_regression.dot")
+                tall_svg_path = os.path.join(tmpdir, "tier_5_tall_regression.svg")
+                state_manager._write_lineage_dot(tall_dot_path, tall_nodes, tall_edges, islands=islands)
+                tall_proc = subprocess.run([dot_bin, "-Tsvg", tall_dot_path, "-o", tall_svg_path], capture_output=True, text=True)
+                assert tall_proc.returncode == 0, f"Tall-tree Graphviz dot failed (rc={tall_proc.returncode}): {tall_proc.stderr}"
+                assert tall_proc.stderr.strip() == "", f"Tall-tree Graphviz dot emitted warnings: {tall_proc.stderr}"
+                assert os.path.getsize(tall_svg_path) > 1000
+                print(f"  Tall-tree Graphviz regression check passed ({os.path.getsize(tall_svg_path)} bytes SVG, 0 warnings)")
     finally:
         state_manager.CHAMPIONS_DIR = orig_dir
 

@@ -469,7 +469,10 @@ def _write_lineage_dot(tier_dot_file, nodes, edges, islands=None):
             f.write('  rankdir=TB;\n')
             f.write('  newrank=true;\n')
             f.write('  compound=true;\n')
-            f.write('  splines=true;\n')
+            # Use straight segments (`splines=line`) instead of `splines=true`/`polyline`:
+            # Graphviz 2.42.4 segfaults in routesplines/checkpath on tall multi-island graphs
+            # with long-span `constraint=false` cross-island sex/graft/rollback edges.
+            f.write('  splines=line;\n')
             f.write('  nodesep=0.45;\n')
             f.write('  ranksep=0.48;\n')
             f.write('  fontname="Arial";\n')
