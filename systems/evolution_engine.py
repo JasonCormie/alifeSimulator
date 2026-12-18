@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import sys
 import os
 import re
+import math
 import inspect
 import faulthandler
 import traceback
@@ -44,7 +45,9 @@ class UniversalEvolutionEngine:
                  dethrone_step_margin=0.02, validation_benchmark_fn=None,
                  benchmark_interval_gens=10000, evaluate_panel_fn=None,
                  allow_mid_era_dethrone=False, vault_trigger_margin=0.03,
-                 neutral_drift_tolerance=0.97, branch_b_confirm_lives=9):
+                 neutral_drift_tolerance=0.97, branch_b_confirm_lives=9,
+                 elite_paired_margin=0.01, branch_b_paired_margin=0.015,
+                 elite_vault_drift_ratio=0.94, adaptive_branch_b_lives=False):
         # Injected Domain Functions
         self.evaluate_fn = evaluate_fn
         self.mutate_fn = mutate_fn
@@ -65,6 +68,10 @@ class UniversalEvolutionEngine:
         self.vault_trigger_margin = max(0.0, float(vault_trigger_margin))
         self.neutral_drift_tolerance = max(0.0, min(1.0, float(neutral_drift_tolerance)))
         self.branch_b_confirm_lives = max(1, int(branch_b_confirm_lives or 9))
+        self.elite_paired_margin = max(0.0, float(elite_paired_margin))
+        self.branch_b_paired_margin = max(0.0, float(branch_b_paired_margin))
+        self.elite_vault_drift_ratio = max(0.0, float(elite_vault_drift_ratio))
+        self.adaptive_branch_b_lives = bool(adaptive_branch_b_lives)
         
         # Engine Hyperparameters (saturates 100% of logical CPU cores by default)
         self.population_size = population_size or max(1, mp.cpu_count())
@@ -86,6 +93,18 @@ class UniversalEvolutionEngine:
         if supports_crn and life_seeds is not None:
             return [int(s) for s in pool.map(lambda d: fallback_fn(d, life_seeds=life_seeds), dnas)]
         return [int(s) for s in pool.map(fallback_fn, dnas)]
+
+    @staticmethod
+    def _compute_adaptive_branch_b_lives(vault_cv, min_lives=9, max_lives=19, target_rel_se=0.10):
+        """Option A empirical noise-adaptive panel size: N_confirm = odd clamp(ceil((CV/0.10)^2), 9, 19)."""
+        cv = max(0.0, float(vault_cv or 0.0))
+        if cv <= 0.0:
+            return int(min_lives)
+        raw_n = int(math.ceil((cv / max(1e-6, float(target_rel_se))) ** 2))
+        clamped = max(int(min_lives), min(int(max_lives), raw_n))
+        if clamped % 2 == 0:
+            clamped = min(int(max_lives), clamped + 1)
+        return clamped
 
     @staticmethod
     def _compute_core_ref(absolute_ceiling_score, elite):
@@ -437,18 +456,80 @@ class UniversalEvolutionEngine:
                 payload['batch_best_score'] = batch_best
             self.save_state_fn(payload)
 
+        def _handle_validation_result(val_res, event_kind):
+            """Applies Option A CV-adaptive I2 panel sizing & periodic I0 Vault-drift watchdog."""
+            if not isinstance(val_res, dict):
+                return False
+            if self.adaptive_branch_b_lives and float(val_res.get('vault_cv', 0.0) or 0.0) > 0.0:
+                new_lives = self._compute_adaptive_branch_b_lives(val_res['vault_cv'])
+                if new_lives != self.branch_b_confirm_lives:
+                    print(
+                        f"Gen {generation} | 📐 [ADAPTIVE I2 PANEL] Vault CV={float(val_res['vault_cv']):.3f} "
+                        f"-> branch_b_confirm_lives {self.branch_b_confirm_lives} -> {new_lives}"
+                    )
+                    self.branch_b_confirm_lives = new_lives
+            reanchored = False
+            if (
+                event_kind == "periodic"
+                and self.elite_vault_drift_ratio > 0.0
+                and len(islands) >= 1
+                and absolute_best_dna is not None
+            ):
+                v_tm = int(val_res.get('vault_tm', 0) or 0)
+                isl_tms = val_res.get('island_tms', {}) or {}
+                i0_tm = isl_tms.get(islands[0]['id'], None)
+                drift_floor = int(round(v_tm * self.elite_vault_drift_ratio))
+                if (
+                    v_tm > 0
+                    and i0_tm is not None
+                    and int(i0_tm) < drift_floor
+                    and not np.array_equal(islands[0]['dna'], absolute_best_dna)
+                ):
+                    el = islands[0]
+                    el_tag = self._island_tag(el)
+                    old_node = el['node_id']
+                    new_t = int(round(v_tm * 1.02))
+                    el['dna'] = absolute_best_dna.copy()
+                    el['local_target_score'] = new_t
+                    el['local_best_score'] = max(v_tm, int(absolute_ceiling_score or 0))
+                    el['stagnation_counter'] = 0.0
+                    el['rollback_count'] = 0
+                    el['dieoff_strikes'] = 0
+                    el['lineage_total'] = 0.0
+                    el['lineage_count'] = 0
+                    reanchor_node_id = f"vault_reanchor_i{el['id']}_{generation}"
+                    dot_nodes.append(
+                        f'"{reanchor_node_id}" [shape=box, label="WATCHDOG RE-ANCHOR [{el_tag}]\\nGen {generation}\\nI0 TM {i0_tm} < 94% Vault {v_tm} -> Target {new_t}", fillcolor="lightgreen", color="seagreen", penwidth=2.0];'
+                    )
+                    dot_edges.append(f'"{old_node}" -> "{reanchor_node_id}" [label="reanchor", style=dashed, color="seagreen", fontcolor="seagreen"];')
+                    el['node_id'] = reanchor_node_id
+                    el['ancestry_stack'].append((
+                        el['dna'].copy(), reanchor_node_id, float(v_tm),
+                        int(el['local_target_score']), int(el['local_best_score']), 0
+                    ))
+                    if len(el['ancestry_stack']) > 10:
+                        el['ancestry_stack'][:] = [el['ancestry_stack'][0]] + el['ancestry_stack'][-9:]
+                    print(
+                        f"Gen {generation} [{el_tag}] | ⚓ [WATCHDOG] I0 validation TM {i0_tm} < "
+                        f"{self.elite_vault_drift_ratio * 100:.0f}% Vault TM {v_tm} (floor {drift_floor}) "
+                        f"-> Re-anchored I0 onto Vault DNA (Target {new_t})."
+                    )
+                    reanchored = True
+            return reanchored
+
         if not had_persisted_islands:
             persist_island_state()
 
         try:
             if self.validation_benchmark_fn is not None and last_benchmark_gen <= 0:
-                self.validation_benchmark_fn(
+                val_init_res = self.validation_benchmark_fn(
                     generation=generation,
                     event="init",
                     vault_dna=absolute_best_dna,
                     islands=islands,
                     pool=pool,
                 )
+                _handle_validation_result(val_init_res, "init")
                 last_benchmark_gen = generation
                 persist_island_state(event_op="val_init")
 
@@ -608,7 +689,10 @@ class UniversalEvolutionEngine:
                             f"(Fatigue: {candidate_rollback_count} | Timer: {halved_stagnation_timer})"
                         )
                         isl['local_target_score'] = int(historical_target)
-                        isl['local_best_score'] = int(historical_best)
+                        if isl['role'] == 'branch_a' and core_ref > 0:
+                            isl['local_best_score'] = min(int(historical_best), max(int(historical_target), int(round(core_ref * 1.08))))
+                        else:
+                            isl['local_best_score'] = int(historical_best)
                         isl['rollback_count'] = candidate_rollback_count
 
                         stag_node_id = f"stag_i{isl['id']}_{generation}"
@@ -1041,21 +1125,37 @@ class UniversalEvolutionEngine:
                             island['lineage_total'], island['lineage_count'] = 0.0, 0
                         else:
                             # Sideways/neutral stepping stone adopted in memory (bounded drift patience, zero disk/DOT spam)
+                            prev_stag_a = island['stagnation_counter']
                             island['stagnation_counter'] += batch_size
                             current_avg = int(island['lineage_total'] / island['lineage_count']) if island['lineage_count'] > 0 else 0
+                            if island['lineage_count'] >= 50 and current_avg > 0 and (int(island['stagnation_counter'] // 200) > int(prev_stag_a // 200)):
+                                best_floor = max(island['local_target_score'], int(round(current_avg * 1.08)))
+                                if island['local_best_score'] > best_floor:
+                                    old_b = island['local_best_score']
+                                    new_b = max(best_floor, int(round(old_b * 0.98)))
+                                    if new_b < old_b:
+                                        island['local_best_score'] = new_b
                             print(
                                 f"Gen {generation} [{tag}] | 🌿 NEUTRAL STEP ({best_child_tag}): {effective_best_score} vs P:{parent_batch_score} "
-                                f"(Floor: {viability_floor} | Best: {prev_best}) | Drift: {island['stagnation_counter']:.0f}/{current_local_patience} "
+                                f"(Floor: {viability_floor} | Best: {island['local_best_score']}) | Drift: {island['stagnation_counter']:.0f}/{current_local_patience} "
                                 f"| Doom: {doom_counter}/{self.max_doom_patience} | Avg: {current_avg}"
                             )
                             if doom_counter <= self.max_doom_patience and island['stagnation_counter'] > current_local_patience:
                                 _handle_core_stagnation_recovery(island)
                     else:
                         current_avg = int(island['lineage_total'] / island['lineage_count']) if island['lineage_count'] > 0 else 0
+                        prev_stag_a = island['stagnation_counter']
                         if island['local_target_score'] > 300 and effective_best_score < (island['local_target_score'] * 0.25):
                             island['stagnation_counter'] += batch_size * 2.0
                         else:
                             island['stagnation_counter'] += batch_size
+                        if island['lineage_count'] >= 50 and current_avg > 0 and (int(island['stagnation_counter'] // 200) > int(prev_stag_a // 200)):
+                            best_floor = max(island['local_target_score'], int(round(current_avg * 1.08)))
+                            if island['local_best_score'] > best_floor:
+                                old_b = island['local_best_score']
+                                new_b = max(best_floor, int(round(old_b * 0.98)))
+                                if new_b < old_b:
+                                    island['local_best_score'] = new_b
                         if viability_floor > 0 and batch_best_score < viability_floor:
                             island['dieoff_strikes'] += 1
                         else:
@@ -1115,7 +1215,8 @@ class UniversalEvolutionEngine:
                                 )
                                 parent_confirm_score, effective_best_score = c_scores[0], c_scores[1]
                                 vault_confirm_score = parent_confirm_score
-                            if effective_best_score <= parent_confirm_score:
+                            min_i2_pass = int(round(parent_confirm_score * (1.0 + self.branch_b_paired_margin))) if (parent_confirm_score > 0 and not threatens_vault_5l) else parent_confirm_score
+                            if effective_best_score <= parent_confirm_score or effective_best_score < min_i2_pass:
                                 paired_confirm_rejected = True
                         else:
                             effective_best_score = int(self.confirm_evaluate_fn(batch_best_dna))
@@ -1220,7 +1321,10 @@ class UniversalEvolutionEngine:
                         island['local_target_score'] = int(promoted_score)
                         if promoted_score > prev_best:
                             island['local_best_score'] = int(promoted_score)
-                        island['stagnation_counter'] = 0.0
+                        if vault_event or promoted_score > prev_best or core_ref <= 0 or promoted_score >= int(round(0.95 * core_ref)):
+                            island['stagnation_counter'] = 0.0
+                        else:
+                            island['stagnation_counter'] += batch_size * 0.5
                         island['rollback_count'] = 0
                         island['dieoff_strikes'] = 0
                         prev_champ_avg = island['lineage_total'] / island['lineage_count'] if island['lineage_count'] > 0 else 0
@@ -1319,7 +1423,8 @@ class UniversalEvolutionEngine:
                                 )
                                 parent_confirm_score, effective_best_score = c_scores[0], c_scores[1]
                                 vault_confirm_score = parent_confirm_score
-                            if effective_best_score <= parent_confirm_score:
+                            min_i0_pass = int(round(parent_confirm_score * (1.0 + self.elite_paired_margin))) if (parent_confirm_score > 0 and not threatens_vault) else parent_confirm_score
+                            if effective_best_score <= parent_confirm_score or effective_best_score < min_i0_pass:
                                 paired_confirm_rejected = True
                             if effective_best_score <= vault_confirm_score:
                                 vault_confirm_rejected = True
@@ -1489,9 +1594,11 @@ class UniversalEvolutionEngine:
                         prev_stag = island['stagnation_counter']
                         island['stagnation_counter'] += stag_inc
 
-                        # Soft stagnation hurdle decay on Elite so inflated 15L EMA spikes cannot lock I0 indefinitely
+                        # Soft stagnation hurdle decay on Elite so inflated 15L EMA spikes cannot lock I0 indefinitely,
+                        # anchored to Vault ceiling to prevent a downward drift ratchet
                         if island['lineage_count'] >= 50 and current_avg > 0 and (int(island['stagnation_counter'] // 200) > int(prev_stag // 200)):
-                            decay_floor = max(self.fitness_baseline, int(round(current_avg * 1.05)))
+                            vault_anchor_floor = int(round(absolute_ceiling_score * 0.92)) if absolute_ceiling_score > 0 else 0
+                            decay_floor = max(self.fitness_baseline, int(round(current_avg * 1.05)), vault_anchor_floor)
                             if island['local_target_score'] > decay_floor:
                                 old_t = island['local_target_score']
                                 new_t = max(decay_floor, int(round(old_t * 0.98)))
@@ -1703,13 +1810,14 @@ class UniversalEvolutionEngine:
                     doom_counter = 0
                     dethrone_streak = 0
                     if self.validation_benchmark_fn is not None:
-                        self.validation_benchmark_fn(
+                        val_t_res = self.validation_benchmark_fn(
                             generation=generation,
                             event=f"tournament:{winner_label}",
                             vault_dna=absolute_best_dna,
                             islands=islands,
                             pool=pool,
                         )
+                        _handle_validation_result(val_t_res, "tournament")
                         last_benchmark_gen = generation
                         ran_tournament_benchmark = True
                     persist_island_state(
@@ -1728,15 +1836,19 @@ class UniversalEvolutionEngine:
                     and (not ran_tournament_benchmark)
                     and (generation - last_benchmark_gen) >= self.benchmark_interval_gens
                 ):
-                    self.validation_benchmark_fn(
+                    val_p_res = self.validation_benchmark_fn(
                         generation=generation,
                         event="periodic",
                         vault_dna=absolute_best_dna,
                         islands=islands,
                         pool=pool,
                     )
+                    reanchored_el = _handle_validation_result(val_p_res, "periodic")
                     last_benchmark_gen = generation
-                    persist_island_state(event_op="val_periodic")
+                    persist_island_state(
+                        event_island=(islands[0] if reanchored_el else None),
+                        event_op=("val_reanchor" if reanchored_el else "val_periodic"),
+                    )
 
         except KeyboardInterrupt:
             print(f"\n🛑 SHUTDOWN SIGNAL RECEIVED. Saving peak champion (Score: {absolute_ceiling_score}) and closing workers...")

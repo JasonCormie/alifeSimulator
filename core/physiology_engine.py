@@ -5,14 +5,15 @@ from numba import njit
 
 @njit(fastmath=True, nogil=True)
 def _physio_rand(rng_state):
-    """Advances a per-environment uint64[1] xorshift64* PRNG state and returns [0.0, 1.0)."""
-    s = rng_state[0]
+    """Advances the brain-internal PRNG stream (rng_state[1] if 2-stream, else rng_state[0]) and returns [0.0, 1.0)."""
+    idx = 1 if len(rng_state) >= 2 else 0
+    s = rng_state[idx]
     if s == np.uint64(0):
         s = np.uint64(0x9E3779B97F4A7C15)
     s ^= s >> np.uint64(12)
     s ^= s << np.uint64(25)
     s ^= s >> np.uint64(27)
-    rng_state[0] = s
+    rng_state[idx] = s
     val = (s * np.uint64(2685821657736338717)) >> np.uint64(11)
     return float(val) * (1.0 / 9007199254740992.0)
 
@@ -156,17 +157,23 @@ def apply_the_harrowing(
     protected_nodes_mask,
     eligibility_threshold=0.05,
     min_coordination=0.04,
-    phylogenetic_mask=None
+    phylogenetic_mask=None,
+    deferred_mask=None,
+    only_deferred=False,
+    cd47_threshold=0.15
 ):
     """
-    STAGE 1: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
-    Systematic astrocyte eligibility audit applied during Stage 1 and at the Stage 2 boundary.
-    Evaluates tripartite synaptic eligibility across all non-zero connections.
+    STAGE 1 & HETEROCHRONOUS STAGE 2: THE HARROWING (ASTROCYTE SYNAPTIC PRUNING AUDIT)
+    Systematic astrocyte eligibility audit applied during Stage 1 (p_emb) and, for
+    post-hatching experience-dependent limbic/cerebellar domains, deferred until
+    Stage 2 maturation (p_emb + p_juv).
     - Preserves phylogenetic ancestor circuits inherited from prior tiers.
     - Preserves hardwired reflex arcs between protected nodes.
-    - Preserves synapses with demonstrated embryonic coordination (synaptic_tags >= eligibility_threshold
+    - Preserves mature consolidated pathways carrying CD47 'don't-eat-me' ligands
+      (|w| >= cd47_threshold when phylogenetic_mask is active).
+    - Preserves synapses with demonstrated coordination (synaptic_tags >= eligibility_threshold
       or synchronous pre-post co-activation node_traces >= min_coordination).
-    - Culls exuberant, uncoordinated embryonic synaptogenesis (>80-90% chaotic noise).
+    - Culls exuberant, uncoordinated embryonic/juvenile synaptogenesis.
     Returns: (pruned_count, surviving_count)
     """
     pruned_count = 0
@@ -196,6 +203,18 @@ def apply_the_harrowing(
                 pruned_count += 1
                 continue
 
+            # Heterochronous Critical-Period Filter:
+            # Stage 1 (only_deferred=False) defers limbic/cerebellar synapses until Stage 2 (p_emb + p_juv).
+            # Stage 2 (only_deferred=True) audits ONLY those deferred domains after post-hatching experience.
+            if deferred_mask is not None:
+                touches_deferred = deferred_mask[i] or deferred_mask[j]
+                if (not only_deferred) and touches_deferred:
+                    surviving_count += 1
+                    continue
+                if only_deferred and (not touches_deferred):
+                    surviving_count += 1
+                    continue
+
             # 1. Phylogenetic Protection: Preserved inherited circuits from earlier tiers
             is_ancestral = False
             if phylogenetic_mask is not None:
@@ -207,15 +226,16 @@ def apply_the_harrowing(
 
             if has_activity:
                 # Dynamic Astrocyte Eligibility Audit:
-                # Synapses survive if protected (ancestral or sensory/motor endpoint), possessing sufficient
-                # astrocyte eligibility tags OR demonstrated synchronous pre-post co-activation above coordination threshold.
+                # Synapses survive if protected (ancestral or sensory/motor endpoint), possessing CD47 maturity
+                # consolidation (|w| >= cd47_threshold on Tier >= 1), astrocyte eligibility tags, or co-activation.
                 is_endpoint_protected = is_protected or (
                     phylogenetic_mask is not None and (protected_nodes_mask[i] or protected_nodes_mask[j])
                 )
+                is_cd47_mature = (phylogenetic_mask is not None) and (cd47_threshold > 0.0) and (abs(w) >= cd47_threshold)
                 is_coordinated = (synaptic_tags[w_idx] >= eligibility_threshold) or \
                                  (node_traces[i] >= min_coordination and node_traces[j] >= min_coordination)
 
-                if not is_endpoint_protected and not is_coordinated:
+                if not is_endpoint_protected and not is_cd47_mature and not is_coordinated:
                     weights[w_idx] = 0.0
                     pruned_count += 1
                 else:
@@ -1364,13 +1384,14 @@ def brain_step(
             lhb_state[0] *= 0.20
 
     # 3. Active Avoidance Relief Signal (Suppression of LHbL -> VTA Safety Dopamine Pulse):
-    # When predicted threat (t_expect > 0.30) is actively evaded without nociceptive impact,
-    # LHbL is transiently hyperpolarized below baseline, disinhibiting VTA dopamine
+    # When predicted threat (t_expect > 0.30) actually subsides without nociceptive impact
+    # (no active CeA excitation and acute threat cue < 0.15), LHbL is transiently hyperpolarized, disinhibiting VTA dopamine
     if lhb_state is not None and len(lhb_state) >= 6:
-        cea_in_l = inputs[idx_amygdala_cea] if (0 <= idx_amygdala_cea < num_neurons) else 0.0
-        cea_in_r = inputs[idx_amygdala_cea_r] if (0 <= idx_amygdala_cea_r < num_neurons) else 0.0
-        cea_in = max(cea_in_l, cea_in_r)
-        if t_expect > 0.30 and pain_signal == 0.0 and cea_in <= 0.0 and agency_level > 0.20:
+        cea_act_l = max(inputs[idx_amygdala_cea], activations[idx_amygdala_cea]) if (0 <= idx_amygdala_cea < num_neurons) else 0.0
+        cea_act_r = max(inputs[idx_amygdala_cea_r], activations[idx_amygdala_cea_r]) if (0 <= idx_amygdala_cea_r < num_neurons) else 0.0
+        cea_active = max(cea_act_l, cea_act_r)
+        active_threat_cue = lhb_state[6] if len(lhb_state) >= 7 else 0.0
+        if t_expect > 0.30 and pain_signal == 0.0 and cea_active <= 0.0 and active_threat_cue < 0.15 and agency_level > 0.20:
             is_avoidance_relief = True
             relief_delta = t_expect * 0.30
             lhb_state[1] = max(0.0, t_expect - relief_delta)
@@ -2103,12 +2124,10 @@ def brain_step(
     # 2.5 THE AMYGDALA CONFLICT (Norepinephrine vs. Serotonin)
     # ====================================================================
     cea_activity = 0.0
-    if idx_amygdala_cea >= 0:
+    if 0 <= idx_amygdala_cea < num_neurons:
         cea_activity = max(activations[idx_amygdala_cea], inputs[idx_amygdala_cea])
-    if idx_amygdala_cea_r >= 0:
+    if 0 <= idx_amygdala_cea_r < num_neurons:
         cea_activity = max(cea_activity, max(activations[idx_amygdala_cea_r], inputs[idx_amygdala_cea_r]))
-        # Clear transient sensory inputs to prevent permanent latching across substeps
-        inputs[idx_amygdala_cea] = 0.0
 
     base_threat = max(cea_activity, pain_signal)
     hunger_level = float(activations[idx_hunger_hypothalamus]) if idx_hunger_hypothalamus >= 0 else 0.0
@@ -2116,10 +2135,13 @@ def brain_step(
     effective_threat = max(0.0, base_threat - hunger_inhibition)
 
     # Social Buffering via Oxytocin:
-    # Conspecific presence / oxytocin volume bath attenuates perceived threat in amygdala
+    # Conspecific presence / oxytocin volume bath attenuates perceived threat bilaterally in amygdala
     oxt_cea = 0.0
-    if oxytocin is not None and 0 <= idx_amygdala_cea < num_neurons:
-        oxt_cea = oxytocin[node_to_domain[idx_amygdala_cea]]
+    if oxytocin is not None:
+        if 0 <= idx_amygdala_cea < num_neurons:
+            oxt_cea = max(oxt_cea, oxytocin[node_to_domain[idx_amygdala_cea]])
+        if 0 <= idx_amygdala_cea_r < num_neurons:
+            oxt_cea = max(oxt_cea, oxytocin[node_to_domain[idx_amygdala_cea_r]])
     oxt_buffer = 1.0 / (1.0 + 1.80 * oxt_cea)
 
     if effective_threat > 0.1:
@@ -2152,12 +2174,15 @@ def brain_step(
                 if is_fear_target:
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.5)
 
-    # Basolateral Amygdala (BLA) Spontaneous GABA Release:
+    # Basolateral Amygdala (BLA) Spontaneous GABA Release (bilateral):
     # Oxytocin selectively depolarizes fast-spiking interneurons, elevating local GABA release by up to 200%
-    if oxytocin is not None and 0 <= idx_amygdala_bla < num_neurons:
-        d_bla = node_to_domain[idx_amygdala_bla]
-        if oxytocin[d_bla] > 0.05:
-            ambient_gaba[d_bla] = min(10.0, ambient_gaba[d_bla] + (0.04 * oxytocin[d_bla]))
+    if oxytocin is not None:
+        d_bla_l = node_to_domain[idx_amygdala_bla] if (0 <= idx_amygdala_bla < num_neurons) else -1
+        d_bla_r = node_to_domain[idx_amygdala_bla_r] if (0 <= idx_amygdala_bla_r < num_neurons) else -1
+        if d_bla_l >= 0 and oxytocin[d_bla_l] > 0.05:
+            ambient_gaba[d_bla_l] = min(10.0, ambient_gaba[d_bla_l] + (0.04 * oxytocin[d_bla_l]))
+        if d_bla_r >= 0 and d_bla_r != d_bla_l and oxytocin[d_bla_r] > 0.05:
+            ambient_gaba[d_bla_r] = min(10.0, ambient_gaba[d_bla_r] + (0.04 * oxytocin[d_bla_r]))
 
     noise_multiplier = 1.0 - orexin_level
 
@@ -2354,6 +2379,15 @@ def brain_step(
         is_intero = (i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_scn or i == idx_oxytocin_pvn)
         is_sensory = ((protected_nodes_mask[i] and not motor_domain_mask[d]) or is_intero) and not is_lhb
         is_motor = protected_nodes_mask[i] and motor_domain_mask[d]
+        is_bla_hub = (
+            (idx_amygdala_bla >= 0 and i == idx_amygdala_bla)
+            or (idx_amygdala_bla_r >= 0 and i == idx_amygdala_bla_r)
+        )
+        is_amygdala_hub = (
+            is_bla_hub
+            or (idx_amygdala_cea >= 0 and i == idx_amygdala_cea)
+            or (idx_amygdala_cea_r >= 0 and i == idx_amygdala_cea_r)
+        )
 
         # Analog Photoreceptors (b_type == 1) do not have a refractory lockout period;
         # Spiking sensory, interoceptive, and alpha-motoneuron effectors use drive-modulated refractory intervals for frequency rate-coding.
@@ -2694,8 +2728,8 @@ def brain_step(
         else:
             # Stage 2 Juvenile Critical Period & Stage 3 Adult Lifecycle: canonical hyperpolarizing brake
             # 5a,3a-THPROG allosterically modulates GABA_A channels to amplify juvenile inhibitory charge:
-            # Interoceptive hypothalamic centers (hunger & satiety) receive physiological GABAergic inhibition under fear
-            if b_type != 1 and (not is_sensory or i == idx_hunger_hypothalamus or i == idx_sated) and not is_motor and not is_lhb:
+            # Interoceptive hypothalamic centers & Basolateral Amygdala (BLA) receive physiological GABAergic inhibition
+            if b_type != 1 and (not is_sensory or i == idx_hunger_hypothalamus or i == idx_sated or is_bla_hub) and not is_motor and not is_lhb:
                 signal_in -= tot_gaba * gaba_allosteric_mult
         
         # Basal wear & excitotoxicity (amplified by reactive D-serine + extrasynaptic GluN2B glycine spillover)
@@ -3131,7 +3165,9 @@ def brain_step(
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
-            if is_sensory:
+            if is_amygdala_hub:
+                effective_thresh = 0.15
+            elif is_sensory:
                 effective_thresh = 0.05
             elif is_motor:
                 effective_thresh = 0.15 + (neuron_fatigue[i] * 0.25)
@@ -3278,8 +3314,22 @@ def brain_step(
                             node_biophysics_type[i] == 6
                             or (is_vis_domain[d_idx] and node_biophysics_type[j] == 7)
                         )
+                        is_limbic_fascicle = is_myelinated_wm and (
+                            node_biophysics_type[i] == 9
+                            or (0 <= idx_amygdala_bla < num_neurons and (i == idx_amygdala_bla or j == idx_amygdala_bla))
+                            or (0 <= idx_amygdala_bla_r < num_neurons and (i == idx_amygdala_bla_r or j == idx_amygdala_bla_r))
+                            or (0 <= idx_amygdala_cea < num_neurons and (i == idx_amygdala_cea or j == idx_amygdala_cea))
+                            or (0 <= idx_amygdala_cea_r < num_neurons and (i == idx_amygdala_cea_r or j == idx_amygdala_cea_r))
+                            or (0 <= idx_oxytocin_pvn < num_neurons and (i == idx_oxytocin_pvn or j == idx_oxytocin_pvn))
+                            or (0 <= idx_lhb_lateral < num_neurons and (i == idx_lhb_lateral or j == idx_lhb_lateral))
+                            or (0 <= idx_lhb_medial < num_neurons and (i == idx_lhb_medial or j == idx_lhb_medial))
+                            or (0 <= idx_lhb_lateral_r < num_neurons and (i == idx_lhb_lateral_r or j == idx_lhb_lateral_r))
+                            or (0 <= idx_lhb_medial_r < num_neurons and (i == idx_lhb_medial_r or j == idx_lhb_medial_r))
+                            or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_pain_int
+                        )
+                        is_myelinated_fascicle = is_visual_fascicle or is_limbic_fascicle
                         if is_myelinated_wm:
-                            eff_len_tax = wire_length if is_visual_fascicle else wire_len_sq
+                            eff_len_tax = wire_length if is_myelinated_fascicle else wire_len_sq
                             distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * eff_len_tax)
                             stomach[0] = max(0.0, stomach[0] - distance_tax)
 
@@ -3296,7 +3346,7 @@ def brain_step(
                         # 3. Axon-Specific Viability vs. Retraction:
                         # Distance-scaled maintenance overhead must be balanced by retrograde trophic return
                         if is_myelinated_wm:
-                            eff_len_wire = wire_length if is_visual_fascicle else wire_len_sq
+                            eff_len_wire = wire_length if is_myelinated_fascicle else wire_len_sq
                             wire_cost = 0.015 * (1.0 + (0.005 * eff_len_wire))
                         else:
                             wire_cost = 0.010
@@ -4096,5 +4146,16 @@ def brain_step(
             coma_counter[0] += 1
     else:
         coma_counter[0] = 0
+
+    # Clear transient amygdala hub inputs AFTER Section 3 spikes commit so neither hemisphere
+    # latches across direct-call substeps while preserving bilateral CEA_L / CEA_R spiking symmetry.
+    if 0 <= idx_amygdala_cea < num_neurons:
+        inputs[idx_amygdala_cea] = 0.0
+    if 0 <= idx_amygdala_cea_r < num_neurons:
+        inputs[idx_amygdala_cea_r] = 0.0
+    if 0 <= idx_amygdala_bla < num_neurons:
+        inputs[idx_amygdala_bla] = 0.0
+    if 0 <= idx_amygdala_bla_r < num_neurons:
+        inputs[idx_amygdala_bla_r] = 0.0
 
     return bool(coma_counter[0] > p_coma_thresh)

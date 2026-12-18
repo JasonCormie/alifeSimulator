@@ -367,11 +367,54 @@ def test_simulator_stage_transition():
     assert active_csr > 0, "Sparse execution graph must remain intact post-Harrowing!"
     print("  ✅ Simulator successfully executed Frame 150 boundary transition.\n")
 
+
+def test_heterochronous_deferred_harrowing_and_cd47():
+    print("=" * 65)
+    print("🧪 5. HETEROCHRONOUS STAGE 1/2 HARROWING & CD47 PROTECTION")
+    print("=" * 65)
+    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    N = bp.num_neurons
+    deferred = bp.deferred_harrowing_mask
+    phylo = np.ones(N, dtype=np.bool_)  # Simulate Tier >= 1 evolutionary regime
+    prot = bp.protected_nodes_mask
+
+    # Pick 2 unprotected deferred limbic nodes (AMYGDALA_L) and 2 newly unlocked primary hidden nodes
+    amy_hidden = [n for n in bp.named_domains["AMYGDALA_L"] if not prot[n]]
+    v1_hidden = [n for n in bp.named_domains["VISUAL_CORTEX_L"] if not prot[n]]
+    assert len(amy_hidden) >= 2 and len(v1_hidden) >= 2
+    phylo[amy_hidden[:2]] = False
+    phylo[v1_hidden[:2]] = False
+
+    weights = np.zeros(N * N, dtype=np.float64)
+    tags = np.zeros(N * N, dtype=np.float64)
+    traces = np.zeros(N, dtype=np.float64)
+    traces[v1_hidden[0]] = 0.1  # Force has_activity=True, while test pairs below stay silent
+
+    w_prim_weak = v1_hidden[0] * N + v1_hidden[1]
+    w_def_weak = amy_hidden[0] * N + amy_hidden[1]
+    w_def_cd47 = amy_hidden[1] * N + amy_hidden[0]
+    weights[w_prim_weak] = 0.06   # Uncoordinated weak primary -> pruned in Stage 1
+    weights[w_def_weak] = 0.06    # Weak uncoordinated deferred -> spared in Stage 1, pruned in Stage 2
+    weights[w_def_cd47] = 0.18    # CD47 consolidated innate weight >= 0.15 -> spared in Stage 1 & Stage 2
+
+    # Stage 1 audit (only_deferred=False)
+    apply_the_harrowing(N, weights, tags, traces, prot, phylogenetic_mask=phylo, deferred_mask=deferred, only_deferred=False)
+    assert weights[w_prim_weak] == 0.0, "Stage 1 must prune uncoordinated weak primary synapse"
+    assert weights[w_def_weak] == 0.06 and weights[w_def_cd47] == 0.18, "Stage 1 must defer limbic/CB domains"
+
+    # Stage 2 audit (only_deferred=True)
+    apply_the_harrowing(N, weights, tags, traces, prot, phylogenetic_mask=phylo, deferred_mask=deferred, only_deferred=True)
+    assert weights[w_def_weak] == 0.0, "Stage 2 must prune weak uncoordinated deferred synapse"
+    assert weights[w_def_cd47] == 0.18, "CD47 (>= 0.15) consolidated synapse must survive Stage 2"
+    print("  ✅ Heterochronous Stage 1 deferral + Stage 2 pruning + CD47 protection verified.\n")
+
+
 if __name__ == "__main__":
     test_depolarizing_gaba_switch()
     test_the_harrowing_continuous_pruning()
     test_the_harrowing_audit()
     test_simulator_stage_transition()
+    test_heterochronous_deferred_harrowing_and_cd47()
     print("=" * 65)
     print("🎉 ALL HARROWING & DEPOLARIZING GABA TESTS PASSED 100%!")
     print("=" * 65)

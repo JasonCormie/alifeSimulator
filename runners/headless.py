@@ -47,8 +47,9 @@ parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tie
 parser.add_argument('--screen-seeds', type=int, default=None, help="Audit N random seeds for Tier 0 viability and report leaderboard.")
 parser.add_argument('--telemetry', action="store_true", help="Enable diagnostic telemetry logging.")
 parser.add_argument('--islands', type=int, default=4, help="Number of evolutionary islands (default: 4; set 1 for legacy single-lineage mode).")
-parser.add_argument('--benchmark-interval', type=int, default=10000, help="Generations between periodic unseen validation benchmarks (default: 10000).")
+parser.add_argument('--benchmark-interval', type=int, default=None, help="Generations between periodic unseen validation benchmarks (default: auto stagnation_patience // 4).")
 parser.add_argument('--benchmark-lives', type=int, default=60, help="Number of fixed unseen seeds in the validation benchmark panel (default: 60).")
+parser.add_argument('--branch-b-lives', type=int, default=None, help="Fixed I2 paired confirmation lives (default: auto-adaptive [9..19] from empirical 60-seed Vault CV).")
 args, _ = parser.parse_known_args()
 TARGET_TIER = args.tier
 ENABLE_TELEMETRY = args.telemetry
@@ -212,6 +213,8 @@ def validation_benchmark_wrapper(generation, event, vault_dna, islands, pool):
     v_eggs = eggs_by_u[v_u]
 
     v_mean = int(round(float(np.mean(v_scores)))) if v_scores else 0
+    v_std = float(np.std(v_scores)) if v_scores else 0.0
+    v_cv = (v_std / float(v_mean)) if v_mean > 0 else 0.0
     v_tm = trimmed_mean_score(v_scores, trim=trim_val)
     v_med = int(round(float(statistics.median(v_scores)))) if v_scores else 0
     v_avgf = int(round(float(np.mean(v_frames)))) if v_frames else 0
@@ -221,8 +224,10 @@ def validation_benchmark_wrapper(generation, event, vault_dna, islands, pool):
     best_isl_id = -1
     best_isl_tm = 0
     isl_parts = []
+    island_tms = {}
     for (lbl, cid, _), u_idx in zip(candidates[1:], cand_to_unique[1:]):
         isl_tm = trimmed_mean_score(scores_by_u[u_idx], trim=trim_val)
+        island_tms[cid] = isl_tm
         isl_parts.append(f"{lbl}:{isl_tm}")
         if best_isl_id < 0 or isl_tm > best_isl_tm:
             best_isl_id = cid
@@ -243,10 +248,17 @@ def validation_benchmark_wrapper(generation, event, vault_dna, islands, pool):
     isl_summary = " ".join(isl_parts) if isl_parts else "none"
     print(
         f"Gen {generation} | 📊 [VAL-{len(VALIDATION_SEEDS)}:{event}] "
-        f"Vault TM: {v_tm} (Mean: {v_mean}, Med: {v_med}, AvgF: {v_avgf}, "
+        f"Vault TM: {v_tm} (Mean: {v_mean}±{int(round(v_std))}, CV: {v_cv:.3f}, Med: {v_med}, AvgF: {v_avgf}, "
         f"Eggs: {v_egg_lives}/{len(VALIDATION_SEEDS)} [{v_total_eggs} tot]) | "
         f"Best Island I{best_isl_id}: TM {best_isl_tm} | All: {isl_summary}"
     )
+    return {
+        "vault_tm": v_tm,
+        "vault_mean": v_mean,
+        "vault_std": v_std,
+        "vault_cv": v_cv,
+        "island_tms": island_tms,
+    }
 
 def mutate_wrapper(dna, scale="standard"):
     return mutate_dna(dna, blueprint, curriculum, TARGET_TIER, scale=scale)
@@ -309,6 +321,11 @@ def save_wrapper(state):
 if __name__ == '__main__':
     mp.freeze_support()
     lock = acquire_lock()
+    effective_benchmark_interval = (
+        int(args.benchmark_interval)
+        if args.benchmark_interval is not None
+        else max(1000, int(round((active_tier.stagnation_patience / 4.0) / 500.0) * 500))
+    )
     engine = UniversalEvolutionEngine(
         evaluate_fn=evaluate_wrapper,
         mutate_fn=mutate_wrapper,
@@ -325,7 +342,9 @@ if __name__ == '__main__':
         crossover_fn=crossover_wrapper,
         num_islands=args.islands,
         validation_benchmark_fn=validation_benchmark_wrapper,
-        benchmark_interval_gens=args.benchmark_interval,
+        benchmark_interval_gens=effective_benchmark_interval,
         evaluate_panel_fn=evaluate_panel_wrapper,
+        branch_b_confirm_lives=(int(args.branch_b_lives) if args.branch_b_lives is not None else 9),
+        adaptive_branch_b_lives=(args.branch_b_lives is None),
     )
     engine.run()

@@ -214,6 +214,18 @@ class OrganismBlueprint:
             if not (0 <= getattr(self, _attr) < self.num_neurons):
                 setattr(self, _attr, -1)
 
+        # Central integrative limbic & neuroendocrine hubs (kept in sensory_and_cpg_nodes
+        # above solely to preserve bit-identical topology_rng draws on existing checkpoints,
+        # but permitted convergent afferent inputs inside _generate_blood_brain_barrier).
+        self.integrative_hub_nodes = sorted({
+            n for n in (
+                self.idx_amygdala_bla, self.idx_amygdala_bla_r,
+                self.idx_amygdala_cea, self.idx_amygdala_cea_r,
+                self.idx_oxytocin_pvn,
+            )
+            if 0 <= n < self.num_neurons
+        })
+
         self.idx_eye_l = self.resolve_node_id(sensory.get("EYE_L", 25))
         self.idx_eye_r = self.resolve_node_id(sensory.get("EYE_R", 33))
         self.idx_pain_l = self.resolve_node_id(sensory.get("PAIN_L", 9))
@@ -695,6 +707,22 @@ class OrganismBlueprint:
                     self.aldoc_domains_mask[d] = True
         self.has_cerebellum = bool(np.any(self.cerebellar_domains_mask))
 
+        # Heterochronous critical-period mask: post-hatching experience-dependent domains
+        # (amygdala, cerebellar card, habenula, IPN) defer synaptic pruning until Stage 2 (p_emb + p_juv).
+        self.deferred_harrowing_mask = np.zeros(self.num_neurons, dtype=np.bool_)
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            d_label = (self.domain_labels[d] if d < len(self.domain_labels) else "").upper()
+            if (d < len(self.cerebellar_domains_mask) and self.cerebellar_domains_mask[d]) or \
+               d_label.startswith(("AMYGDALA", "CB_", "HABENULA", "IPN")):
+                for n_def in d_nodes:
+                    if 0 <= n_def < self.num_neurons:
+                        self.deferred_harrowing_mask[n_def] = True
+        for dom_k, dom_nodes in self.named_domains.items():
+            if str(dom_k).upper().startswith(("AMYGDALA", "CB_", "HABENULA", "IPN")):
+                for n_def in dom_nodes:
+                    if 0 <= n_def < self.num_neurons:
+                        self.deferred_harrowing_mask[n_def] = True
+
         # Dynamic Dale's Principle
         self.node_signs = np.ones(self.num_neurons, dtype=np.float64)
         for i in range(self.legacy_base_neurons):
@@ -922,10 +950,13 @@ class OrganismBlueprint:
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
+        hub_set = set(getattr(self, 'integrative_hub_nodes', []))
+        peripheral_sensory_nodes = [n for n in self.sensory_and_cpg_nodes if n not in hub_set]
+
         mask = np.ones((self.num_neurons, self.num_neurons), dtype=np.float64)
         mask[np.ix_(self.sensory_and_cpg_nodes, self.motor_nodes)] = 0.0
         mask[np.ix_(self.reflex_sensors, self.motor_nodes)] = 1.0
-        mask[:, self.sensory_and_cpg_nodes] = 0.0
+        mask[:, peripheral_sensory_nodes] = 0.0
         np.fill_diagonal(mask, 0.0)
 
         # Strict Efferent Motor Isolation: Final neuromuscular alpha-motoneurons (OUT_L/R/BITE) are pure output sinks
@@ -1053,8 +1084,12 @@ class OrganismBlueprint:
                 mask[opn_nodes, self.idx_bite] = 0.0
             if self.idx_amygdala_bla != -1:
                 mask[opn_nodes, self.idx_amygdala_bla] = 0.0
+            if getattr(self, 'idx_amygdala_bla_r', -1) != -1:
+                mask[opn_nodes, self.idx_amygdala_bla_r] = 0.0
             if self.idx_amygdala_cea != -1:
                 mask[opn_nodes, self.idx_amygdala_cea] = 0.0
+            if getattr(self, 'idx_amygdala_cea_r', -1) != -1:
+                mask[opn_nodes, self.idx_amygdala_cea_r] = 0.0
             hippo_nodes = np.where(np.isin(self.node_biophysics_type, [id_dg, id_hilar]))[0]
             if len(hippo_nodes) > 0:
                 mask[np.ix_(opn_nodes, hippo_nodes)] = 0.0
@@ -1402,10 +1437,138 @@ class OrganismBlueprint:
                 if gen3_all and (renshaw_l or renshaw_r):
                     mask[np.ix_(gen3_all, renshaw_l + renshaw_r)] = 0.0
 
-                # Re-assert strict sensory input shield after commissural openings
-                mask[:, self.sensory_and_cpg_nodes] = 0.0
+                # Re-assert strict peripheral sensory input shield after commissural openings
+                mask[:, peripheral_sensory_nodes] = 0.0
 
-            np.fill_diagonal(mask, 0.0)
+        # 15. Biological Limbic & Neuroendocrine Hub Gating (BLA -> CeA Serial Gating & PVN Specificity)
+        # - BLA (L/R): Polymodal sensory/contextual convergence (olfactory, ipsilateral mSC/V1/SSC,
+        #   hippocampal context, cortex); no motor feedback, direct retina, cerebellar, OPN, or reverse CeA -> BLA.
+        # - CeA (L/R): Fear output nucleus gated strictly by ipsilateral BLA + local AMYGDALA / HABENULA /
+        #   HYPOTHALAMUS / INTERO / IPN (never direct motor/visual card shortcuts or raw sensory bypass).
+        # - OXYTOCIN_PVN: Restricted to olfactory/conspecific smell, somatic tactile, hypothalamic/interoceptive,
+        #   neuroendocrine, and limbic/amygdalar/habenular afferents.
+        bla_nodes = [n for n in (self.idx_amygdala_bla, getattr(self, 'idx_amygdala_bla_r', -1)) if 0 <= n < self.num_neurons]
+        cea_nodes = [n for n in (self.idx_amygdala_cea, getattr(self, 'idx_amygdala_cea_r', -1)) if 0 <= n < self.num_neurons]
+        amy_hubs = list(dict.fromkeys(bla_nodes + cea_nodes))
+
+        vis_card_set = set()
+        for v_dom in ("RETINA_L", "RETINA_R", "SAC_L", "SAC_R", "VISUAL_CORTEX_L", "VISUAL_CORTEX_R", "SSC_L", "SSC_R"):
+            vis_card_set.update(self.named_domains.get(v_dom, []))
+        vis_card_list = sorted(n for n in vis_card_set if 0 <= n < self.num_neurons)
+        ret_list = sorted(n for n in (self.named_domains.get("RETINA_L", []) + self.named_domains.get("RETINA_R", [])) if 0 <= n < self.num_neurons)
+        cb_set = set()
+        for d_i, d_nodes in enumerate(self.astrocyte_domains):
+            d_lbl = (self.domain_labels[d_i] if d_i < len(self.domain_labels) else "").upper()
+            if (hasattr(self, 'cerebellar_domains_mask') and d_i < len(self.cerebellar_domains_mask) and self.cerebellar_domains_mask[d_i]) or d_lbl.startswith("CB_"):
+                cb_set.update(d_nodes)
+        cb_list = sorted(n for n in cb_set if 0 <= n < self.num_neurons)
+
+        if amy_hubs:
+            if len(self.motor_nodes) > 0:
+                mask[np.ix_(self.motor_nodes, amy_hubs)] = 0.0
+                mask[np.ix_(amy_hubs, self.motor_nodes)] = 0.0
+            if 0 <= self.idx_bite < self.num_neurons:
+                mask[self.idx_bite, amy_hubs] = 0.0
+                mask[amy_hubs, self.idx_bite] = 0.0
+            if vis_card_list:
+                mask[np.ix_(amy_hubs, vis_card_list)] = 0.0
+            if len(opn_nodes) > 0:
+                mask[np.ix_(amy_hubs, opn_nodes)] = 0.0
+                mask[np.ix_(opn_nodes, amy_hubs)] = 0.0
+
+        if bla_nodes:
+            if ret_list:
+                mask[np.ix_(ret_list, bla_nodes)] = 0.0
+            if cb_list:
+                mask[np.ix_(cb_list, bla_nodes)] = 0.0
+            if cea_nodes:
+                # Strict unidirectional BLA -> CeA flow (no reverse CeA -> BLA loop)
+                mask[np.ix_(cea_nodes, bla_nodes)] = 0.0
+            # Bilateral lateralization on BLA_L vs BLA_R (ipsilateral mSC looming & ipsilateral predator odor)
+            if 0 <= getattr(self, 'idx_amygdala_bla_r', -1) < self.num_neurons and 0 <= self.idx_amygdala_bla < self.num_neurons:
+                ssc_l_bla = self.named_domains.get("SSC_L", [])
+                ssc_r_bla = self.named_domains.get("SSC_R", [])
+                if len(ssc_l_bla) >= 64 and len(ssc_r_bla) >= 64:
+                    mask[ssc_l_bla[:32], self.idx_amygdala_bla_r] = 0.0
+                    mask[ssc_r_bla[:32], self.idx_amygdala_bla] = 0.0
+                smell_bird_l = [n for n in (getattr(self, 'idx_smell_bird_l_1', -1),) if 0 <= n < self.num_neurons]
+                smell_bird_r = [n for n in (getattr(self, 'idx_smell_bird_r_1', -1), getattr(self, 'idx_smell_bird_r_2', -1)) if 0 <= n < self.num_neurons and n not in smell_bird_l]
+                if smell_bird_l:
+                    mask[smell_bird_l, self.idx_amygdala_bla_r] = 0.0
+                if smell_bird_r:
+                    mask[smell_bird_r, self.idx_amygdala_bla] = 0.0
+
+        # CeA serial gating: incoming plastic synapses restricted to ipsilateral BLA + local limbic/hypothalamic/habenular circuits
+        has_bilateral_cea = (0 <= getattr(self, 'idx_amygdala_cea_r', -1) < self.num_neurons)
+        cea_side_specs = []
+        if 0 <= self.idx_amygdala_cea < self.num_neurons:
+            cea_side_specs.append((self.idx_amygdala_cea, self.idx_amygdala_bla, 'L'))
+        if has_bilateral_cea:
+            cea_side_specs.append((self.idx_amygdala_cea_r, self.idx_amygdala_bla_r, 'R'))
+
+        shared_cea_src = set()
+        for dom_key in ("HYPOTHALAMUS", "INTERO", "IPN_HUB"):
+            shared_cea_src.update(self.named_domains.get(dom_key, []))
+        if not has_bilateral_cea:
+            shared_cea_src.update(self.named_domains.get("HABENULA", []))
+            shared_cea_src.update(self.named_domains.get("AMYGDALA", []))
+
+        for cea_n, ipsi_bla_n, side_tag in cea_side_specs:
+            allowed_cea = set(shared_cea_src)
+            if 0 <= ipsi_bla_n < self.num_neurons:
+                allowed_cea.add(ipsi_bla_n)
+            if has_bilateral_cea:
+                allowed_cea.update(self.named_domains.get(f"AMYGDALA_{side_tag}", []))
+                allowed_cea.update(self.named_domains.get(f"HABENULA_{side_tag}", []))
+            else:
+                allowed_cea.update(self.named_domains.get("AMYGDALA_L", []))
+                allowed_cea.update(self.named_domains.get("AMYGDALA_R", []))
+                allowed_cea.update(self.named_domains.get("HABENULA_L", []))
+                allowed_cea.update(self.named_domains.get("HABENULA_R", []))
+            # Exclude CeA hub(s), peripheral sensors, and motor nodes from CeA incoming whitelist
+            allowed_cea -= set(cea_nodes)
+            allowed_cea -= set(peripheral_sensory_nodes)
+            allowed_cea -= set(self.motor_nodes)
+            allowed_list = sorted(n for n in allowed_cea if 0 <= n < self.num_neurons)
+            saved_vals = mask[allowed_list, cea_n].copy() if allowed_list else None
+            mask[:, cea_n] = 0.0
+            if allowed_list and saved_vals is not None:
+                mask[allowed_list, cea_n] = saved_vals
+            if 0 <= ipsi_bla_n < self.num_neurons:
+                mask[ipsi_bla_n, cea_n] = 1.0
+
+        # OXYTOCIN_PVN afferent specificity: olfactory/conspecific smell, tactile/somatic, hypothalamic, neuroendocrine, limbic
+        pvn_n = getattr(self, 'idx_oxytocin_pvn', -1)
+        if 0 <= pvn_n < self.num_neurons:
+            pvn_allowed = set()
+            for dom_key in (
+                "OLFACTORY_L", "OLFACTORY_R", "SOMA1", "HYPOTHALAMUS", "INTERO",
+                "NEUROENDOCRINE", "AMYGDALA", "AMYGDALA_L", "AMYGDALA_R",
+                "HABENULA", "HABENULA_L", "HABENULA_R", "IPN_HUB",
+            ):
+                pvn_allowed.update(self.named_domains.get(dom_key, []))
+            for n_extra in (
+                self.idx_touch_l, self.idx_touch_r, self.idx_smell_bots_l, self.idx_smell_bots_r,
+                self.idx_hunger_hypothalamus, self.idx_sated, self.idx_pain_int,
+            ):
+                if 0 <= n_extra < self.num_neurons:
+                    pvn_allowed.add(n_extra)
+            if hasattr(self, 'tactile_sensor_nodes'):
+                for t_n in self.tactile_sensor_nodes:
+                    if 0 <= int(t_n) < self.num_neurons:
+                        pvn_allowed.add(int(t_n))
+            pvn_allowed.discard(pvn_n)
+            pvn_allowed -= set(self.motor_nodes)
+            pvn_list = sorted(n for n in pvn_allowed if 0 <= n < self.num_neurons)
+            saved_pvn = mask[pvn_list, pvn_n].copy() if pvn_list else None
+            mask[:, pvn_n] = 0.0
+            if pvn_list and saved_pvn is not None:
+                mask[pvn_list, pvn_n] = saved_pvn
+            for bot_s in (self.idx_smell_bots_l, self.idx_smell_bots_r):
+                if 0 <= bot_s < self.num_neurons:
+                    mask[bot_s, pvn_n] = 1.0
+
+        np.fill_diagonal(mask, 0.0)
 
         return mask.flatten()
 

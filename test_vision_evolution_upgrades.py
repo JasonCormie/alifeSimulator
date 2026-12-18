@@ -13,7 +13,7 @@ import numpy as np
 from models.organism import OrganismBlueprint
 from models.environment import EnvironmentBlueprint
 from core.curriculum import Curriculum
-from core.genetics import generate_dna, randomize_new_tier_nodes, mutate_dna, _get_visual_domain_node_sets
+from core.genetics import generate_dna, randomize_new_tier_nodes, mutate_dna, _get_visual_domain_node_sets, _get_limbic_and_intero_node_sets
 from core.vision_engine import calculate_retinotopic_vision
 from core.physics_engine import calculate_olfactory_signals
 from core.physiology_engine import brain_step, compile_sparse_matrices_numba
@@ -522,6 +522,83 @@ def test_phase4b_dual_regime_wind_olfaction_and_bird_awareness():
     print("   ✅ Dual-regime wind olfaction & 150px bird awareness validated.")
 
 
+def test_limbic_fascicle_2stream_rng_and_tier6_bots_gating():
+    print("🔬 [Track 1 & 2] Testing Limbic Fascicle Economics, 2-Stream CRN PRNG, & Tier 6 Bots Gating...")
+    bp, curr = _make_bp_and_curr(seed=256087)
+    N = bp.num_neurons
+    lsets = _get_limbic_and_intero_node_sets(bp)
+    anat = bp.flat_anatomy_mask.reshape((N, N))
+    dist_2d = bp.distance_buffer.reshape((N, N))
+
+    # 1. Limbic linear fascicle sprouting on SMELL_BIRD -> BLA/AMYGDALA vs non-fascicle baseline
+    s_bird = sorted(lsets["smell_bird_l"])[0]
+    d_bla = sorted(lsets["bla_l"])[0]
+    assert anat[s_bird, d_bla] > 0.0
+    zero_dna = np.zeros(bp.synapse_count + len(bp.physio_start), dtype=np.float64)
+    zero_dna[bp.synapse_count:] = bp.physio_start.copy()
+
+    # Check linear ATP tax in brain_step on SMELL_BIRD->BLA vs non-visual GEN3_L->GEN3_R
+    from test_retinotopic_phototransduction import make_test_buffers, run_step
+    d_val = float(dist_2d[s_bird, d_bla])
+    vsets = _get_visual_domain_node_sets(bp)
+    gen3_l = sorted(vsets["gen3_l"] & set(curr.get_all_unlocked_nodes_up_to(5)))
+    gen3_r = sorted(vsets["gen3_r"] & set(curr.get_all_unlocked_nodes_up_to(5)))
+    non_lim_pair = None
+    for sg in gen3_l:
+        if bp.neuron_type[sg] == 1:
+            for dg in gen3_r:
+                if anat[sg, dg] > 0.0 and float(dist_2d[sg, dg]) >= max(4.0, d_val - 1.0):
+                    non_lim_pair = (sg, dg)
+                    break
+        if non_lim_pair is not None:
+            break
+    assert non_lim_pair is not None
+
+    def _axon_drain(si, dj):
+        b = make_test_buffers(bp)
+        b["stomach"][0] = 1000.0
+        b["physio_dna"][3] = 0.0
+        b["physio_dna"][4] = 1.0
+        if si is not None:
+            b["weights"][si * N + dj] = 0.5
+        compile_sparse_matrices_numba(b["weights"], N, b["csr_indices"], b["csr_indptr"], b["csc_indices"], b["csc_indptr"])
+        run_step(b, bp, frames_lived=350)
+        return 1000.0 - float(b["stomach"][0])
+
+    base_d = _axon_drain(None, None)
+    drain_limbic = _axon_drain(s_bird, d_bla) - base_d
+    drain_gen3 = _axon_drain(non_lim_pair[0], non_lim_pair[1]) - base_d
+    assert drain_limbic > 0.0 and drain_gen3 > 0.0
+    assert drain_limbic < drain_gen3 * 0.65, f"Expected limbic fascicle linear tax < non-fascicle d^2 tax ({drain_limbic:.5f} vs {drain_gen3:.5f})"
+
+    # 2. Tier 5 disables proto-social bots; Tier 6 enables them
+    env_bp = EnvironmentBlueprint(width=900.0, height=800.0, num_foods=25, num_birds=3)
+    dna_t5 = generate_dna(bp, curr, target_tier=5, seed=99)
+    env5 = WormEnvironment(dna_t5, bp, curr, 1500.0, env_bp, 5)
+    assert not np.any(env5.bots_active), "Tier 5 must have bots_active=False"
+    env5.reset(dna=dna_t5, starting_yolk=1500.0, curriculum_tier=5, life_seed=1234)
+    assert not np.any(env5.bots_active), "Tier 5 reset must have bots_active=False"
+
+    dna_t6 = randomize_new_tier_nodes(dna_t5, target_tier=6, blueprint=bp, curriculum=curr, seed=100)
+    env6 = WormEnvironment(dna_t6, bp, curr, 1500.0, env_bp, 6)
+    assert np.all(env6.bots_active), "Tier 6 must activate proto-social bots"
+
+    # 3. 2-stream rng_state CRN decoupling: brain mutation changing activations must NOT desync rng_state[0] (world physics)!
+    dna_mut = dna_t5.copy()
+    dna_mut[bp.synapse_count + 10] = 0.25  # Alter p_act_thresh so internal spikes differ
+    env_a = WormEnvironment(dna_t5, bp, curr, 1500.0, env_bp, 5)
+    env_b = WormEnvironment(dna_mut, bp, curr, 1500.0, env_bp, 5)
+    env_a.reset(dna=dna_t5, starting_yolk=1500.0, curriculum_tier=5, life_seed=55555)
+    env_b.reset(dna=dna_mut, starting_yolk=1500.0, curriculum_tier=5, life_seed=55555)
+    assert len(env_a.rng_state) == 2 and env_a.rng_state[0] == env_b.rng_state[0] and env_a.rng_state[1] == env_b.rng_state[1]
+    for _ in range(40):
+        env_a.step(fast_mode=True)
+        env_b.step(fast_mode=True)
+    assert env_a.rng_state[0] == env_b.rng_state[0], "World physics rng_state[0] must not desync on neural threshold change"
+    assert np.allclose(env_a.birds_x, env_b.birds_x) and np.allclose(env_a.birds_y, env_b.birds_y), "Bird positions must stay identical under CRN!"
+    print("   ✅ Limbic linear fascicle, Tier 6 bots gating, and 2-stream CRN world/brain PRNG decoupling verified.")
+
+
 if __name__ == "__main__":
     test_phase1_topographic_prewiring_and_motherboard_preservation()
     test_phase1_embryonic_retinal_waves()
@@ -530,4 +607,5 @@ if __name__ == "__main__":
     test_phase3_thread_safe_crn_and_paired_evolution()
     test_phase4a_receptive_field_cone_vision()
     test_phase4b_dual_regime_wind_olfaction_and_bird_awareness()
+    test_limbic_fascicle_2stream_rng_and_tier6_bots_gating()
     print("\n🎉 ALL PHASE 1-4 VISION & EVOLUTION UPGRADE TESTS PASSED!")

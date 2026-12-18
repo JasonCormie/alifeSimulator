@@ -157,7 +157,8 @@ def fast_physics_step(
     spinal_domain_mask=None,
     wind_x=0.0,
     wind_y=0.0,
-    rng_state=None
+    rng_state=None,
+    deferred_harrowing_mask=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -339,8 +340,9 @@ def fast_physics_step(
         if idx_lhb_medial_r >= 0 and allowed_node_mask[idx_lhb_medial_r] and neuron_health[idx_lhb_medial_r] > 0.0:
             inputs[idx_lhb_medial_r] = 1.5
         for h in range(num_neurons):
-            if neuron_health[h] > 0.0:
-                neuron_health[h] = max(0.0, neuron_health[h] - 0.30)
+            if allowed_node_mask[h] and neuron_health[h] > 0.0:
+                metabolic_waste[h] += 0.35
+                neuron_health[h] *= 0.90
     else:
         inputs[idx_pain_int] = 0.0
 
@@ -411,8 +413,16 @@ def fast_physics_step(
                 proximal_food = max(0.0, food_cue - 0.30)
                 lhb_state[0] = min(1.0, (prev_v_expect * 0.94) + (0.14 * proximal_food))
 
-        threat_drive = max(bird_cue, spinothalamic_pain)
+        proximal_bird = max(0.0, bird_cue - 0.35)
+        cea_act_prev = 0.0
+        if 0 <= idx_amygdala_cea < num_neurons and activations[idx_amygdala_cea] > cea_act_prev:
+            cea_act_prev = activations[idx_amygdala_cea]
+        if 0 <= idx_amygdala_cea_r < num_neurons and activations[idx_amygdala_cea_r] > cea_act_prev:
+            cea_act_prev = activations[idx_amygdala_cea_r]
+        threat_drive = max(proximal_bird, max(cea_act_prev, spinothalamic_pain))
         lhb_state[1] = min(1.0, (lhb_state[1] * 0.96) + (0.15 * threat_drive))
+        if len(lhb_state) >= 7:
+            lhb_state[6] = threat_drive
         exertion_norm = min(1.0, (abs(motor_l) + abs(motor_r)) * 0.5)
         agency_gain = (0.15 + 0.85 * m_prop) if (cb_state is not None and len(cb_state) >= 12) else 1.0
         lhb_state[2] = min(1.0, (lhb_state[2] * 0.92) + (0.08 * exertion_norm * agency_gain))
@@ -733,7 +743,8 @@ def run_amortized_headless_kernel(
     spinal_domain_mask=None,
     wind_x=0.0,
     wind_y=0.0,
-    rng_state=None
+    rng_state=None,
+    deferred_harrowing_mask=None
 ):
     steps_executed = 0
     is_dead = False
@@ -894,12 +905,27 @@ def run_amortized_headless_kernel(
                 dom_active_sync
             )
 
-        # Stage 1 Culmination: The Harrowing
+        # Stage 1 & Heterochronous Stage 2 Culmination: The Harrowing
         if current_frame == int(p_emb):
             pruned_count, _ = apply_the_harrowing(
                 num_neurons, weights, synaptic_tags, node_traces,
                 protected_nodes_mask, 0.05, 0.04,
-                phylogenetic_mask=phylogenetic_mask
+                phylogenetic_mask=phylogenetic_mask,
+                deferred_mask=deferred_harrowing_mask,
+                only_deferred=False
+            )
+            if pruned_count > 0:
+                compile_sparse_matrices_numba(
+                    weights, num_neurons,
+                    csr_indices, csr_indptr, csc_indices, csc_indptr
+                )
+        elif deferred_harrowing_mask is not None and current_frame == min_maturation_age:
+            pruned_count, _ = apply_the_harrowing(
+                num_neurons, weights, synaptic_tags, node_traces,
+                protected_nodes_mask, 0.05, 0.04,
+                phylogenetic_mask=phylogenetic_mask,
+                deferred_mask=deferred_harrowing_mask,
+                only_deferred=True
             )
             if pruned_count > 0:
                 compile_sparse_matrices_numba(
@@ -1010,7 +1036,7 @@ class WormEnvironment:
         self.sac_gaba = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.nitric_oxide = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.ecb_2ag = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
-        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25], dtype=np.float64)
+        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
         self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
@@ -1088,7 +1114,7 @@ class WormEnvironment:
             [math.cos(init_wind_angle) * self.wind_strength, math.sin(init_wind_angle) * self.wind_strength],
             dtype=np.float64
         )
-        self.rng_state = np.array([random.getrandbits(63) | 1], dtype=np.uint64)
+        self.rng_state = np.array([random.getrandbits(63) | 1, random.getrandbits(63) | 1], dtype=np.uint64)
 
         num_b = self.env.num_birds
         self.birds_active = np.zeros(num_b, dtype=np.bool_)
@@ -1178,7 +1204,7 @@ class WormEnvironment:
                 self.foods_y[i] = max(15.0, min(self.env.height - 15.0, self.worm_y[0] + math.sin(angle) * dist))
 
         self.num_bots = 5
-        self.bots_active = np.full(self.num_bots, self.curriculum_tier >= 5, dtype=np.bool_)
+        self.bots_active = np.full(self.num_bots, self.curriculum_tier >= 6, dtype=np.bool_)
         self.bots_x = np.random.uniform(50.0, self.env.width - 50.0, self.num_bots).astype(np.float64)
         self.bots_y = np.random.uniform(50.0, self.env.height - 50.0, self.num_bots).astype(np.float64)
         self.bots_vx = np.zeros(self.num_bots, dtype=np.float64)
@@ -1327,7 +1353,7 @@ class WormEnvironment:
         self.sac_gaba.fill(0.0)
         self.nitric_oxide.fill(0.0)
         self.ecb_2ag.fill(0.0)
-        self.lhb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.25, 0.25]
+        self.lhb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0]
         self.cb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
         self.resurrected_nodes.fill(False)
         self.resurrected_domains.fill(0)
@@ -1335,9 +1361,11 @@ class WormEnvironment:
         if det_rng is not None:
             self.refractory_timers = det_rng.integers(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
             self.rng_state[0] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
+            self.rng_state[1] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
         else:
             self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
             self.rng_state[0] = np.uint64(random.getrandbits(63) | 1)
+            self.rng_state[1] = np.uint64(random.getrandbits(63) | 1)
 
         # Biochemical Astrocyte Domains
         self.astrocyte_gaba.fill(self.max_astrocyte_gaba)
@@ -1452,8 +1480,8 @@ class WormEnvironment:
         else:
             self.birds_active.fill(False)
 
-        # Proto-social bots
-        self.bots_active.fill(self.curriculum_tier >= 5)
+        # Proto-social bots (Tier 6+: PHASE 6 FRIENDS)
+        self.bots_active.fill(self.curriculum_tier >= 6)
         if det_rng is not None:
             self.bots_x[:] = det_rng.uniform(50.0, self.env.width - 50.0, self.num_bots)
             self.bots_y[:] = det_rng.uniform(50.0, self.env.height - 50.0, self.num_bots)
@@ -1603,7 +1631,8 @@ class WormEnvironment:
                 getattr(self.blueprint, 'spinal_domain_mask', None),
                 float(self.wind_vec[0]),
                 float(self.wind_vec[1]),
-                self.rng_state
+                self.rng_state,
+                getattr(self.blueprint, 'deferred_harrowing_mask', None)
             )
 
             self.frames_lived += steps_done
@@ -1838,6 +1867,7 @@ class WormEnvironment:
         # ====================================================================
         p_emb = self.physio_dna[18]
         p_juv = self.physio_dna[19]
+        deferred_mask = getattr(self.blueprint, 'deferred_harrowing_mask', None)
         if self.frames_lived == int(p_emb):
             pruned_count, _ = apply_the_harrowing(
                 self.blueprint.num_neurons,
@@ -1847,7 +1877,24 @@ class WormEnvironment:
                 self.blueprint.protected_nodes_mask,
                 eligibility_threshold=0.05,
                 min_coordination=0.04,
-                phylogenetic_mask=self.phylogenetic_mask
+                phylogenetic_mask=self.phylogenetic_mask,
+                deferred_mask=deferred_mask,
+                only_deferred=False
+            )
+            if pruned_count > 0:
+                self.compile_sparse_matrices()
+        elif deferred_mask is not None and self.frames_lived == int(p_emb + p_juv):
+            pruned_count, _ = apply_the_harrowing(
+                self.blueprint.num_neurons,
+                self.weights,
+                self.synaptic_tags,
+                self.node_traces,
+                self.blueprint.protected_nodes_mask,
+                eligibility_threshold=0.05,
+                min_coordination=0.04,
+                phylogenetic_mask=self.phylogenetic_mask,
+                deferred_mask=deferred_mask,
+                only_deferred=True
             )
             if pruned_count > 0:
                 self.compile_sparse_matrices()

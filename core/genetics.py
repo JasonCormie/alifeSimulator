@@ -66,6 +66,162 @@ def _get_visual_domain_node_sets(blueprint):
     }
 
 
+def _get_limbic_and_intero_node_sets(blueprint):
+    """Returns named limbic, epithalamic, and interoceptive node index sets across v7.3/v10/v11/mock blueprints."""
+    nd = getattr(blueprint, 'named_domains', {}) or {}
+    N = int(getattr(blueprint, 'num_neurons', 0))
+
+    def _valid(seq):
+        return {int(n) for n in seq if 0 <= int(n) < N}
+
+    ssc_l_list = list(nd.get('SSC_L', ()))
+    ssc_r_list = list(nd.get('SSC_R', ()))
+    msc_l = _valid(ssc_l_list[:32] if len(ssc_l_list) >= 64 else ssc_l_list[: len(ssc_l_list) // 2])
+    msc_r = _valid(ssc_r_list[:32] if len(ssc_r_list) >= 64 else ssc_r_list[: len(ssc_r_list) // 2])
+
+    bla_l = _valid([getattr(blueprint, 'idx_amygdala_bla', -1)])
+    bla_r = _valid([getattr(blueprint, 'idx_amygdala_bla_r', -1)])
+    cea_l = _valid([getattr(blueprint, 'idx_amygdala_cea', -1)])
+    cea_r = _valid([getattr(blueprint, 'idx_amygdala_cea_r', -1)])
+    amy_l = _valid(nd.get('AMYGDALA_L', ())) | _valid(nd.get('AMYGDALA', ()))
+    amy_r = _valid(nd.get('AMYGDALA_R', ()))
+
+    lhb_ipn = (
+        _valid([
+            getattr(blueprint, 'idx_lhb_lateral', -1),
+            getattr(blueprint, 'idx_lhb_medial', -1),
+            getattr(blueprint, 'idx_lhb_lateral_r', -1),
+            getattr(blueprint, 'idx_lhb_medial_r', -1),
+            getattr(blueprint, 'idx_ipn_midline', -1),
+        ])
+        | _valid(nd.get('HABENULA', ()))
+        | _valid(nd.get('HABENULA_L', ()))
+        | _valid(nd.get('HABENULA_R', ()))
+        | _valid(nd.get('IPN_HUB', ()))
+    )
+
+    intero = _valid([
+        getattr(blueprint, 'idx_hunger_hypothalamus', -1),
+        getattr(blueprint, 'idx_sated', -1),
+        getattr(blueprint, 'idx_stomach_cramp', -1),
+        getattr(blueprint, 'idx_pain_int', -1),
+    ])
+    pvn = _valid([getattr(blueprint, 'idx_oxytocin_pvn', -1)])
+
+    smell_bird_l, smell_bird_r = set(), set()
+    bird_arr = getattr(blueprint, 'bird_sensor_nodes', ())
+    node_hemi = getattr(blueprint, 'node_hemisphere', None)
+    labels = blueprint.get_node_labels() if hasattr(blueprint, 'get_node_labels') else {}
+    for bn in bird_arr:
+        b_i = int(bn)
+        if not (0 <= b_i < N):
+            continue
+        lbl = str(labels.get(b_i, '')).upper()
+        if node_hemi is not None and b_i < len(node_hemi) and node_hemi[b_i] != 0:
+            if node_hemi[b_i] < 0:
+                smell_bird_l.add(b_i)
+            else:
+                smell_bird_r.add(b_i)
+        elif '_R' in lbl:
+            smell_bird_r.add(b_i)
+        else:
+            smell_bird_l.add(b_i)
+    for b_attr, tgt in (('idx_smell_bird_l_1', smell_bird_l), ('idx_smell_bird_r_1', smell_bird_r), ('idx_smell_bird_r_2', smell_bird_r)):
+        bv = int(getattr(blueprint, b_attr, -1))
+        if 0 <= bv < N and bv not in smell_bird_l and bv not in smell_bird_r:
+            tgt.add(bv)
+
+    all_limbic = smell_bird_l | smell_bird_r | bla_l | bla_r | cea_l | cea_r | amy_l | amy_r | lhb_ipn | intero | pvn
+    return {
+        'smell_bird_l': smell_bird_l,
+        'smell_bird_r': smell_bird_r,
+        'msc_l': msc_l,
+        'msc_r': msc_r,
+        'bla_l': bla_l,
+        'bla_r': bla_r,
+        'cea_l': cea_l,
+        'cea_r': cea_r,
+        'amy_l': amy_l,
+        'amy_r': amy_r,
+        'lhb_ipn': lhb_ipn,
+        'intero': intero,
+        'pvn': pvn,
+        'all_limbic': all_limbic,
+    }
+
+
+def seed_limbic_predator_tracts(
+    brain_matrix,
+    blueprint,
+    curriculum,
+    target_tier,
+    rng=None,
+    nodes_subset=None,
+    only_empty=False,
+):
+    """
+    Innate vertebrate predator-detection developmental scaffold for Tier 5+ organisms:
+    Wires SMELL_BIRD/mSC -> BLA -> CeA (+ local AMYGDALA_L/R interneurons) while leaving
+    downstream behavioral motor/GEN3 wiring strictly to evolution and plasticity.
+    Preserves Dale's Principle, BBB anatomy stencil, spatial limits, and tier mask.
+    If `nodes_subset` is provided, only modifies pairs touching `nodes_subset` (0% ancestral shift).
+    """
+    if rng is None:
+        rng = np.random
+    lsets = _get_limbic_and_intero_node_sets(blueprint)
+    if not (lsets['bla_l'] or lsets['bla_r']) or not (lsets['cea_l'] or lsets['cea_r']):
+        return brain_matrix
+
+    N = blueprint.num_neurons
+    allowed_set = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
+    subset_set = set(nodes_subset) if nodes_subset is not None else None
+    signs = blueprint.node_signs
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+
+    # Ipsilateral innate predator odor & looming pathways -> BLA -> CeA -> AMYGDALA
+    side_specs = [
+        (lsets['smell_bird_l'], lsets['bla_l'], 1.00, 0.24, 0.34),
+        (lsets['smell_bird_r'], lsets['bla_r'], 1.00, 0.24, 0.34),
+        (lsets['msc_l'], lsets['bla_l'], 0.25, 0.08, 0.14),
+        (lsets['msc_r'], lsets['bla_r'], 0.25, 0.08, 0.14),
+        (lsets['bla_l'], lsets['cea_l'], 1.00, 0.22, 0.32),
+        (lsets['bla_r'], lsets['cea_r'], 1.00, 0.22, 0.32),
+        (lsets['bla_l'], lsets['amy_l'] - lsets['bla_l'] - lsets['cea_l'], 0.45, 0.07, 0.14),
+        (lsets['bla_r'], lsets['amy_r'] - lsets['bla_r'] - lsets['cea_r'], 0.45, 0.07, 0.14),
+        (lsets['amy_l'] - lsets['bla_l'] - lsets['cea_l'], lsets['cea_l'], 0.45, 0.07, 0.14),
+        (lsets['amy_r'] - lsets['bla_r'] - lsets['cea_r'], lsets['cea_r'], 0.45, 0.07, 0.14),
+    ]
+    # Unpaired v10 fallback: SMELL_BIRD_R -> BLA_L when BLA_R does not exist
+    if not lsets['bla_r'] and lsets['smell_bird_r']:
+        side_specs.append((lsets['smell_bird_r'], lsets['bla_l'], 1.00, 0.24, 0.34))
+    if not lsets['bla_r'] and lsets['msc_r']:
+        side_specs.append((lsets['msc_r'], lsets['bla_l'], 0.25, 0.08, 0.14))
+
+    for src_set, dst_set, p_conn, w_min, w_max in side_specs:
+        srcs = sorted(s for s in src_set if s in allowed_set)
+        dsts = sorted(d for d in dst_set if d in allowed_set)
+        if not srcs or not dsts:
+            continue
+        for s in srcs:
+            my_sign = signs[s]
+            if my_sign == 0.0:
+                continue
+            for d in dsts:
+                if s == d or anatomy_2d[s, d] <= 0.0:
+                    continue
+                if blueprint.neuron_type[s] == 0 and dist_2d[s, d] > blueprint.r_max:
+                    continue
+                if subset_set is not None and (s not in subset_set and d not in subset_set):
+                    continue
+                if only_empty and brain_matrix[s, d] != 0.0:
+                    continue
+                if rng.rand() < p_conn:
+                    brain_matrix[s, d] = rng.uniform(w_min, w_max) * my_sign
+
+    return brain_matrix
+
+
 def seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=None, nodes_subset=None):
     """
     Ephrin/Wnt genetically guided retinotopic developmental pre-wiring for CARD_VIS.
@@ -235,6 +391,8 @@ def generate_dna(blueprint, curriculum, target_tier=0, seed=None):
 
     # Apply Ephrin/Wnt topographic pre-wiring if visual card is unlocked at this tier
     seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
+    # Apply innate predator-detection limbic scaffold (SMELL_BIRD/mSC -> BLA -> CeA) when unlocked
+    seed_limbic_predator_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
     brain_matrix *= anatomy_2d
     if hasattr(blueprint, 'idx_eye_l'):
         brain_matrix[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
@@ -320,6 +478,10 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
 
     # 2b. Apply Ephrin/Wnt topographic guidance for any newly awakened CARD_VIS visual layers
     seed_visual_topographic_tracts(
+        brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
+    )
+    # 2c. Apply innate predator-detection limbic scaffold for newly awakened Tier 5+ hubs
+    seed_limbic_predator_tracts(
         brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
     )
 
@@ -462,10 +624,17 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     # 3. THE HARROWING (Fetal Axonal Retraction - Vectorized)
     # Restrict fetal retraction to current-tier synapses so fine evolved ancestral weights are not wiped
     # ====================================================================
+    lsets = _get_limbic_and_intero_node_sets(blueprint)
+    limbic_node_mask = np.zeros(blueprint.num_neurons, dtype=bool)
+    if lsets['all_limbic']:
+        limbic_node_mask[list(lsets['all_limbic'])] = True
+    touches_limbic = (limbic_node_mask[:, None] | limbic_node_mask[None, :]).ravel()
+
+    harrow_cutoff = np.where(touches_limbic, 0.03, 0.045)
     harrow_mask = (
         new_active_mask &
         (np.abs(synapses_1d) > 0.0) &
-        (np.abs(synapses_1d) < 0.08) &
+        (np.abs(synapses_1d) < harrow_cutoff) &
         (np.random.rand(num_synapses) < harrow_prob)
     )
     synapses_1d[harrow_mask] = 0.0
@@ -480,7 +649,8 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
             dst_btype = blueprint.node_biophysics_type[dst_nodes]
             is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1) & (src_btype != 1) & (src_btype != 10)
             # Dedicated myelinated visual/collicular fascicles (SSC -> GEN3, CARD_VIS -> GEN3)
-            # scale linearly with tract length rather than suffering quadratic d^2 bus suppression.
+            # and conserved limbic/olfactory/epithalamic projection tracts scale linearly with tract length
+            # rather than suffering quadratic d^2 bus suppression.
             is_vis_src = (src_btype == 6)
             if hasattr(blueprint, 'visual_domains_mask') and hasattr(blueprint, 'astrocyte_domains'):
                 vis_dom_mask = blueprint.visual_domains_mask
@@ -493,11 +663,13 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
         else:
             is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1)
             is_visual_fascicle = np.zeros(len(dormant_indices), dtype=bool)
+        is_limbic_fascicle = is_myelinated_wm & (limbic_node_mask[src_nodes] | limbic_node_mask[dst_nodes])
+        is_fascicle = is_visual_fascicle | is_limbic_fascicle
         d_dorm = blueprint.distance_buffer[dormant_indices]
         sprout_prob = np.minimum(
             0.95,
             sprout_mult * np.where(
-                is_visual_fascicle,
+                is_fascicle,
                 0.05 / (1.0 + 0.08 * d_dorm),
                 np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
             )
@@ -507,7 +679,7 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
             is_new_sprout = is_new_node_synapse[sprout_winners]
             sprout_mag = np.where(
                 is_new_sprout,
-                np.random.uniform(0.02, 0.09, len(sprout_winners)),
+                np.random.uniform(0.035, 0.095, len(sprout_winners)),
                 np.random.uniform(0.004, 0.018, len(sprout_winners))
             )
             synapses_1d[sprout_winners] = sprout_mag * signs_1d[sprout_winners]

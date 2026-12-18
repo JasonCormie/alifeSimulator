@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""
+Safe upgrade script to seed innate predator-detection limbic scaffolds
+(SMELL_BIRD/mSC -> BLA -> CeA + local AMYGDALA interneurons) onto an existing Tier 5+
+champion while preserving 100% of ancestral Tier 0..4 synapses bit-for-bit and
+re-anchoring drifted core islands onto the upgraded Vault.
+
+Usage:
+    python3 scripts/reseed_tier5_limbic.py [--tier 5] [--species species_org_v11.json] [--dry-run] [--no-reanchor-islands] [--force]
+"""
+import argparse
+import datetime
+import fcntl
+import os
+import pickle
+import shutil
+import sys
+import numpy as np
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
+from models.organism import OrganismBlueprint
+from core.curriculum import Curriculum
+from core.genetics import seed_limbic_predator_tracts, _get_limbic_and_intero_node_sets
+from systems import state_manager
+
+
+def _check_headless_lock(force=False):
+    lock_path = os.path.join(ROOT_DIR, "headless.lock")
+    if not os.path.exists(lock_path):
+        return True
+    f = open(lock_path, "a+")
+    try:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        f.close()
+        return True
+    except BlockingIOError:
+        f.close()
+        if force:
+            print("⚠️ Warning: headless.lock is currently held, proceeding due to --force.")
+            return True
+        print("❌ Aborting: headless evolution process currently holds headless.lock.")
+        print("   Stop the headless runner first, then re-run scripts/reseed_tier5_limbic.py.")
+        return False
+
+
+def _count_path(mat, src_nodes, dst_nodes):
+    if not src_nodes or not dst_nodes:
+        return 0
+    sub = mat[np.ix_(sorted(src_nodes), sorted(dst_nodes))]
+    return int(np.count_nonzero(sub))
+
+
+def upgrade_dna_limbic_tracts(dna, blueprint, curriculum, target_tier, seed=None):
+    """
+    Seeds innate SMELL_BIRD/mSC -> BLA -> CeA (+ AMYGDALA) scaffolds strictly into
+    empty BBB-allowed Tier 5+ slots on `dna`, preserving 100% of ancestral Tier 0..(tier-1) synapses.
+    """
+    N = blueprint.num_neurons
+    num_syn = N * N
+    syn = np.array(dna[:num_syn], dtype=np.float64, copy=True)
+    physio = np.array(dna[num_syn:], dtype=np.float64, copy=True)
+    if len(physio) < len(blueprint.physio_start):
+        physio = np.concatenate((physio, blueprint.physio_start[len(physio):].copy()))
+
+    mat = syn.reshape((N, N))
+    before_mat = mat.copy()
+
+    rng = np.random.RandomState(int(seed) + 51515) if seed is not None else np.random.RandomState(51515)
+    seed_limbic_predator_tracts(
+        mat, blueprint, curriculum, target_tier, rng=rng, only_empty=True
+    )
+
+    # Enforce Dale's Principle, BBB anatomy mask, grey-matter r_max, and active tier mask on changed entries
+    changed = (mat != before_mat)
+    if np.any(changed):
+        signs_2d = blueprint.node_signs.reshape((N, 1))
+        pos_rows = signs_2d > 0.0
+        neg_rows = signs_2d < 0.0
+        mat = np.where(pos_rows, np.clip(mat, 0.0, 2.0), np.where(neg_rows, np.clip(mat, -2.0, 0.0), 0.0))
+
+        anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
+        mat *= anatomy_2d
+
+        if hasattr(blueprint, 'idx_eye_l'):
+            mat[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
+        if hasattr(blueprint, 'idx_eye_r'):
+            mat[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
+
+        dist_2d = blueprint.distance_buffer.reshape((N, N))
+        is_local = (blueprint.neuron_type == 0).reshape((N, 1))
+        mat[is_local & (dist_2d > blueprint.r_max)] = 0.0
+
+        allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
+        tier_mask_2d = np.zeros((N, N), dtype=np.float64)
+        if allowed_nodes:
+            tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
+        mat *= tier_mask_2d
+
+    # Strict safety invariant: ancestral Tier 0..(target_tier - 1) old->old synapses MUST remain bit-for-bit intact!
+    if target_tier > 0:
+        anc = curriculum.get_all_unlocked_nodes_up_to(target_tier - 1)
+        if anc:
+            assert np.array_equal(before_mat[np.ix_(anc, anc)], mat[np.ix_(anc, anc)]), (
+                f"CRITICAL: Ancestral Tier 0..{target_tier - 1} (old -> old) synapses were modified!"
+            )
+
+    return np.concatenate((mat.flatten(), physio)), before_mat, mat
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Seed innate predator-detection limbic tracts onto Tier 5+ Vault.")
+    parser.add_argument("--tier", type=int, default=5, help="Curriculum tier to upgrade (default: 5)")
+    parser.add_argument("--species", type=str, default="species_org_v11.json", help="Species blueprint JSON")
+    parser.add_argument("--seed", type=int, default=None, help="Lineage seed override (default: from .npz / state_manager)")
+    parser.add_argument("--dry-run", action="store_true", help="Inspect synapse deltas without modifying files")
+    parser.add_argument("--no-reanchor-islands", action="store_true", help="Keep current island DNAs untouched (only seed Vault)")
+    parser.add_argument("--force", action="store_true", help="Proceed even if headless.lock is held")
+    args = parser.parse_args()
+
+    if not args.dry_run and not _check_headless_lock(force=args.force):
+        sys.exit(1)
+
+    champions_dir = os.path.join(ROOT_DIR, "champions")
+    npz_path = os.path.join(champions_dir, f"tier_{args.tier}_best.npz")
+    pkl_path = os.path.join(champions_dir, f"tier_{args.tier}_state.pkl")
+    dot_path = os.path.join(champions_dir, f"tier_{args.tier}_lineage.dot")
+    if not os.path.exists(npz_path):
+        print(f"❌ Champion archive not found: {npz_path}")
+        sys.exit(1)
+
+    npz_data = np.load(npz_path, allow_pickle=True)
+    seed = int(args.seed) if args.seed is not None else (
+        int(npz_data["seed"]) if "seed" in npz_data.files else state_manager.resolve_lineage_seed(args.tier, species_path=args.species)
+    )
+    vault_score = int(npz_data["time"]) if "time" in npz_data.files else 0
+    vault_dna = np.array(npz_data["weights"], dtype=np.float64)
+
+    blueprint = OrganismBlueprint(os.path.join(ROOT_DIR, args.species), seed=seed)
+    curriculum = Curriculum(blueprint, seed=seed)
+    lsets = _get_limbic_and_intero_node_sets(blueprint)
+
+    upgraded_dna, before_mat, after_mat = upgrade_dna_limbic_tracts(
+        vault_dna, blueprint, curriculum, args.tier, seed=seed
+    )
+
+    amy_only_l = lsets['amy_l'] - lsets['bla_l'] - lsets['cea_l']
+    amy_only_r = lsets['amy_r'] - lsets['bla_r'] - lsets['cea_r']
+    paths = [
+        ("SMELL_BIRD_L -> BLA_L", lsets['smell_bird_l'], lsets['bla_l']),
+        ("SMELL_BIRD_R -> BLA_R", lsets['smell_bird_r'], lsets['bla_r']),
+        ("mSC_L -> BLA_L",        lsets['msc_l'],        lsets['bla_l']),
+        ("mSC_R -> BLA_R",        lsets['msc_r'],        lsets['bla_r']),
+        ("BLA_L -> CEA_L",        lsets['bla_l'],        lsets['cea_l']),
+        ("BLA_R -> CEA_R",        lsets['bla_r'],        lsets['cea_r']),
+        ("BLA_L -> AMY_L",        lsets['bla_l'],        amy_only_l),
+        ("BLA_R -> AMY_R",        lsets['bla_r'],        amy_only_r),
+        ("AMY_L -> CEA_L",        amy_only_l,            lsets['cea_l']),
+        ("AMY_R -> CEA_R",        amy_only_r,            lsets['cea_r']),
+    ]
+    before_nz = int(np.count_nonzero(before_mat))
+    after_nz = int(np.count_nonzero(after_mat))
+    print(f"\n🧬 Tier {args.tier} Limbic Predator Scaffold Report (Seed {seed}, Vault Score {vault_score}):")
+    for label, s_set, d_set in paths:
+        print(f"   {label:22s}: {_count_path(before_mat, s_set, d_set):4d} -> {_count_path(after_mat, s_set, d_set):4d} nonzero")
+    print(f"   Total nonzero synapses : {before_nz} -> {after_nz} (+{after_nz - before_nz})")
+    print(f"   Ancestral Tier 0..{max(0, args.tier - 1)} old->old delta: 0 synapses modified (verified bit-exact)")
+
+    if args.dry_run:
+        print("\n🔍 Dry-run complete; no files were modified.")
+        return
+
+    # 1. Timestamped backups before touching disk state
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    for path in (npz_path, pkl_path, dot_path):
+        if os.path.exists(path):
+            bak = f"{path}.pre_limbic_reseed_{stamp}.bak"
+            shutil.copy2(path, bak)
+            print(f"💾 Backed up {os.path.basename(path)} -> {os.path.basename(bak)}")
+
+    # 2. Atomic write of upgraded Vault .npz
+    tmp_npz = npz_path + ".tmp.npz"
+    np.savez(tmp_npz, weights=upgraded_dna, time=vault_score, seed=seed)
+    os.replace(tmp_npz, npz_path)
+    print(f"✅ Updated {npz_path}")
+
+    # 3. Update multi-island state pickle & regenerate DOT graph
+    if os.path.exists(pkl_path):
+        with open(pkl_path, "rb") as f:
+            state = pickle.load(f)
+
+        gen = int(state.get("generation", 0))
+        vault_ceil = int(state.get("absolute_ceiling_score", vault_score) or vault_score)
+        state["absolute_best_dna"] = upgraded_dna.copy()
+        state["active_dna"] = upgraded_dna.copy()
+        state["last_benchmark_gen"] = 0  # Trigger immediate val_init & Option A CV calibration on restart
+
+        dot_nodes = list(state.get("dot_nodes", []))
+        dot_edges = list(state.get("dot_edges", []))
+        islands = state.get("islands")
+
+        if not args.no_reanchor_islands and isinstance(islands, list) and len(islands) > 0:
+            state["doom_counter"] = 0
+            state["dethrone_streak"] = 0
+            for isl in islands:
+                role = isl.get("role", "elite")
+                if role == "wasteland":
+                    continue  # Preserve I3 wasteland diversity
+                if role == "elite":
+                    new_tgt = int(vault_ceil)
+                    new_best = max(int(isl.get("local_best_score", vault_ceil) or vault_ceil), int(vault_ceil))
+                    fill = "lightgreen"
+                elif role == "branch_a":
+                    new_tgt = max(200, int(round(vault_ceil * 0.95)))
+                    new_best = new_tgt
+                    fill = "lightskyblue"
+                else:
+                    new_tgt = max(200, int(round(vault_ceil * 0.90)))
+                    new_best = new_tgt
+                    fill = "khaki"
+
+                old_nid = isl.get("node_id", "root")
+                new_nid = f"limbic_reseed_i{isl['id']}_{gen}"
+                isl["dna"] = upgraded_dna.copy()
+                isl["local_target_score"] = new_tgt
+                isl["local_best_score"] = new_best
+                isl["stagnation_counter"] = 0.0
+                isl["rollback_count"] = 0
+                isl["dieoff_strikes"] = 0
+                isl["lineage_total"] = 0.0
+                isl["lineage_count"] = 0
+                isl["node_id"] = new_nid
+                isl["ancestry_stack"] = [(upgraded_dna.copy(), new_nid, 0.0, new_tgt, new_best, 0)]
+
+                dot_nodes.append(
+                    f'"{new_nid}" [shape=box, label="LIMBIC RESEED [I{isl["id"]}:{role.upper()}]\\nGen {gen}\\nTarget {new_tgt}", fillcolor="{fill}", color="seagreen", penwidth=2.0];'
+                )
+                dot_edges.append(
+                    f'"{old_nid}" -> "{new_nid}" [label="reseed", style=dashed, color="seagreen", fontcolor="seagreen"];'
+                )
+
+            elite = islands[0]
+            state["current_node_id"] = elite["node_id"]
+            state["local_target_score"] = int(elite["local_target_score"])
+            state["local_best_score"] = int(elite["local_best_score"])
+            state["best_score"] = int(elite["local_target_score"])
+            state["stagnation_counter"] = 0.0
+            state["rollback_count"] = 0
+            state["lineage_total"] = 0.0
+            state["lineage_count"] = 0
+            state["ancestry_stack"] = list(elite["ancestry_stack"])
+
+        state["dot_nodes"] = dot_nodes
+        state["dot_edges"] = dot_edges
+
+        tmp_pkl = pkl_path + ".tmp"
+        with open(tmp_pkl, "wb") as f:
+            pickle.dump(state, f)
+        os.replace(tmp_pkl, pkl_path)
+        print(f"✅ Updated {pkl_path} (last_benchmark_gen=0, core islands re-anchored={not args.no_reanchor_islands})")
+
+        state_manager._write_lineage_dot(dot_path, dot_nodes, dot_edges, islands=islands)
+        print(f"✅ Regenerated {dot_path}")
+
+
+if __name__ == "__main__":
+    main()

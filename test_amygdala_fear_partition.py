@@ -187,5 +187,156 @@ def test_amygdala_fear_partition():
 
     print("\n🎉 ALL AMYGDALA FEAR PARTITIONING CHECKS PASSED PERFECTLY!")
 
+
+def test_v11_amygdala_bbb_serial_gating_bilateral_cea_and_bla_gaba():
+    import os
+    print("\n=================================================================")
+    print("🧪 4. V11 BLA->CeA SERIAL GATING, BILATERAL CEA SPIKES & BLA GABA")
+    print("=================================================================")
+    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    N = bp.num_neurons
+    mask = bp.flat_anatomy_mask.reshape((N, N))
+
+    # 1. Topology/Dale compatibility against live V5 checkpoint (if present)
+    if os.path.exists("champions/tier_5_best.npz"):
+        with np.load("champions/tier_5_best.npz") as d:
+            w_ckpt = d["weights"][: N * N].reshape((N, N))
+        assert np.sum(w_ckpt[bp.node_signs > 0] < -1e-9) == 0
+        assert np.sum(w_ckpt[bp.node_signs < 0] > 1e-9) == 0
+
+    # 2. BLA convergent open; CeA strictly serial from ipsi BLA/AMY/HAB/HYP/IPN; PVN restricted
+    bla_l, bla_r = bp.idx_amygdala_bla_l, bp.idx_amygdala_bla_r
+    cea_l, cea_r = bp.idx_amygdala_cea_l, bp.idx_amygdala_cea_r
+    pvn = bp.idx_oxytocin_pvn
+    assert mask[bp.idx_smell_bird_l_1, bla_l] == 1.0 and mask[bp.idx_smell_bird_r_1, bla_r] == 1.0
+    assert mask[bp.msc_nodes[0], bla_l] == 1.0
+    assert mask[bp.named_domains["SSC_R"][0], bla_l] == 0.0, "Contralateral mSC must not hit BLA_L"
+    assert mask[bla_l, cea_l] == 1.0 and mask[bla_r, cea_r] == 1.0
+    assert mask[cea_l, bla_l] == 0.0 and mask[cea_r, bla_r] == 0.0, "Reverse CeA->BLA loop must be blocked"
+    assert mask[bp.idx_smell_bird_l_1, cea_l] == 0.0, "Direct SMELL_BIRD->CeA bypass must be blocked"
+    assert mask[bp.motor_nodes[0], bla_l] == 0.0 and mask[cea_l, bp.motor_nodes[0]] == 0.0
+    assert mask[0, bla_l] == 0.0 and mask[0, cea_l] == 0.0 and mask[0, pvn] == 0.0, "Direct retina bypass blocked"
+    assert mask[bp.idx_smell_bots_l, pvn] == 1.0 and mask[bp.idx_smell_bots_r, pvn] == 1.0
+
+    # 3. Bilateral CEA_L & CEA_R spike symmetrically & transient inputs clear post-step;
+    #    ambient_gaba suppresses BLA_L firing (Oxytocin social buffering)
+    num_domains = bp.num_domains
+    activations = np.zeros(N, dtype=np.float64)
+    weights = np.zeros(N * N, dtype=np.float64)
+    inputs = np.zeros(N, dtype=np.float64)
+    neuron_health = np.ones(N, dtype=np.float64)
+    calcium = np.zeros(N, dtype=np.float64)
+    vesicles = np.full(N, bp.max_vesicle_pool, dtype=np.float64)
+    node_traces = np.zeros(N, dtype=np.float64)
+    astrocyte_gaba = np.full(num_domains, bp.max_astrocyte_gaba, dtype=np.float64)
+    ambient_gaba = np.zeros(num_domains, dtype=np.float64)
+    dopamine = np.zeros(num_domains, dtype=np.float64)
+    serotonin = np.zeros(num_domains, dtype=np.float64)
+    norepinephrine = np.zeros(num_domains, dtype=np.float64)
+    acetylcholine = np.ones(num_domains, dtype=np.float64)
+    melatonin = np.zeros(1, dtype=np.float64)
+    stomach = np.array([1000.0], dtype=np.float64)
+    allowed_node_mask = np.ones(N, dtype=np.bool_)
+    resurrected_nodes = np.zeros(N, dtype=np.bool_)
+    resurrected_domains = np.zeros(N, dtype=np.int32)
+    coma_counter = np.zeros(1, dtype=np.int64)
+    refractory_timers = np.zeros(N, dtype=np.float64)
+    node_to_domain = np.zeros(N, dtype=np.int32)
+    for d, d_nodes in enumerate(bp.astrocyte_domains):
+        for n in d_nodes:
+            node_to_domain[n] = d
+    signals = np.zeros(N, dtype=np.float64)
+    adenosine_pool = np.zeros(num_domains, dtype=np.float64)
+    metabolic_waste = np.zeros(N, dtype=np.float64)
+    neuron_fatigue = np.zeros(N, dtype=np.float64)
+    synaptic_tags = np.zeros(N * N, dtype=np.float64)
+    csr_indices = np.zeros(1, dtype=np.int32)
+    csr_indptr = np.zeros(N + 1, dtype=np.int32)
+    csc_indices = np.zeros(1, dtype=np.int32)
+    csc_indptr = np.zeros(N + 1, dtype=np.int32)
+    vesicular_zinc = np.ones(N, dtype=np.float64)
+    sac_ach = np.zeros(N, dtype=np.float64)
+    sac_gaba = np.zeros(N, dtype=np.float64)
+    physio_dna = bp.physio_start.copy()
+    flat_tier_mask = np.ones(N * N, dtype=np.float64)
+    vlpo_state = np.zeros(5, dtype=np.int32)
+    circadian_phase = np.zeros(1, dtype=np.float64)
+
+    inputs[cea_l] = 0.80
+    inputs[cea_r] = 0.80
+    brain_step(
+        2400, activations, weights, inputs, neuron_health, calcium, vesicles, node_traces,
+        astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+        stomach, bp.max_stomach, allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+        refractory_timers, node_to_domain, signals, bp.node_signs, adenosine_pool, metabolic_waste,
+        neuron_fatigue, synaptic_tags, csr_indices, csr_indptr, csc_indices, csc_indptr,
+        bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type, vesicular_zinc,
+        sac_ach, sac_gaba, N, bp.max_astrocyte_gaba, bp.gaba_recovery_rate, bp.gaba_atp_tax,
+        bp.calcium_spike, bp.calcium_decay, bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+        num_domains, bp.trace_decay, bp.decay_rate, bp.flat_domains, bp.domain_offsets,
+        bp.max_vesicle_pool, physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
+        bp.protected_nodes_mask, bp.neuro_domains_mask, bp.idx_hunger_hypothalamus,
+        bp.idx_amygdala_cea, bp.idx_sated, bp.idx_eye_l, bp.idx_eye_r, vlpo_state,
+        bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int, bp.motor_domain_mask,
+        bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold, circadian_phase, bp.idx_scn,
+        bp.hot_sensor_indices, bp.cold_sensor_indices, None, None, None, None, None,
+        bp.fear_domains_mask, idx_amygdala_bla=bla_l,
+        idx_amygdala_bla_r=bla_r, idx_amygdala_cea_r=cea_r,
+    )
+    assert activations[cea_l] == 1.0 and activations[cea_r] == 1.0, (
+        f"Both bilateral CEA_L and CEA_R must spike symmetrically, got L={activations[cea_l]}, R={activations[cea_r]}"
+    )
+    assert inputs[cea_l] == 0.0 and inputs[cea_r] == 0.0, "Transient CeA inputs must clear post-step"
+
+    # BLA local GABA check (0.25 excitatory drive should fire without GABA, and be silenced under 0.30 ambient GABA)
+    activations.fill(0.0); refractory_timers.fill(0.0); ambient_gaba.fill(0.0); inputs.fill(0.0)
+    inputs[bla_l] = 0.25
+    brain_step(
+        2401, activations, weights, inputs, neuron_health, calcium, vesicles, node_traces,
+        astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+        stomach, bp.max_stomach, allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+        refractory_timers, node_to_domain, signals, bp.node_signs, adenosine_pool, metabolic_waste,
+        neuron_fatigue, synaptic_tags, csr_indices, csr_indptr, csc_indices, csc_indptr,
+        bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type, vesicular_zinc,
+        sac_ach, sac_gaba, N, bp.max_astrocyte_gaba, bp.gaba_recovery_rate, bp.gaba_atp_tax,
+        bp.calcium_spike, bp.calcium_decay, bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+        num_domains, bp.trace_decay, bp.decay_rate, bp.flat_domains, bp.domain_offsets,
+        bp.max_vesicle_pool, physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
+        bp.protected_nodes_mask, bp.neuro_domains_mask, bp.idx_hunger_hypothalamus,
+        bp.idx_amygdala_cea, bp.idx_sated, bp.idx_eye_l, bp.idx_eye_r, vlpo_state,
+        bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int, bp.motor_domain_mask,
+        bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold, circadian_phase, bp.idx_scn,
+        bp.hot_sensor_indices, bp.cold_sensor_indices, None, None, None, None, None,
+        bp.fear_domains_mask, idx_amygdala_bla=bla_l,
+        idx_amygdala_bla_r=bla_r, idx_amygdala_cea_r=cea_r,
+    )
+    assert activations[bla_l] == 1.0, "BLA_L must fire on 0.25 input without GABA"
+    activations.fill(0.0); refractory_timers.fill(0.0); ambient_gaba.fill(0.0); inputs.fill(0.0)
+    ambient_gaba[node_to_domain[bla_l]] = 0.30
+    inputs[bla_l] = 0.25
+    brain_step(
+        2402, activations, weights, inputs, neuron_health, calcium, vesicles, node_traces,
+        astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
+        stomach, bp.max_stomach, allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
+        refractory_timers, node_to_domain, signals, bp.node_signs, adenosine_pool, metabolic_waste,
+        neuron_fatigue, synaptic_tags, csr_indices, csr_indptr, csc_indices, csc_indptr,
+        bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type, vesicular_zinc,
+        sac_ach, sac_gaba, N, bp.max_astrocyte_gaba, bp.gaba_recovery_rate, bp.gaba_atp_tax,
+        bp.calcium_spike, bp.calcium_decay, bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+        num_domains, bp.trace_decay, bp.decay_rate, bp.flat_domains, bp.domain_offsets,
+        bp.max_vesicle_pool, physio_dna, bp.flat_anatomy_mask, flat_tier_mask,
+        bp.protected_nodes_mask, bp.neuro_domains_mask, bp.idx_hunger_hypothalamus,
+        bp.idx_amygdala_cea, bp.idx_sated, bp.idx_eye_l, bp.idx_eye_r, vlpo_state,
+        bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int, bp.motor_domain_mask,
+        bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold, circadian_phase, bp.idx_scn,
+        bp.hot_sensor_indices, bp.cold_sensor_indices, None, None, None, None, None,
+        bp.fear_domains_mask, idx_amygdala_bla=bla_l,
+        idx_amygdala_bla_r=bla_r, idx_amygdala_cea_r=cea_r,
+    )
+    assert activations[bla_l] == 0.0, "Local ambient_gaba must inhibit BLA_L"
+    print("  ✅ v11 BLA->CeA serial gating, bilateral CEA_L/R spikes, and BLA ambient_gaba inhibition verified.")
+
+
 if __name__ == "__main__":
     test_amygdala_fear_partition()
+    test_v11_amygdala_bbb_serial_gating_bilateral_cea_and_bla_gaba()

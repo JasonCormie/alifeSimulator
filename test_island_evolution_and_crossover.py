@@ -2151,6 +2151,78 @@ def test_elite_soft_stagnation_hurdle_decay_and_default_no_dethrone():
     print("  PASS")
 
 
+def test_drift_prevention_margins_fluke_clamp_and_option_a_watchdog():
+    print("Running test_drift_prevention_margins_fluke_clamp_and_option_a_watchdog...")
+    # 1. Option A CV-adaptive panel sizing formula
+    assert UniversalEvolutionEngine._compute_adaptive_branch_b_lives(0.20) == 9
+    assert UniversalEvolutionEngine._compute_adaptive_branch_b_lives(0.375) == 15
+    assert UniversalEvolutionEngine._compute_adaptive_branch_b_lives(0.60) == 19
+
+    # 2. I0 decay floor anchored at 0.92 * ceiling + +1.0% margin rejects tiny +0.4% tie
+    vault_dna = np.array([15000.0, 0.0], dtype=np.float64)
+    tiny_cand = np.array([15060.0, 1.0], dtype=np.float64)  # +0.4% < +1.0% margin
+    st_i0 = _make_legacy_state(vault_dna, target=13900, ceiling=15000)
+    st_i0['islands'] = [
+        {'id': 0, 'role': 'elite', 'dna': vault_dna.copy(), 'local_target_score': 13900, 'local_best_score': 15000, 'stagnation_counter': 198.0, 'rollback_count': 0, 'age': 200, 'node_id': 'i0_0', 'lineage_total': 12000.0 * 60, 'lineage_count': 60, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'i0_0', 12000.0, 13900, 15000, 0)]},
+        {'id': 1, 'role': 'branch_a', 'dna': vault_dna.copy(), 'local_target_score': 13500, 'local_best_score': 13500, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i1_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'i1_0', 0.0, 13500, 13500, 0)]},
+        {'id': 2, 'role': 'branch_b', 'dna': vault_dna.copy(), 'local_target_score': 13500, 'local_best_score': 13500, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i2_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'i2_0', 0.0, 13500, 13500, 0)]},
+        {'id': 3, 'role': 'wasteland', 'dna': vault_dna.copy(), 'local_target_score': 11000, 'local_best_score': 11000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i3_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+    ]
+    st_i0['island_wave_idx'] = 0
+    cap_i0 = []
+    eng_i0 = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: 15060 if d[1] == 1.0 else 15000,
+        mutate_fn=lambda d, scale="micro": tiny_cand.copy(),
+        load_state_fn=lambda: st_i0,
+        save_state_fn=lambda p: (cap_i0.append(p), (_ for _ in ()).throw(_StopTest()) if p.get('event_op') == 'val_periodic' else None),
+        population_size=4, fitness_baseline=200, base_patience=500, max_doom_patience=50000,
+        confirm_evaluate_fn=lambda d, life_seeds=None: 15060 if d[1] == 1.0 else 15000,
+        calibrate_initial_hurdle=False, crossover_fn=lambda a, b, mode="domain_block": tiny_cand.copy(),
+        num_islands=4, validation_benchmark_fn=lambda **kw: {"vault_tm": 15000, "vault_cv": 0.375, "island_tms": {0: 13500}},
+        benchmark_interval_gens=3, adaptive_branch_b_lives=True,
+    )
+    st_i0['last_benchmark_gen'] = 100
+    try:
+        eng_i0.run()
+    except _StopTest:
+        pass
+    assert cap_i0, "Expected periodic watchdog check"
+    assert cap_i0[-1]['islands'][0]['local_target_score'] >= int(round(15000 * 0.92)), "I0 decay floor violated"
+    assert cap_i0[-1]['islands'][0]['dna'][1] == 0.0, "Vault watchdog (13500 < 0.94*15000) must re-anchor I0 DNA onto Vault!"
+    assert eng_i0.branch_b_confirm_lives == 15, f"Option A must adapt I2 lives to 15 on CV=0.375, got {eng_i0.branch_b_confirm_lives}"
+
+    # 3. I1 fluke decay under stagnation with 0 extra confirm calls
+    confirm_cnt = {'n': 0}
+    st_i1 = _make_legacy_state(vault_dna, target=14500, ceiling=15000)
+    st_i1['islands'] = [
+        {'id': 0, 'role': 'elite', 'dna': vault_dna.copy(), 'local_target_score': 14500, 'local_best_score': 14500, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i0_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'i0_0', 0.0, 14500, 14500, 0)]},
+        {'id': 1, 'role': 'branch_a', 'dna': vault_dna.copy(), 'local_target_score': 14000, 'local_best_score': 18500, 'stagnation_counter': 199.0, 'rollback_count': 0, 'age': 200, 'node_id': 'i1_0', 'lineage_total': 13000.0 * 60, 'lineage_count': 60, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'i1_0', 13000.0, 14000, 18500, 0)]},
+        {'id': 2, 'role': 'branch_b', 'dna': vault_dna.copy(), 'local_target_score': 14000, 'local_best_score': 14000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i2_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': [(vault_dna.copy(), 'i2_0', 0.0, 14000, 14000, 0)]},
+        {'id': 3, 'role': 'wasteland', 'dna': vault_dna.copy(), 'local_target_score': 11000, 'local_best_score': 11000, 'stagnation_counter': 0.0, 'rollback_count': 0, 'age': 0, 'node_id': 'i3_0', 'lineage_total': 0.0, 'lineage_count': 0, 'dieoff_strikes': 0, 'ancestry_stack': []},
+    ]
+    st_i1['island_wave_idx'] = 1
+    st_i1['last_benchmark_gen'] = 100
+    cap_i1 = []
+    eng_i1 = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: 13800,
+        mutate_fn=lambda d, scale="micro": vault_dna.copy(),
+        load_state_fn=lambda: st_i1,
+        save_state_fn=lambda p: (cap_i1.append(p), (_ for _ in ()).throw(_StopTest()) if p.get('event_op') == 'val_periodic' else None),
+        population_size=4, fitness_baseline=200, base_patience=500, max_doom_patience=50000,
+        confirm_evaluate_fn=lambda d, life_seeds=None: (confirm_cnt.__setitem__('n', confirm_cnt['n'] + 1) or 13800),
+        calibrate_initial_hurdle=False, crossover_fn=lambda a, b, mode="domain_block": vault_dna.copy(),
+        num_islands=4, validation_benchmark_fn=lambda **kw: None, benchmark_interval_gens=3,
+    )
+    try:
+        eng_i1.run()
+    except _StopTest:
+        pass
+    assert confirm_cnt['n'] == 1, f"Expected zero extra confirm calls on I1 decay, got {confirm_cnt['n']}"
+    assert cap_i1 and cap_i1[-1]['islands'][1]['local_best_score'] < 18500, "Inflated I1 local_best_score must decay under stagnation"
+    print("  I0 drift floor/margin, I1 fluke decay (0 extra confirms), I2 Option A CV-panel, and Watchdog re-anchor verified")
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_multiscale_mutation_scaling_and_masks()
     test_domain_block_and_wasteland_graft_crossover()
@@ -2170,4 +2242,5 @@ if __name__ == "__main__":
     test_branch_a_neutral_drift_multistage_and_bounded_recovery()
     test_branch_b_9life_paired_hill_climber_no_ema_lockup()
     test_elite_soft_stagnation_hurdle_decay_and_default_no_dethrone()
-    print("\nALL 18 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")
+    test_drift_prevention_margins_fluke_clamp_and_option_a_watchdog()
+    print("\nALL 19 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")

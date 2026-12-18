@@ -466,6 +466,99 @@ def test_7_no_post_meal_or_relief_rebound_and_bilateral_v11_parity():
     print("  [PASS] Zero post-meal/relief rebound DA wipeout & full bilateral v11 L/R LHb parity verified.")
 
 
+def test_8_avoidance_relief_requires_threat_subsidence():
+    from core.genetics import generate_dna
+    print("\n=================================================================")
+    print("🧪 8. AVOIDANCE RELIEF SUBSIDENCE GATE (lhb_state[6] threat cue)")
+    print("=================================================================")
+    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    cur = Curriculum(bp, seed=256087)
+    dna = generate_dna(bp, cur, target_tier=5, seed=7)
+    worm = WormEnvironment(dna, bp, cur, starting_yolk=1500.0, curriculum_tier=5)
+    worm.reset(dna=dna, starting_yolk=1500.0, curriculum_tier=5, life_seed=77)
+    worm.weights.fill(0.0)
+    worm.compile_sparse_matrices()
+
+    lat_l = bp.idx_lhb_lateral_l
+    # Case 1: Active proximal predator cue present (lhb_state[6] = 0.40 >= 0.15) -> NO spurious relief DA!
+    worm.lhb_state[:] = [0.0, 0.70, 0.85, 0.0, 0.25, 0.25, 0.40]
+    worm.dopamine.fill(0.30)
+    worm.inputs.fill(0.0)
+    worm.physio_dna[1] = 0.0
+    worm.physio_dna[23] = 0.10
+    _b_step = worm.lhb_state
+    brain_step(
+        2100, worm.activations, worm.weights, worm.inputs, worm.neuron_health,
+        worm.calcium, worm.vesicles, worm.node_traces, worm.astrocyte_gaba, worm.ambient_gaba,
+        worm.dopamine, worm.serotonin, worm.norepinephrine, worm.acetylcholine, worm.melatonin,
+        worm.stomach, bp.max_stomach, worm.allowed_node_mask, worm.resurrected_nodes,
+        worm.resurrected_domains, worm.coma_counter, worm.refractory_timers, worm.node_to_domain,
+        worm.signals, bp.node_signs, worm.adenosine_pool, worm.metabolic_waste, worm.neuron_fatigue,
+        worm.synaptic_tags, worm.csr_indices, worm.csr_indptr, worm.csc_indices, worm.csc_indptr,
+        bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type, worm.vesicular_zinc,
+        worm.sac_ach, worm.sac_gaba, bp.num_neurons, worm.max_astrocyte_gaba, bp.gaba_recovery_rate,
+        bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay, bp.vesicle_depletion_rate,
+        bp.vesicle_recovery_rate, worm.num_domains, bp.trace_decay, bp.decay_rate,
+        bp.flat_domains, bp.domain_offsets, worm.max_vesicle_pool, worm.physio_dna,
+        bp.flat_anatomy_mask, worm.flat_tier_mask, bp.protected_nodes_mask, bp.neuro_domains_mask,
+        bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated, bp.idx_eye_l, bp.idx_eye_r,
+        worm.vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int, bp.motor_domain_mask,
+        bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold, worm.circadian_phase, bp.idx_scn,
+        bp.hot_sensor_indices, bp.cold_sensor_indices, worm.rem_ach, worm.satiety_cck,
+        worm.satiety_leptin, worm.satiety_ghrelin, worm.a1_receptors, bp.fear_domains_mask,
+        worm.nitric_oxide, bp.idx_stomach_cramp, bp.visual_domains_mask, bp.abgc_domains_mask,
+        bp.dg_domains_mask, worm.idx_bite, worm.ecb_2ag, worm.domain_ip3, worm.domain_lactate,
+        bp.idx_lhb_lateral, bp.idx_lhb_medial, worm.lhb_state, worm.domain_potassium,
+        bp.idx_amygdala_bla, worm.domain_d_serine, worm.domain_glycine, worm.cb_state,
+        bp.idx_io_climbing_l, bp.idx_io_climbing_r, bp.idx_vestib_proprio_l, bp.idx_vestib_proprio_r,
+        bp.aldoc_domains_mask, bp.cerebellar_domains_mask, worm.oxytocin, worm.oxt_metabolite,
+        bp.idx_oxytocin_pvn, bp.idx_smell_bots_l, bp.idx_smell_bots_r, bp.idx_touch_l, bp.idx_touch_r,
+        worm.iprgc_melanopsin, 0.5, worm.lc_state, worm.cx43_state, worm.dopegal, bp.node_hemisphere,
+        bp.domain_hemisphere, worm.signal_history, bp.splenial_seam_mask, bp.tau_callosum,
+        bp.tau_callosum_fast, worm.gaba_b_clamp, bp.idx_amygdala_bla_r, bp.idx_amygdala_cea_r,
+        bp.idx_lhb_lateral_r, bp.idx_lhb_medial_r, bp.spinal_domain_mask, worm.rng_state
+    )
+    assert worm.inputs[lat_l] > -0.45, f"Relief must NOT fire while active_threat_cue=0.40, got inputs[lat_l]={worm.inputs[lat_l]}"
+
+    # Case 2: Threat subsides (lhb_state[6] = 0.05 < 0.15) -> relief DA fires!
+    worm.lhb_state[:] = [0.0, 0.70, 0.85, 0.0, 0.25, 0.25, 0.05]
+    worm.dopamine.fill(0.30)
+    worm.inputs.fill(0.0)
+    brain_step(
+        2101, worm.activations, worm.weights, worm.inputs, worm.neuron_health,
+        worm.calcium, worm.vesicles, worm.node_traces, worm.astrocyte_gaba, worm.ambient_gaba,
+        worm.dopamine, worm.serotonin, worm.norepinephrine, worm.acetylcholine, worm.melatonin,
+        worm.stomach, bp.max_stomach, worm.allowed_node_mask, worm.resurrected_nodes,
+        worm.resurrected_domains, worm.coma_counter, worm.refractory_timers, worm.node_to_domain,
+        worm.signals, bp.node_signs, worm.adenosine_pool, worm.metabolic_waste, worm.neuron_fatigue,
+        worm.synaptic_tags, worm.csr_indices, worm.csr_indptr, worm.csc_indices, worm.csc_indptr,
+        bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type, worm.vesicular_zinc,
+        worm.sac_ach, worm.sac_gaba, bp.num_neurons, worm.max_astrocyte_gaba, bp.gaba_recovery_rate,
+        bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay, bp.vesicle_depletion_rate,
+        bp.vesicle_recovery_rate, worm.num_domains, bp.trace_decay, bp.decay_rate,
+        bp.flat_domains, bp.domain_offsets, worm.max_vesicle_pool, worm.physio_dna,
+        bp.flat_anatomy_mask, worm.flat_tier_mask, bp.protected_nodes_mask, bp.neuro_domains_mask,
+        bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated, bp.idx_eye_l, bp.idx_eye_r,
+        worm.vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int, bp.motor_domain_mask,
+        bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold, worm.circadian_phase, bp.idx_scn,
+        bp.hot_sensor_indices, bp.cold_sensor_indices, worm.rem_ach, worm.satiety_cck,
+        worm.satiety_leptin, worm.satiety_ghrelin, worm.a1_receptors, bp.fear_domains_mask,
+        worm.nitric_oxide, bp.idx_stomach_cramp, bp.visual_domains_mask, bp.abgc_domains_mask,
+        bp.dg_domains_mask, worm.idx_bite, worm.ecb_2ag, worm.domain_ip3, worm.domain_lactate,
+        bp.idx_lhb_lateral, bp.idx_lhb_medial, worm.lhb_state, worm.domain_potassium,
+        bp.idx_amygdala_bla, worm.domain_d_serine, worm.domain_glycine, worm.cb_state,
+        bp.idx_io_climbing_l, bp.idx_io_climbing_r, bp.idx_vestib_proprio_l, bp.idx_vestib_proprio_r,
+        bp.aldoc_domains_mask, bp.cerebellar_domains_mask, worm.oxytocin, worm.oxt_metabolite,
+        bp.idx_oxytocin_pvn, bp.idx_smell_bots_l, bp.idx_smell_bots_r, bp.idx_touch_l, bp.idx_touch_r,
+        worm.iprgc_melanopsin, 0.5, worm.lc_state, worm.cx43_state, worm.dopegal, bp.node_hemisphere,
+        bp.domain_hemisphere, worm.signal_history, bp.splenial_seam_mask, bp.tau_callosum,
+        bp.tau_callosum_fast, worm.gaba_b_clamp, bp.idx_amygdala_bla_r, bp.idx_amygdala_cea_r,
+        bp.idx_lhb_lateral_r, bp.idx_lhb_medial_r, bp.spinal_domain_mask, worm.rng_state
+    )
+    assert worm.inputs[lat_l] <= -0.45 and float(np.mean(worm.dopamine)) > 0.30, "Relief DA must fire once threat subsides"
+    print("  [PASS] Avoidance relief gated strictly on threat subsidence (blocked during active predator cue, fires on subsidence).")
+
+
 if __name__ == "__main__":
     test_1_anatomy_bbb_curriculum_and_genes()
     test_2_tvscc_rebound_bursting_and_kir41_potassium_coupling()
@@ -474,4 +567,5 @@ if __name__ == "__main__":
     test_5_stressor_controllability_drn_serotonin_and_chronic_clamp()
     test_6_retinohabenular_light_suppression_and_full_simulation()
     test_7_no_post_meal_or_relief_rebound_and_bilateral_v11_parity()
+    test_8_avoidance_relief_requires_threat_subsidence()
     print("\n🎉 ALL LATERAL HABENULA (LHbL / LHbM) ANTI-REWARD CIRCUIT TESTS PASSED!")
