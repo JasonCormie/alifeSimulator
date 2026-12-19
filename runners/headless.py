@@ -16,6 +16,7 @@ from systems.state_manager import (
     load_or_initialize_state,
     resolve_lineage_seed,
     generate_validation_seeds,
+    generate_vault_guard_seeds,
     append_benchmark_log,
 )
 from systems.simulator import WormEnvironment
@@ -62,6 +63,7 @@ if args.screen_seeds is not None:
 
 LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed, species_path=args.species)
 VALIDATION_SEEDS = generate_validation_seeds(LINEAGE_SEED, TARGET_TIER, count=args.benchmark_lives)
+VAULT_GUARD_SEEDS = generate_vault_guard_seeds(LINEAGE_SEED, TARGET_TIER, count=60)
 blueprint = OrganismBlueprint(json_path=args.species, seed=LINEAGE_SEED)
 curriculum = Curriculum(blueprint=blueprint, seed=LINEAGE_SEED)
 active_tier = curriculum.get_tier(TARGET_TIER)
@@ -158,6 +160,26 @@ def evaluate_panel_wrapper(dnas, life_seeds, pool):
         scores_by_idx[idx].append(sc)
     trim = 2 if len(life_seeds) >= 40 else 1
     return [trimmed_mean_score(sc_list, trim=trim) for sc_list in scores_by_idx]
+
+
+def evaluate_panel_raw_wrapper(dnas, life_seeds, pool):
+    """Returns per-genome ordered per-life score lists on matched CRN seeds for paired-SE gating."""
+    if not dnas:
+        return []
+    tasks = [
+        (idx, seed_pos, dnas[idx], int(seed))
+        for idx in range(len(dnas))
+        for seed_pos, seed in enumerate(life_seeds)
+    ]
+    def _eval_indexed(task):
+        d_i, s_i, dna, seed = task
+        _, sc = _evaluate_single_life_score((d_i, dna, seed))
+        return d_i, s_i, sc
+    results = list(pool.map(_eval_indexed, tasks))
+    scores_by_idx = [[0] * len(life_seeds) for _ in range(len(dnas))]
+    for d_i, s_i, sc in results:
+        scores_by_idx[d_i][s_i] = int(sc)
+    return scores_by_idx
 
 
 def _evaluate_validation_life(task):
@@ -298,6 +320,7 @@ def save_wrapper(state):
         force_vault_overwrite=state.get('force_vault_overwrite', False),
         dethrone_streak=state.get('dethrone_streak', 0),
         last_benchmark_gen=state.get('last_benchmark_gen', 0),
+        hof_archive=state.get('hof_archive'),
     )
     if state.get('event_op') in ('val_init', 'val_periodic'):
         return
@@ -346,5 +369,9 @@ if __name__ == '__main__':
         evaluate_panel_fn=evaluate_panel_wrapper,
         branch_b_confirm_lives=(int(args.branch_b_lives) if args.branch_b_lives is not None else 9),
         adaptive_branch_b_lives=(args.branch_b_lives is None),
+        vault_guard_seeds=VAULT_GUARD_SEEDS,
+        evaluate_panel_raw_fn=evaluate_panel_raw_wrapper,
+        migration_interval_waves=20,
+        hof_max_size=12,
     )
     engine.run()

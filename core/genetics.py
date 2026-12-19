@@ -179,14 +179,14 @@ def seed_limbic_predator_tracts(
     anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
     dist_2d = blueprint.distance_buffer.reshape((N, N))
 
-    # Ipsilateral innate predator odor & looming pathways -> BLA -> CeA -> AMYGDALA
+    # Ipsilateral innate predator odor (sub-threshold prime) & looming (driver) pathways -> BLA -> CeA -> AMYGDALA
     side_specs = [
-        (lsets['smell_bird_l'], lsets['bla_l'], 1.00, 0.24, 0.34),
-        (lsets['smell_bird_r'], lsets['bla_r'], 1.00, 0.24, 0.34),
-        (lsets['msc_l'], lsets['bla_l'], 0.25, 0.08, 0.14),
-        (lsets['msc_r'], lsets['bla_r'], 0.25, 0.08, 0.14),
-        (lsets['bla_l'], lsets['cea_l'], 1.00, 0.22, 0.32),
-        (lsets['bla_r'], lsets['cea_r'], 1.00, 0.22, 0.32),
+        (lsets['smell_bird_l'], lsets['bla_l'], 1.00, 0.08, 0.14),
+        (lsets['smell_bird_r'], lsets['bla_r'], 1.00, 0.08, 0.14),
+        (lsets['msc_l'], lsets['bla_l'], 0.35, 0.20, 0.30),
+        (lsets['msc_r'], lsets['bla_r'], 0.35, 0.20, 0.30),
+        (lsets['bla_l'], lsets['cea_l'], 1.00, 0.24, 0.34),
+        (lsets['bla_r'], lsets['cea_r'], 1.00, 0.24, 0.34),
         (lsets['bla_l'], lsets['amy_l'] - lsets['bla_l'] - lsets['cea_l'], 0.45, 0.07, 0.14),
         (lsets['bla_r'], lsets['amy_r'] - lsets['bla_r'] - lsets['cea_r'], 0.45, 0.07, 0.14),
         (lsets['amy_l'] - lsets['bla_l'] - lsets['cea_l'], lsets['cea_l'], 0.45, 0.07, 0.14),
@@ -194,9 +194,9 @@ def seed_limbic_predator_tracts(
     ]
     # Unpaired v10 fallback: SMELL_BIRD_R -> BLA_L when BLA_R does not exist
     if not lsets['bla_r'] and lsets['smell_bird_r']:
-        side_specs.append((lsets['smell_bird_r'], lsets['bla_l'], 1.00, 0.24, 0.34))
+        side_specs.append((lsets['smell_bird_r'], lsets['bla_l'], 1.00, 0.08, 0.14))
     if not lsets['bla_r'] and lsets['msc_r']:
-        side_specs.append((lsets['msc_r'], lsets['bla_l'], 0.25, 0.08, 0.14))
+        side_specs.append((lsets['msc_r'], lsets['bla_l'], 0.35, 0.20, 0.30))
 
     for src_set, dst_set, p_conn, w_min, w_max in side_specs:
         srcs = sorted(s for s in src_set if s in allowed_set)
@@ -614,6 +614,11 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     num_new_active = int(np.sum(new_active_mask))
     if num_new_active > 0:
         synapses_1d[new_active_mask] += np.random.uniform(-new_amp, new_amp, num_new_active)
+        # Cajal Wiring-Economy decay: counteracts Dale's 0.0 boundary reflection bias on
+        # mutated current-tier plastic synapses (stronger pressure on long white-matter tracts).
+        new_act_dist = blueprint.distance_buffer[new_active_mask]
+        cajal_decay = np.where(new_act_dist > blueprint.r_max, 0.980, 0.988)
+        synapses_1d[new_active_mask] *= cajal_decay
 
     num_legacy_active = int(np.sum(legacy_active_mask))
     if num_legacy_active > 0:
@@ -762,18 +767,18 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     return np.concatenate((brain_matrix.flatten(), physio_dna))
 
 
-def crossover_dna(dna_a, dna_b, blueprint, curriculum, target_tier, mode="domain_block", polygenic_blend=0.25, rng=None):
+def crossover_dna(dna_a, dna_b, blueprint, curriculum, target_tier, mode="domain_block", polygenic_blend=0.10, rng=None):
     """
     Biologically grounded sexual recombination between two parental genomes (dna_a, dna_b):
       - mode="domain_block": Regional developmental linkage-block recombination across all
-        astrocyte domains (65% primary parent A / 35% mate B). Preserves each domain's cohesive
-        structural sprouting topology while applying polygenic additive baseline blending
-        (`polygenic_blend`) on synapses active in BOTH parents (reversing Muller's ratchet).
-        Unlocked physiological genes undergo per-locus Mendelian/polygenic recombination
-        (40% A / 40% B / 20% midpoint) while future-tier genes remain strictly locked.
+        astrocyte domains (75% retained intact from primary parent A with zero blend to avoid
+        global Euclidean contraction / 25% coherent domain swaps from mate B with mild
+        `polygenic_blend` only on shared active synapses inside swapped domains).
+        Unlocked physiological genes undergo asymmetric Mendelian assortment
+        (70% A / 25% B / 5% midpoint) while future-tier genes remain strictly locked.
       - mode="wasteland_graft": Targeted rescue grafting 1-3 plastic current-tier domains
-        from wasteland mate `dna_b` onto healthy core parent `dna_a`, harvesting localized
-        innovations without importing deleterious mutations from unrelated domains.
+        from wasteland mate `dna_b` onto healthy core parent `dna_a`, masking strictly to
+        `active_tier.unlocked_nodes` rows so ancestral Tier 0..(tier-1) weights stay intact.
     Strictly enforces Dale's Principle, anatomy stencil, Retina Shield, r_max, and tier masks.
     """
     if rng is None:
@@ -813,33 +818,40 @@ def crossover_dna(dna_a, dna_b, blueprint, curriculum, target_tier, mode="domain
             k_graft = min(len(plastic_domains), int(_randint(1, 4)))
             chosen_idx = rng.choice(len(plastic_domains), size=k_graft, replace=False)
             for idx_d in chosen_idx:
-                rows = [int(n) for n in plastic_domains[int(idx_d)] if 0 <= int(n) < N]
+                # Strictly mask grafted rows to plastic current-tier neurons so ancestral
+                # Tier 0..(target_tier - 1) rows inside mixed domains remain bit-for-bit intact.
+                rows = [
+                    int(n) for n in plastic_domains[int(idx_d)]
+                    if int(n) in plastic_set and 0 <= int(n) < N
+                ]
                 if not rows:
                     continue
                 sub_a = mat_a[rows, :]
                 sub_b = mat_b[rows, :]
-                # Adopt wasteland domain's sprouting topology; blend shared active synapses polygenically
+                # Adopt wasteland plastic-neuron sprouting topology; blend shared active synapses mildly
                 both_active = (sub_a != 0.0) & (sub_b != 0.0)
                 grafted = sub_b.copy()
                 if beta > 0.0 and np.any(both_active):
                     grafted[both_active] = ((1.0 - beta) * sub_b[both_active]) + (beta * sub_a[both_active])
                 child_mat[rows, :] = grafted
     else:
-        # Domain-block regional recombination across every astrocyte domain
+        # Domain-block regional recombination across every astrocyte domain:
+        # Retain ~75% of domains 100% intact from Parent A (zero contraction), swapping ~25% from Mate B.
         for d_nodes in domains:
             rows = [int(n) for n in d_nodes if 0 <= int(n) < N]
             if not rows:
                 continue
-            use_b_primary = (_rand() < 0.35)
+            use_b_primary = (_rand() < 0.25)
             sub_a = mat_a[rows, :]
+            if not use_b_primary:
+                child_mat[rows, :] = sub_a.copy()
+                continue
             sub_b = mat_b[rows, :]
-            primary = sub_b if use_b_primary else sub_a
-            secondary = sub_a if use_b_primary else sub_b
-            block = primary.copy()
+            block = sub_b.copy()
             if beta > 0.0:
-                both_active = (primary != 0.0) & (secondary != 0.0)
+                both_active = (sub_b != 0.0) & (sub_a != 0.0)
                 if np.any(both_active):
-                    block[both_active] = ((1.0 - beta) * primary[both_active]) + (beta * secondary[both_active])
+                    block[both_active] = ((1.0 - beta) * sub_b[both_active]) + (beta * sub_a[both_active])
             child_mat[rows, :] = block
 
     # Physiological genome recombination (strictly on unlocked genes: unlock_tier <= target_tier)
@@ -858,10 +870,10 @@ def crossover_dna(dna_a, dna_b, blueprint, curriculum, target_tier, mode="domain
                 elif r < 0.20:
                     physio_child[g] = 0.5 * (physio_a[g] + physio_b[g])
             else:
-                # Balanced Mendelian / polygenic locus recombination: 40% A, 40% B, 20% additive midpoint
-                if r < 0.40:
+                # Asymmetric Mendelian locus assortment: 70% A, 25% B, 5% additive midpoint
+                if r < 0.70:
                     physio_child[g] = physio_a[g]
-                elif r < 0.80:
+                elif r < 0.95:
                     physio_child[g] = physio_b[g]
                 else:
                     physio_child[g] = 0.5 * (physio_a[g] + physio_b[g])

@@ -334,7 +334,14 @@ def test_v11_amygdala_bbb_serial_gating_bilateral_cea_and_bla_gaba():
         idx_amygdala_bla_r=bla_r, idx_amygdala_cea_r=cea_r,
     )
     assert activations[bla_l] == 0.0, "Local ambient_gaba must inhibit BLA_L"
-    print("  ✅ v11 BLA->CeA serial gating, bilateral CEA_L/R spikes, and BLA ambient_gaba inhibition verified.")
+    # Verify GEN3_L/R (Type 7 SC_PREMOTOR_VECTOR) and SOMA1 (Type 8 SC_FIXATION_OPN) are excluded from fear_domains_mask
+    # while CORE1..3_L/R and HYPOTHALAMUS remain included.
+    for d_idx, lbl in enumerate(bp.domain_labels):
+        if lbl in ("GEN3_L", "GEN3_R", "SOMA1"):
+            assert not bp.fear_domains_mask[d_idx], f"{lbl} (d={d_idx}) must NOT be in v11 fear_domains_mask!"
+        if lbl in ("CORE1_L", "CORE1_R", "CORE2_L", "CORE2_R", "CORE3_L", "CORE3_R", "HYPOTHALAMUS"):
+            assert bp.fear_domains_mask[d_idx], f"{lbl} (d={d_idx}) MUST remain in v11 fear_domains_mask!"
+    print("  ✅ v11 BLA->CeA serial gating, bilateral CEA_L/R spikes, BLA ambient_gaba inhibition & GEN3/SOMA1 exclusion verified.")
 
 
 if __name__ == "__main__":

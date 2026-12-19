@@ -1610,6 +1610,7 @@ def brain_step(
     target_p_phasic = 1.0 / (1.0 + math.exp(-utility_u))
 
     has_lc_state = (lc_state is not None and len(lc_state) >= 10)
+    has_freeze_state = (lc_state is not None and len(lc_state) >= 14)
     if has_lc_state:
         lc_p_phasic = lc_state[4] + 0.25 * (target_p_phasic - lc_state[4])
         lc_state[4] = lc_p_phasic
@@ -2144,6 +2145,8 @@ def brain_step(
             oxt_cea = max(oxt_cea, oxytocin[node_to_domain[idx_amygdala_cea_r]])
     oxt_buffer = 1.0 / (1.0 + 1.80 * oxt_cea)
 
+    fear_triggered = False
+    max_perceived_threat = 0.0
     if effective_threat > 0.1:
         for d in range(num_domains):
             ne_multiplier = 1.0 + (norepinephrine[d] * 0.8)
@@ -2153,8 +2156,11 @@ def brain_step(
             mpfc_2a_brake = 0.35 * mean_cortical_2a * max(0.15, 1.0 - (0.65 * o_5ht1a[d]))
             serotonin_dampener = max(0.20, 1.0 - (0.55 * o_5ht1a[d]) - mpfc_2a_brake)
             perceived_threat = effective_threat * ne_multiplier * serotonin_dampener * oxt_buffer
+            if perceived_threat > max_perceived_threat:
+                max_perceived_threat = perceived_threat
         
             if perceived_threat > fear_threshold: 
+                fear_triggered = True
                 is_fear_target = False
                 if fear_domains_mask is not None:
                     is_fear_target = fear_domains_mask[d]
@@ -2173,6 +2179,46 @@ def brain_step(
 
                 if is_fear_target:
                     ambient_gaba[d] = min(10.0, ambient_gaba[d] + 0.5)
+
+    # CeA -> LPGi-GlyT2+ (Crhbp+) Locomotor Arrest vs. Branco dmSC -> dPAG Circa-Strike Flight Veto
+    # lc_state[10]: lpgi_freeze_active (0/1)
+    # lc_state[11]: lpgi_freeze_bout_timer (0..75f)
+    # lc_state[12]: lpgi_freeze_refractory (0..120f)
+    # lc_state[13]: lpgi_freeze_last_threat (peak threat at bout start/refractory entry)
+    lpgi_freeze_active = False
+    if has_freeze_state:
+        is_circa_strike = (pain_signal > 0.05) or (lc_tect_int > 0.12)
+        bout_t = max(0.0, lc_state[11])
+        refrac_t = max(0.0, lc_state[12])
+        last_thr = max(0.0, lc_state[13])
+        if is_asleep or frames_lived < int(emb_dur):
+            lpgi_freeze_active = False
+            bout_t = max(0.0, bout_t - 2.0)
+            refrac_t = max(0.0, refrac_t - 1.0)
+        else:
+            if refrac_t > 0.0:
+                refrac_t = max(0.0, refrac_t - 1.0)
+                if fear_triggered and (max_perceived_threat >= last_thr + 0.25) and (not is_circa_strike):
+                    refrac_t = 0.0
+            if is_circa_strike or (not fear_triggered):
+                lpgi_freeze_active = False
+                if bout_t > 0.0:
+                    bout_t = max(0.0, bout_t - 2.0)
+            elif refrac_t <= 0.0:
+                if bout_t < 75.0:
+                    lpgi_freeze_active = True
+                    bout_t += 1.0
+                    if max_perceived_threat > last_thr:
+                        last_thr = max_perceived_threat
+                else:
+                    # 75-frame bout cap -> 120-frame anti-helplessness habituation refractory
+                    lpgi_freeze_active = False
+                    bout_t = 0.0
+                    refrac_t = 120.0
+        lc_state[10] = 1.0 if lpgi_freeze_active else 0.0
+        lc_state[11] = bout_t
+        lc_state[12] = refrac_t
+        lc_state[13] = last_thr
 
     # Basolateral Amygdala (BLA) Spontaneous GABA Release (bilateral):
     # Oxytocin selectively depolarizes fast-spiking interneurons, elevating local GABA release by up to 200%
@@ -2860,16 +2906,20 @@ def brain_step(
             # Dynamic bursting threshold with rapid onset and slow recovery.
             # Spinal D-serine co-agonism on inhibitory CPG interneurons restrains excessive
             # burst frequency via post-burst adaptation without reducing burst amplitude (1.0).
-            cpg_thresh = p_act_thresh + (neuron_fatigue[i] * 1.5)
-            if signal_in > cpg_thresh:
-                next_activations[i] = 1.0
-                refractory_timers[i] = 1.0
-                cpg_dser_restraint = 1.0
-                if domain_d_serine is not None and domain_d_serine[d] > 0.25:
-                    cpg_dser_restraint = 1.0 + (0.50 * min(1.5, domain_d_serine[d] - 0.25))
-                neuron_fatigue[i] = min(0.8, neuron_fatigue[i] + (0.20 * cpg_dser_restraint))
-            else:
+            # GiA / LPGi-GlyT2+ (Crhbp+) defensive arrest suppresses laminae VII-VIII CPG rhythmogenesis.
+            if lpgi_freeze_active:
                 next_activations[i] = 0.0
+            else:
+                cpg_thresh = p_act_thresh + (neuron_fatigue[i] * 1.5)
+                if signal_in > cpg_thresh:
+                    next_activations[i] = 1.0
+                    refractory_timers[i] = 1.0
+                    cpg_dser_restraint = 1.0
+                    if domain_d_serine is not None and domain_d_serine[d] > 0.25:
+                        cpg_dser_restraint = 1.0 + (0.50 * min(1.5, domain_d_serine[d] - 0.25))
+                    neuron_fatigue[i] = min(0.8, neuron_fatigue[i] + (0.20 * cpg_dser_restraint))
+                else:
+                    next_activations[i] = 0.0
 
         elif b_type == 6:
             # --- SC_WFV_LOOMING (Superficial Wide-Field Vertical Looming Detector) ---
@@ -2925,6 +2975,10 @@ def brain_step(
                             if lc_tect_int > 0.045 or wfv_drive > (4.0 * wfv_thresh):
                                 tectal_pgi_drive += min(0.80, tect_epsc * 1.50)
                                 tectal_urgent_dom[d] = 1
+                                # Instantaneous Branco dmSC -> dPAG -| LPGi-Crhbp+ circa-strike flight release
+                                if has_freeze_state and (lc_tect_int > 0.12 or wfv_drive > (4.0 * wfv_thresh)):
+                                    lpgi_freeze_active = False
+                                    lc_state[10] = 0.0
                     else:
                         # Appetitive target salience triggers pre-reward dopamine anticipation
                         dopamine[d] = min(5.0, dopamine[d] + 0.02)
@@ -2949,6 +3003,10 @@ def brain_step(
             is_pitx2_lateral = (local_idx >= domain_half)
 
             premotor_thresh = (p_act_thresh * 1.25) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
+            # Selective fear gating: suppress lSC Pitx2+ prey capture / hunting during acute threat
+            # while leaving mSC (SC_MEDIAL_DEFENSE) escape vectors 100% uninhibited.
+            if fear_triggered and is_pitx2_lateral:
+                premotor_thresh += 0.65
             if signal_in > premotor_thresh:
                 next_activations[i] = 1.0
                 refractory_timers[i] = 1.0

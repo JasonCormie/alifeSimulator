@@ -25,6 +25,16 @@ def generate_validation_seeds(lineage_seed, tier, count=60):
     return tuple(int(s) for s in rng.integers(1, 2**31 - 1, size=count_int))
 
 
+def generate_vault_guard_seeds(lineage_seed, tier, count=60):
+    """Deterministically derives `count` fixed Vault-guard seeds strictly disjoint from VALIDATION_SEEDS."""
+    seed_int = abs(int(lineage_seed)) if lineage_seed is not None else 0
+    tier_int = abs(int(tier))
+    count_int = max(1, int(count))
+    ss = np.random.SeedSequence([seed_int, tier_int, 20261219, count_int])
+    rng = np.random.Generator(np.random.PCG64(ss))
+    return tuple(int(s) for s in rng.integers(1, 2**31 - 1, size=count_int))
+
+
 def append_benchmark_log(
     tier,
     generation,
@@ -686,6 +696,7 @@ def save_and_log_state(
     force_vault_overwrite=False,
     dethrone_streak=0,
     last_benchmark_gen=0,
+    hof_archive=None,
 ):
     """
     Saves the DNA, the visual Graphviz tree, and full session memory atomically.
@@ -733,6 +744,8 @@ def save_and_log_state(
     if islands is not None:
         state['islands'] = islands
         state['island_wave_idx'] = int(island_wave_idx)
+    if hof_archive is not None:
+        state['hof_archive'] = list(hof_archive)[:12]
 
     state_tmp_file = f"{tier_state_file}.tmp"
     with open(state_tmp_file, "wb") as f:
@@ -865,6 +878,28 @@ def _upgrade_islands(islands, blueprint, expected_len):
     return upgraded_islands
 
 
+def _upgrade_hof_archive(hof_archive, blueprint, expected_len, max_size=12):
+    """Upgrades serialized Hall-of-Fame archive genomes to active blueprint length."""
+    if not isinstance(hof_archive, list):
+        return []
+    upgraded = []
+    for entry in hof_archive:
+        if not isinstance(entry, dict) or 'dna' not in entry:
+            continue
+        e_dna = _upgrade_physio_tail_if_compatible(entry['dna'], blueprint, expected_len)
+        if not isinstance(e_dna, np.ndarray) or len(e_dna) != expected_len:
+            continue
+        upgraded.append({
+            'dna': e_dna.copy(),
+            'node_id': str(entry.get('node_id', 'hof')),
+            'score': int(entry.get('score', 0)),
+            'gen': int(entry.get('gen', 0)),
+        })
+        if len(upgraded) >= int(max_size):
+            break
+    return upgraded
+
+
 def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, seed=None, return_dict=False):
     tier_state_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_state.pkl")
     tier_save_file = os.path.join(CHAMPIONS_DIR, f"tier_{tier}_best.npz")
@@ -879,6 +914,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
     island_wave_idx = 0
     dethrone_streak = 0
     last_benchmark_gen = 0
+    hof_archive = []
     if seed is None:
         seed = getattr(curriculum, 'seed', getattr(blueprint, 'topology_seed', getattr(blueprint, 'seed', None)))
 
@@ -925,6 +961,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
         if isinstance(raw_islands, list):
             islands = _upgrade_islands(raw_islands, blueprint, len(expected_dna))
             island_wave_idx = int(state.get('island_wave_idx', 0))
+        hof_archive = _upgrade_hof_archive(state.get('hof_archive', []), blueprint, len(expected_dna))
 
         # 3. Restore modern vs. legacy state, guarding against unearned inherited hurdles in .npz
         has_modern_ceiling = ('absolute_ceiling_score' in state and state['absolute_ceiling_score'] is not None)
@@ -1090,6 +1127,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             'island_wave_idx': island_wave_idx,
             'dethrone_streak': dethrone_streak,
             'last_benchmark_gen': last_benchmark_gen,
+            'hof_archive': hof_archive,
         }
 
     return (

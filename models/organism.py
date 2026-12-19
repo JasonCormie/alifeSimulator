@@ -576,6 +576,8 @@ class OrganismBlueprint:
         id_sac = PROFILE_MAP.get("SAC_DUAL_TRANSMITTER", 2)
         id_cpg = PROFILE_MAP.get("CPG_BURST_OSCILLATOR", 5)
         id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
+        id_sc_pm = PROFILE_MAP.get("SC_PREMOTOR_VECTOR", 7)
+        id_sc_opn = PROFILE_MAP.get("SC_FIXATION_OPN", 8)
 
         cog_bounds = species_data.get("microservice_partitions", {}).get("COGNITIVE_CORE", {}).get("nodes", None)
         if cog_bounds is not None and len(cog_bounds) >= 2:
@@ -612,8 +614,8 @@ class OrganismBlueprint:
                 continue
             if any(n in motor_set or n in reflex_set for n in d_nodes):
                 continue
-            # Exclude retinal / visual domains
-            if any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in d_nodes):
+            # Exclude retinal / visual / collicular premotor & fixation OPN domains
+            if any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv, id_sc_pm, id_sc_opn) for n in d_nodes):
                 continue
             # Exclude pure peripheral sensory receptor domains
             if any(n in sensory_set for n in d_nodes):

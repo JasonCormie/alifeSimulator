@@ -527,12 +527,18 @@ def fast_physics_step(
             stomach[0] = max(0.0, stomach[0] - 0.1)
 
     is_awake_motor = (vlpo_state[0] == 0) and (frames_lived >= int(p_embryo))
+    is_lpgi_frozen = (lc_state is not None and len(lc_state) >= 14 and lc_state[10] > 0.5)
     total_muscle_exertion = 0.0
     for idx in range(len(motor_nodes)):
         m_node = motor_nodes[idx]
         if is_awake_motor and allowed_node_mask[m_node] and neuron_health[m_node] > 0.0:
-            twitch_onset = (0.65 if refractory_timers[m_node] == 0.0 else 0.22) * abs(activations[m_node])
-            m_tension = min(1.0, max(calcium[m_node] / 0.90, twitch_onset))
+            if is_lpgi_frozen and m_node != idx_bite:
+                calcium[m_node] *= 0.45
+                twitch_onset = (0.65 if refractory_timers[m_node] == 0.0 else 0.22) * abs(activations[m_node])
+                m_tension = min(1.0, max(calcium[m_node] / 0.90, twitch_onset)) * 0.15
+            else:
+                twitch_onset = (0.65 if refractory_timers[m_node] == 0.0 else 0.22) * abs(activations[m_node])
+                m_tension = min(1.0, max(calcium[m_node] / 0.90, twitch_onset))
         else:
             m_tension = 0.0
         total_muscle_exertion += m_tension
@@ -591,13 +597,13 @@ def fast_physics_step(
         if frames_lived < int(p_embryo):
             # Embryonic grace period: incubating egg is exempt from catatonic coma
             coma_counter[1] = 0
-        elif not is_asleep and is_motionless and is_cognitively_dead:
+        elif not is_asleep and (not is_lpgi_frozen) and is_motionless and is_cognitively_dead:
             coma_counter[1] += 1
             if coma_counter[1] > (p_coma_thresh * 2):
                 is_dead = True
                 death_reason_code = 6
         else:
-            if speed_array[0] >= 0.1 or cog_active_count > 1 or is_asleep:
+            if speed_array[0] >= 0.1 or cog_active_count > 1 or is_asleep or is_lpgi_frozen:
                 coma_counter[1] = 0
 
     # Stage 2 Motility Audit (The Sin of Sloth):
@@ -615,6 +621,8 @@ def fast_physics_step(
         if is_awake_motor and allowed_node_mask[m] and neuron_health[m] > 0.0:
             twitch_onset = (0.65 if refractory_timers[m] == 0.0 else 0.22) * activations[m]
             m_tension = min(1.0, max(calcium[m] / 0.90, twitch_onset))
+            if is_lpgi_frozen:
+                m_tension *= 0.15
         else:
             m_tension = 0.0
         next_motor_l += m_tension
@@ -624,6 +632,8 @@ def fast_physics_step(
         if is_awake_motor and allowed_node_mask[m] and neuron_health[m] > 0.0:
             twitch_onset = (0.65 if refractory_timers[m] == 0.0 else 0.22) * activations[m]
             m_tension = min(1.0, max(calcium[m] / 0.90, twitch_onset))
+            if is_lpgi_frozen:
+                m_tension *= 0.15
         else:
             m_tension = 0.0
         next_motor_r += m_tension
@@ -1084,7 +1094,7 @@ class WormEnvironment:
         self.satiety_leptin = np.full(1, 0.5, dtype=np.float64)
         self.satiety_ghrelin = np.zeros(1, dtype=np.float64)
         self.a1_receptors = np.zeros(nd, dtype=np.float64)
-        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0], dtype=np.float64)
+        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.cx43_state = np.zeros((nd, 4), dtype=np.float64)
         self.cx43_state[:, 0] = 0.75
         self.dopegal = np.full(nd, 1.4, dtype=np.float64)
@@ -1397,7 +1407,7 @@ class WormEnvironment:
         self.satiety_cck.fill(0.0)
         self.satiety_leptin.fill(0.5)
         self.satiety_ghrelin.fill(0.0)
-        self.lc_state[:] = [0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0]
+        self.lc_state[:] = [0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         self.cx43_state.fill(0.0)
         self.cx43_state[:, 0] = 0.75
         self.dopegal.fill(1.4)

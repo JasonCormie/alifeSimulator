@@ -23,7 +23,7 @@ if ROOT_DIR not in sys.path:
 
 from models.organism import OrganismBlueprint
 from core.curriculum import Curriculum
-from core.genetics import seed_limbic_predator_tracts, _get_limbic_and_intero_node_sets
+from core.genetics import seed_limbic_predator_tracts, _get_limbic_and_intero_node_sets, mutate_dna
 from systems import state_manager
 
 
@@ -118,6 +118,8 @@ def main():
     parser.add_argument("--seed", type=int, default=None, help="Lineage seed override (default: from .npz / state_manager)")
     parser.add_argument("--dry-run", action="store_true", help="Inspect synapse deltas without modifying files")
     parser.add_argument("--no-reanchor-islands", action="store_true", help="Keep current island DNAs untouched (only seed Vault)")
+    parser.add_argument("--from-backup", type=str, default=None, help="Restore Vault weights/score/seed from a specific backup .npz before reseeding (Option A recovery)")
+    parser.add_argument("--diversify-islands", action="store_true", help="Seed I1/I2/I3 with standard/macro/wasteland perturbations instead of identical clones")
     parser.add_argument("--force", action="store_true", help="Proceed even if headless.lock is held")
     args = parser.parse_args()
 
@@ -128,11 +130,12 @@ def main():
     npz_path = os.path.join(champions_dir, f"tier_{args.tier}_best.npz")
     pkl_path = os.path.join(champions_dir, f"tier_{args.tier}_state.pkl")
     dot_path = os.path.join(champions_dir, f"tier_{args.tier}_lineage.dot")
-    if not os.path.exists(npz_path):
-        print(f"❌ Champion archive not found: {npz_path}")
+    source_npz_path = args.from_backup if args.from_backup else npz_path
+    if not os.path.exists(source_npz_path):
+        print(f"❌ Champion archive not found: {source_npz_path}")
         sys.exit(1)
 
-    npz_data = np.load(npz_path, allow_pickle=True)
+    npz_data = np.load(source_npz_path, allow_pickle=True)
     seed = int(args.seed) if args.seed is not None else (
         int(npz_data["seed"]) if "seed" in npz_data.files else state_manager.resolve_lineage_seed(args.tier, species_path=args.species)
     )
@@ -175,9 +178,10 @@ def main():
 
     # 1. Timestamped backups before touching disk state
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    bak_tag = "pre_option_a" if args.from_backup else "pre_limbic_reseed"
     for path in (npz_path, pkl_path, dot_path):
         if os.path.exists(path):
-            bak = f"{path}.pre_limbic_reseed_{stamp}.bak"
+            bak = f"{path}.{bak_tag}_{stamp}.bak"
             shutil.copy2(path, bak)
             print(f"💾 Backed up {os.path.basename(path)} -> {os.path.basename(bak)}")
 
@@ -193,7 +197,11 @@ def main():
             state = pickle.load(f)
 
         gen = int(state.get("generation", 0))
-        vault_ceil = int(state.get("absolute_ceiling_score", vault_score) or vault_score)
+        if args.from_backup:
+            vault_ceil = int(vault_score)
+            state["absolute_ceiling_score"] = vault_ceil
+        else:
+            vault_ceil = int(state.get("absolute_ceiling_score", vault_score) or vault_score)
         state["absolute_best_dna"] = upgraded_dna.copy()
         state["active_dna"] = upgraded_dna.copy()
         state["last_benchmark_gen"] = 0  # Trigger immediate val_init & Option A CV calibration on restart
@@ -205,44 +213,85 @@ def main():
         if not args.no_reanchor_islands and isinstance(islands, list) and len(islands) > 0:
             state["doom_counter"] = 0
             state["dethrone_streak"] = 0
+            state["island_wave_idx"] = 0
             for isl in islands:
                 role = isl.get("role", "elite")
                 if role == "wasteland":
-                    continue  # Preserve I3 wasteland diversity
+                    if not (args.from_backup or args.diversify_islands):
+                        continue  # Preserve I3 wasteland diversity on non-recovery reseeds
+                    isl_dna = mutate_dna(upgraded_dna, blueprint, curriculum, args.tier, scale="wasteland")
+                    new_tgt = max(200, int(round(vault_ceil * 0.75)))
+                    new_best = 0
+                    old_nid = isl.get("node_id", "root")
+                    new_nid = f"option_a_i{isl['id']}_{gen}"
+                    isl["dna"] = isl_dna
+                    isl["local_target_score"] = new_tgt
+                    isl["local_best_score"] = new_best
+                    isl["peak_target_since_rollback"] = new_tgt
+                    isl["drift_steps_since_anchor"] = 0
+                    isl["stagnation_counter"] = 0.0
+                    isl["rollback_count"] = 0
+                    isl["dieoff_strikes"] = 0
+                    isl["lineage_total"] = 0.0
+                    isl["lineage_count"] = 0
+                    isl["age"] = 0
+                    isl["node_id"] = new_nid
+                    isl["ancestry_stack"] = []
+                    dot_nodes.append(
+                        f'"{new_nid}" [shape=box, label="OPTION A [I{isl["id"]}:WASTE]\\nGen {gen}\\nTarget {new_tgt}", fillcolor="plum", color="seagreen", penwidth=2.0];'
+                    )
+                    dot_edges.append(
+                        f'"{old_nid}" -> "{new_nid}" [label="reseed", style=dashed, color="seagreen", fontcolor="seagreen"];'
+                    )
+                    continue
                 if role == "elite":
+                    isl_dna = upgraded_dna.copy()
                     new_tgt = int(vault_ceil)
-                    new_best = max(int(isl.get("local_best_score", vault_ceil) or vault_ceil), int(vault_ceil))
+                    new_best = int(vault_ceil) if args.from_backup else max(int(isl.get("local_best_score", vault_ceil) or vault_ceil), int(vault_ceil))
                     fill = "lightgreen"
                 elif role == "branch_a":
+                    isl_dna = mutate_dna(upgraded_dna, blueprint, curriculum, args.tier, scale="standard") if (args.from_backup or args.diversify_islands) else upgraded_dna.copy()
                     new_tgt = max(200, int(round(vault_ceil * 0.95)))
                     new_best = new_tgt
                     fill = "lightskyblue"
                 else:
+                    isl_dna = mutate_dna(upgraded_dna, blueprint, curriculum, args.tier, scale="macro") if (args.from_backup or args.diversify_islands) else upgraded_dna.copy()
                     new_tgt = max(200, int(round(vault_ceil * 0.90)))
                     new_best = new_tgt
                     fill = "khaki"
 
                 old_nid = isl.get("node_id", "root")
-                new_nid = f"limbic_reseed_i{isl['id']}_{gen}"
-                isl["dna"] = upgraded_dna.copy()
+                prefix = "option_a" if args.from_backup else "limbic_reseed"
+                tag_lbl = "OPTION A" if args.from_backup else "LIMBIC RESEED"
+                new_nid = f"{prefix}_i{isl['id']}_{gen}"
+                isl["dna"] = isl_dna
                 isl["local_target_score"] = new_tgt
                 isl["local_best_score"] = new_best
+                isl["peak_target_since_rollback"] = new_tgt
+                isl["drift_steps_since_anchor"] = 0
                 isl["stagnation_counter"] = 0.0
                 isl["rollback_count"] = 0
                 isl["dieoff_strikes"] = 0
                 isl["lineage_total"] = 0.0
                 isl["lineage_count"] = 0
+                isl["age"] = 0
                 isl["node_id"] = new_nid
-                isl["ancestry_stack"] = [(upgraded_dna.copy(), new_nid, 0.0, new_tgt, new_best, 0)]
+                isl["ancestry_stack"] = [(isl_dna.copy(), new_nid, 0.0, new_tgt, new_best, 0)]
 
                 dot_nodes.append(
-                    f'"{new_nid}" [shape=box, label="LIMBIC RESEED [I{isl["id"]}:{role.upper()}]\\nGen {gen}\\nTarget {new_tgt}", fillcolor="{fill}", color="seagreen", penwidth=2.0];'
+                    f'"{new_nid}" [shape=box, label="{tag_lbl} [I{isl["id"]}:{role.upper()}]\\nGen {gen}\\nTarget {new_tgt}", fillcolor="{fill}", color="seagreen", penwidth=2.0];'
                 )
                 dot_edges.append(
                     f'"{old_nid}" -> "{new_nid}" [label="reseed", style=dashed, color="seagreen", fontcolor="seagreen"];'
                 )
 
             elite = islands[0]
+            state["hof_archive"] = [{
+                "dna": upgraded_dna.copy(),
+                "node_id": elite["node_id"],
+                "score": int(vault_ceil),
+                "gen": int(gen),
+            }]
             state["current_node_id"] = elite["node_id"]
             state["local_target_score"] = int(elite["local_target_score"])
             state["local_best_score"] = int(elite["local_best_score"])
