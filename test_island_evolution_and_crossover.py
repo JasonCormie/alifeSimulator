@@ -161,15 +161,16 @@ def test_domain_block_and_wasteland_graft_crossover():
         matches_b_topo = np.array_equal(nz_c, nz_b)
         assert matches_a_topo or matches_b_topo, "Domain sprouting topology scrambled across parents!"
 
-        # Check polygenic blending on synapses active in BOTH parents with different weights
+        # Check polygenic blending on synapses active in BOTH parents with different weights:
+        # Retained A domains (~75%) stay bit-exact Parent A (0% contraction); swapped B domains (~25%) blend.
         both_diff = nz_a & nz_b & (np.abs(ra - rb) > 1e-6)
         if np.any(both_diff):
-            expected_a_prim = 0.75 * ra[both_diff] + 0.25 * rb[both_diff]
+            expected_a_exact = ra[both_diff]
             expected_b_prim = 0.75 * rb[both_diff] + 0.25 * ra[both_diff]
             actual = rc[both_diff]
-            ok_a = np.allclose(actual, expected_a_prim, atol=1e-6)
+            ok_a = np.allclose(actual, expected_a_exact, atol=1e-6)
             ok_b = np.allclose(actual, expected_b_prim, atol=1e-6)
-            assert ok_a or ok_b, "Polygenic additive blending on shared active synapses failed!"
+            assert ok_a or ok_b, "Domain-block inheritance (exact A or blended B) failed!"
             if ok_a and not ok_b:
                 domains_from_a += 1
             elif ok_b and not ok_a:
@@ -309,6 +310,7 @@ def test_legacy_state_auto_upgrade_and_stratified_litter():
         calibrate_initial_hurdle=False,
         crossover_fn=crossover_fn,
         num_islands=4,
+        migration_interval_waves=1,
     )
 
     try:
@@ -436,6 +438,7 @@ def test_wasteland_stepping_stones_and_dieoff_repopulation():
         calibrate_initial_hurdle=False,
         crossover_fn=crossover_fn,
         num_islands=4,
+        migration_interval_waves=1,
     )
 
     try:
@@ -534,6 +537,7 @@ def test_core_branch_recovery_preserves_siblings_and_stack_cap():
         calibrate_initial_hurdle=False,
         crossover_fn=crossover_fn,
         num_islands=4,
+        migration_interval_waves=1,
     )
 
     try:
