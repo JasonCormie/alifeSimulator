@@ -2187,7 +2187,14 @@ def brain_step(
     # lc_state[13]: lpgi_freeze_last_threat (peak threat at bout start/refractory entry)
     lpgi_freeze_active = False
     if has_freeze_state:
-        is_circa_strike = (pain_signal > 0.05) or (lc_tect_int > 0.20)
+        is_circa_strike = (pain_signal > 0.05) or (lc_tect_int > 0.38)
+        was_frozen = (lc_state[10] > 0.5)
+        cea_crh_trace = 0.0
+        if 0 <= idx_amygdala_cea < num_neurons and node_traces[idx_amygdala_cea] > cea_crh_trace:
+            cea_crh_trace = node_traces[idx_amygdala_cea]
+        if 0 <= idx_amygdala_cea_r < num_neurons and node_traces[idx_amygdala_cea_r] > cea_crh_trace:
+            cea_crh_trace = node_traces[idx_amygdala_cea_r]
+        freeze_sustained = fear_triggered or (was_frozen and cea_crh_trace > 0.30)
         bout_t = max(0.0, lc_state[11])
         refrac_t = max(0.0, lc_state[12])
         last_thr = max(0.0, lc_state[13])
@@ -2200,7 +2207,7 @@ def brain_step(
                 refrac_t = max(0.0, refrac_t - 1.0)
                 if fear_triggered and (max_perceived_threat >= last_thr + 0.25) and (not is_circa_strike):
                     refrac_t = 0.0
-            if is_circa_strike or (not fear_triggered):
+            if is_circa_strike or (not freeze_sustained):
                 lpgi_freeze_active = False
                 if bout_t > 0.0:
                     bout_t = max(0.0, bout_t - 2.0)
@@ -2977,7 +2984,7 @@ def brain_step(
                                 tectal_pgi_drive += min(0.80, tect_epsc * 1.50)
                                 tectal_urgent_dom[d] = 1
                                 # Instantaneous Branco dmSC -> dPAG -| LPGi-Crhbp+ circa-strike flight release
-                                if has_freeze_state and (lc_tect_int > 0.20 or wfv_drive > (4.0 * wfv_thresh)):
+                                if has_freeze_state and (lc_tect_int > 0.38 or wfv_drive > (4.0 * wfv_thresh)):
                                     lpgi_freeze_active = False
                                     lc_state[10] = 0.0
                     else:

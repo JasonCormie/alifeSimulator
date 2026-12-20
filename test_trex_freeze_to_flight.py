@@ -152,9 +152,9 @@ def test_lpgi_freeze_breaks_bird_chase_and_dpag_overrides():
     _call_step(301, bp, b)
     assert b["lc_state"][10] == 0.0, "Pain/circa-strike must immediately override LPGi-Crhbp+ freeze"
 
-    # 4. Verify Branco dPAG looming integrator (lc_tect_int > 0.20) overrides freeze immediately
+    # 4. Verify Branco dPAG looming integrator (lc_tect_int > 0.38) overrides freeze immediately
     b["inputs"][bp.idx_pain_int] = 0.0
-    b["lc_state"][6] = 0.25
+    b["lc_state"][6] = 0.45
     b["inputs"][bp.idx_amygdala_cea] = 1.0
     _call_step(302, bp, b)
     assert b["lc_state"][10] == 0.0, "High lc_tect_int (dmSC->dPAG) must override LPGi-Crhbp+ freeze"
@@ -200,6 +200,22 @@ def test_lpgi_freeze_breaks_bird_chase_and_dpag_overrides():
     thrust = (env.motor_l + env.motor_r) * 1.5
     assert thrust < 0.1, f"Expected frozen thrust < 0.1 within 3 frames, got {thrust:.4f}"
     assert env.coma_counter[1] == 0, "LPGi-Crhbp+ freeze must not increment Catatonic Stupor coma_counter"
+
+    # 7. Verify peptidergic CeA -> LPGi-Crhbp+ CRH trace sustains freeze across CeA refractory ticks, then breaks on dPAG > 0.38
+    b7 = _make_brain_buffers(bp, N)
+    b7["inputs"][bp.idx_amygdala_cea] = 1.0
+    _call_step(400, bp, b7)
+    assert b7["lc_state"][10] == 1.0, "Expected single CeA spike to initiate freeze"
+    b7["inputs"][bp.idx_amygdala_cea] = 0.0
+    b7["activations"][bp.idx_amygdala_cea] = 0.0
+    b7["node_traces"][bp.idx_amygdala_cea] = 0.80
+    _call_step(401, bp, b7)
+    assert b7["lc_state"][10] == 1.0, "Expected CRH node_trace (>0.30) to sustain freeze across CeA refractory tick"
+    b7["lc_state"][6] = 0.45
+    b7["node_traces"][bp.idx_amygdala_cea] = 0.80
+    _call_step(402, bp, b7)
+    assert b7["lc_state"][10] == 0.0, "Expected dPAG looming burst (>0.38) to break sustained freeze immediately"
+
     print("  ✅ All CeA -> LPGi-Crhbp+ freeze, T-Rex chase abort, dPAG override, 75f habituation & motor brake checks passed!")
 
 
