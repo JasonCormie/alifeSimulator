@@ -182,15 +182,21 @@ def test_lpgi_freeze_breaks_bird_chase_and_dpag_overrides():
     dna[bp.synapse_count:] = bp.physio_start.copy()
     env = WormEnvironment(dna, bp, cur, 1800.0, eb, 5)
     env.reset(dna=dna, starting_yolk=1800.0, curriculum_tier=5, life_seed=42)
-    env.frames_lived = 300
+    env.frames_lived = 350
+    env.physio_dna[16] = 0.50  # fear_threshold
+    env.physio_dna[17] = 0.20  # hunger_veto_strength
+    env.stomach[0] = 5000.0
+    env.norepinephrine.fill(0.5)
+    env.serotonin.fill(0.0)
+    env.oxytocin.fill(0.0)
     env.calcium[bp.motor_l] = 0.90
     env.calcium[bp.motor_r] = 0.90
-    env.lc_state[10] = 1.0
-    # Run step() with active freeze and verify motor output drops < 0.1/1.5 quickly
+    # Run step() with active non-pain CeA threat and verify LPGi-Crhbp+ freeze engages and drops thrust < 0.1 quickly
     for _ in range(3):
-        env.lc_state[10] = 1.0
+        env.activations[bp.idx_amygdala_cea] = 1.0
         env.step(fast_mode=True)
-        # Re-check speed from motor outputs
+    assert not env.is_dead, f"Unexpected death during freeze check: {env.death_reason}"
+    assert env.lc_state[10] == 1.0, f"Expected brain_step() to hold LPGi-Crhbp+ freeze active, got {env.lc_state[10]}"
     thrust = (env.motor_l + env.motor_r) * 1.5
     assert thrust < 0.1, f"Expected frozen thrust < 0.1 within 3 frames, got {thrust:.4f}"
     assert env.coma_counter[1] == 0, "LPGi-Crhbp+ freeze must not increment Catatonic Stupor coma_counter"

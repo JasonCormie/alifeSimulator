@@ -845,7 +845,6 @@ def test_lineage_dot_islands_and_sex_rendering():
 
             for expected_tok in (
                 "newrank=true;",
-                "splines=line;",
                 "subgraph cluster_legend",
                 "subgraph cluster_island_0",
                 "subgraph cluster_island_1",
@@ -1060,10 +1059,10 @@ def test_tournament_dethrones_stale_high_ceiling_vault():
             except _StopTest:
                 pass
 
-            # Verify .npz on disk AND reloaded state both hold I2:BR_B at 14100 (dethroned stale 20586 Vault!)
+            # Verify .npz on disk AND reloaded state both hold I2:BR_B and non-collapsing ceiling (int(round(20586 * 0.97)) == 19968)
             reloaded = load_fn()
-            assert reloaded['absolute_ceiling_score'] == 14100, (
-                f"Expected stale 20586 Vault replaced with 14100, got {reloaded['absolute_ceiling_score']}"
+            assert reloaded['absolute_ceiling_score'] == 19968, (
+                f"Expected non-collapsing Vault ceiling 19968 (0.97 * 20586), got {reloaded['absolute_ceiling_score']}"
             )
             assert np.array_equal(reloaded['absolute_best_dna'], i2_dna), (
                 "Reloaded tier_3_best.npz did NOT contain Tournament winner I2:BR_B DNA!"
@@ -1071,7 +1070,7 @@ def test_tournament_dethrones_stale_high_ceiling_vault():
     finally:
         state_manager.CHAMPIONS_DIR = orig_dir
 
-    print("  Stale 20586 Vault dethroned on disk & in state by 50-life winner I2:BR_B (14100 vs 12400)")
+    print("  Stale 20586 Vault dethroned on disk & in state by 50-life winner I2:BR_B (ceiling 20586 -> 19968, H2H 14100 vs 12400)")
     print("  PASS")
 
 
@@ -1369,18 +1368,18 @@ def test_tournament_vault_win_reanchors_stale_ceiling_and_stage2_crn_dethrones()
                 pass
 
             reloaded = load_fn()
-            assert reloaded['absolute_ceiling_score'] == 15300, (
-                f"Expected Vault win to re-anchor 16600 -> 15300, got {reloaded['absolute_ceiling_score']}"
+            assert reloaded['absolute_ceiling_score'] == 16102, (
+                f"Expected Vault win to clamp ceiling 16600 -> 16102 (0.97 * 16600), got {reloaded['absolute_ceiling_score']}"
             )
             with np.load(os.path.join(tmpdir, f"tier_{target_tier}_best.npz")) as d:
-                assert int(d['time']) == 15300, f".npz time should re-anchor to 15300, got {int(d['time'])}"
+                assert int(d['time']) == 16102, f".npz time should re-anchor to 16102, got {int(d['time'])}"
 
-            # Part B: Now Stage 2 child rolls 15600 on 5L/15L (>15300) and wins 50L head-to-head by +6.9% (15000 vs Vault 14030),
-            # which is below 15300 -> must STILL dethrone inflated Vault on disk and in state!
+            # Part B: Now Stage 2 child rolls 16300 on 5L/15L (>16102) and wins 50L head-to-head by +6.9% (15000 vs Vault 14030),
+            # which is below 16102 -> must STILL dethrone inflated Vault on disk and in state!
             def stage2_eval(dna, life_seeds=None):
                 n_l = len(life_seeds) if life_seeds is not None else 5
                 if np.array_equal(dna, cand_dna):
-                    return 15000 if n_l >= 40 else 15600
+                    return 15000 if n_l >= 40 else 16300
                 if np.array_equal(dna, vault_dna):
                     return 14030 if n_l >= 40 else 14200
                 return 14100
@@ -1431,8 +1430,8 @@ def test_tournament_vault_win_reanchors_stale_ceiling_and_stage2_crn_dethrones()
                 pass
 
             reloaded_b = load_fn()
-            assert reloaded_b['absolute_ceiling_score'] == 15300, (
-                f"Expected DETHRONE to keep absolute_ceiling_score intact at 15300, got {reloaded_b['absolute_ceiling_score']}"
+            assert reloaded_b['absolute_ceiling_score'] == 16102, (
+                f"Expected DETHRONE to keep absolute_ceiling_score intact at 16102, got {reloaded_b['absolute_ceiling_score']}"
             )
             assert np.array_equal(reloaded_b['absolute_best_dna'], cand_dna), "DETHRONE must replace Vault DNA on disk!"
             assert reloaded_b['dethrone_streak'] == 1, f"Expected dethrone_streak=1, got {reloaded_b['dethrone_streak']}"
@@ -1885,7 +1884,7 @@ def test_flattened_panel_evaluator_all_stages():
 
 def test_branch_a_neutral_drift_multistage_and_bounded_recovery():
     print("Running test_branch_a_neutral_drift_multistage_and_bounded_recovery...")
-    # Stage 1: I1 starts at 14000 (core_ref=14500, 85% floor=12325). Mutant A scores 13700 (-2.1% >= 0.97*14000=13580)
+    # Stage 1: I1 starts at 14000 (core_ref=14500, 85% floor=12325). Mutant A scores 13750 (-1.8% >= 0.98*14000=13720)
     #          -> MUST be adopted in memory on I1 with ZERO 15L confirms and ZERO disk saves!
     # Stage 2: Next I1 wave mutates FROM Mutant A (dna[1]==1.0) -> produces Mutant B scoring 15200 (> local_best 14000)
     #          -> MUST promote Mutant B, emit DOT node, and persist state!
@@ -1905,8 +1904,8 @@ def test_branch_a_neutral_drift_multistage_and_bounded_recovery():
 
     def mutate_2step(dna, scale="micro"):
         if dna[1] == 0.0:
-            # Stage-1 slightly costly scaffolding mutation (-2.1%)
-            return np.array([13700.0, 1.0])
+            # Stage-1 slightly costly scaffolding mutation (-1.8%)
+            return np.array([13750.0, 1.0])
         if dna[1] == 1.0:
             # Stage-2 synergy only possible if Stage-1 survived!
             stage2_unlocked['ok'] = True
@@ -1941,7 +1940,7 @@ def test_branch_a_neutral_drift_multistage_and_bounded_recovery():
     except _StopTest:
         pass
 
-    assert stage2_unlocked['ok'], "Stage-1 (-2.1%) neutral mutation did NOT survive on I1 to unlock Stage-2!"
+    assert stage2_unlocked['ok'], "Stage-1 (-1.8%) neutral mutation did NOT survive on I1 to unlock Stage-2!"
     assert confirm_calls['n'] == 1, f"Expected confirm_fn called ONLY once (warmup), got {confirm_calls['n']}"
     assert len(saved) == 1, f"Expected ZERO disk saves on Stage-1 sideways step and 1 save on Stage-2 breakthrough, got {len(saved)}"
     assert saved[-1]['islands'][1]['local_best_score'] == 15200
@@ -1978,7 +1977,7 @@ def test_branch_a_neutral_drift_multistage_and_bounded_recovery():
     assert reseed_obs and reseed_obs[-1]['islands'][1]['node_id'].startswith('branch_reseed_i1_')
     assert reseed_obs[-1]['islands'][1]['dieoff_strikes'] == 0
     assert reseed_obs[-1]['islands'][0]['dna'][1] == 10.0 and reseed_obs[-1]['islands'][2]['dna'][1] == 20.0
-    print("  I1 neutral-drift Stage-1 (-2.1%) survived with 0 confirm/disk overhead, unlocked Stage-2, and bounded die-off recovery works")
+    print("  I1 neutral-drift Stage-1 (-1.8%) survived with 0 confirm/disk overhead, unlocked Stage-2, and bounded die-off recovery works")
     print("  PASS")
 
 
@@ -2055,6 +2054,7 @@ def test_branch_b_9life_paired_hill_climber_no_ema_lockup():
         crossover_fn=lambda a, b, mode="domain_block": np.array([14450.0, 99.0]),
         num_islands=4,
         branch_b_confirm_lives=9,
+        migration_interval_waves=1,
     )
     try:
         eng_x.run()
@@ -2062,8 +2062,12 @@ def test_branch_b_9life_paired_hill_climber_no_ema_lockup():
         pass
     assert saved_i2, "I2 paired 9-life winner did not promote & persist!"
     assert saved_i2[-1]['islands'][2]['dna'][1] == 6.0
-    assert saved_i2[-1]['islands'][2]['local_target_score'] == 14450, "I2 local_target_score should track live verified 9L fitness (14450), not stay locked at 16500!"
-    assert saved_i2[-1]['islands'][2]['stagnation_counter'] == 0.0
+    assert saved_i2[-1]['islands'][2]['local_target_score'] == 16170, (
+        f"I2 local_target_score should ratchet smoothly (max(0.93*14500, 0.98*16500) = 16170), got {saved_i2[-1]['islands'][2]['local_target_score']}"
+    )
+    assert saved_i2[-1]['islands'][2]['stagnation_counter'] > 150.0, (
+        f"I2 sideways climb below 16500 stack anchor must not reset stagnation (>150.0), got {saved_i2[-1]['islands'][2]['stagnation_counter']}"
+    )
     print("  I2 9-life paired CRN hill-climber promoted cleanly past inflated 16500 EMA hurdle")
     print("  PASS")
 

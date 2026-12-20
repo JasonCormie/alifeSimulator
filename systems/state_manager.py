@@ -479,10 +479,12 @@ def _write_lineage_dot(tier_dot_file, nodes, edges, islands=None):
             f.write('  rankdir=TB;\n')
             f.write('  newrank=true;\n')
             f.write('  compound=true;\n')
-            # Use straight segments (`splines=line`) instead of `splines=true`/`polyline`:
+            # Use curved splines (`splines=true`) on modest trees for readability,
+            # but switch to straight segments (`splines=line`) on tall trees (>150 nodes):
             # Graphviz 2.42.4 segfaults in routesplines/checkpath on tall multi-island graphs
             # with long-span `constraint=false` cross-island sex/graft/rollback edges.
-            f.write('  splines=line;\n')
+            spline_mode = "line" if len(nodes) > 150 else "true"
+            f.write(f'  splines={spline_mode};\n')
             f.write('  nodesep=0.45;\n')
             f.write('  ranksep=0.48;\n')
             f.write('  fontname="Arial";\n')
