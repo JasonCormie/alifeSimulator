@@ -51,7 +51,7 @@ class UniversalEvolutionEngine:
                  vault_guard_seeds=None, evaluate_panel_raw_fn=None,
                  vault_se_margin=1.0, dethrone_se_margin=1.5,
                  periodic_rescue_se_margin=1.75, migration_interval_waves=20,
-                 hof_max_size=12, neutral_anchor_interval=25):
+                 hof_max_size=12, neutral_anchor_interval=25, synapse_count=None):
         # Injected Domain Functions
         self.evaluate_fn = evaluate_fn
         self.mutate_fn = mutate_fn
@@ -84,6 +84,7 @@ class UniversalEvolutionEngine:
         self.migration_interval_waves = max(1, int(migration_interval_waves or 1))
         self.hof_max_size = max(1, int(hof_max_size or 12))
         self.neutral_anchor_interval = max(1, int(neutral_anchor_interval or 25))
+        self.synapse_count = int(synapse_count) if (synapse_count is not None and int(synapse_count) > 0) else None
         
         # Engine Hyperparameters (saturates 100% of logical CPU cores by default)
         self.population_size = population_size or max(1, mp.cpu_count())
@@ -138,10 +139,12 @@ class UniversalEvolutionEngine:
         tms = self._eval_panel(dnas, seeds, pool, fallback_fn, supports_crn)
         return tms, None
 
-    @staticmethod
-    def _genome_cosine_sim(dna_a, dna_b):
+    def _genome_cosine_sim(self, dna_a, dna_b):
         va = np.asarray(dna_a, dtype=np.float64).ravel()
         vb = np.asarray(dna_b, dtype=np.float64).ravel()
+        if self.synapse_count is not None and len(va) > self.synapse_count and len(vb) > self.synapse_count:
+            va = va[:self.synapse_count]
+            vb = vb[:self.synapse_count]
         na = float(np.linalg.norm(va))
         nb = float(np.linalg.norm(vb))
         if na <= 1e-12 or nb <= 1e-12:
@@ -543,9 +546,21 @@ class UniversalEvolutionEngine:
         wave_idx = int(state.get('island_wave_idx', 0))
         dethrone_streak = max(0, int(state.get('dethrone_streak', 0)))
         last_benchmark_gen = max(0, int(state.get('last_benchmark_gen', 0)))
+        if self.synapse_count is None:
+            _bp = getattr(self.evaluate_fn, '__globals__', {}).get('blueprint', None)
+            _sc = getattr(_bp, 'synapse_count', None) if _bp is not None else None
+            if _sc is not None and int(_sc) > 0:
+                self.synapse_count = int(_sc)
         hof_archive = list(state.get('hof_archive', []) or [])
         if not hof_archive and absolute_best_dna is not None:
             self._update_hof_archive(hof_archive, absolute_best_dna, current_node_id, int(absolute_ceiling_score or 0), generation)
+        if len(hof_archive) <= 1:
+            for _isl in islands:
+                if _isl.get('role') != 'wasteland':
+                    self._update_hof_archive(
+                        hof_archive, _isl['dna'], _isl['node_id'],
+                        int(_isl.get('local_best_score', 0) or 0), generation
+                    )
         for _isl in islands:
             _isl.setdefault('peak_target_since_rollback', int(_isl.get('local_target_score', 0)))
             _isl.setdefault('drift_steps_since_anchor', 0)
@@ -2108,7 +2123,6 @@ class UniversalEvolutionEngine:
                     vault_rescued = False
                     if (
                         isinstance(val_p_res, dict)
-                        and self.vault_guard_seeds is not None
                         and self.confirm_evaluate_fn is not None
                         and confirm_supports_crn
                     ):
@@ -2122,8 +2136,14 @@ class UniversalEvolutionEngine:
                         if v_tm_p > 0 and core_tms:
                             best_cand_isl, best_cand_tm = max(core_tms, key=lambda x: x[1])
                             if best_cand_tm >= int(round(v_tm_p * 1.05)):
+                                rescue_lives = max(50, self.vault_confirm_lives)
+                                rescue_seeds = (
+                                    self.vault_guard_seeds
+                                    if self.vault_guard_seeds is not None
+                                    else tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=rescue_lives))
+                                )
                                 g_tms, g_raw = self._eval_paired_guard(
-                                    [absolute_best_dna, best_cand_isl['dna']], self.vault_guard_seeds, pool,
+                                    [absolute_best_dna, best_cand_isl['dna']], rescue_seeds, pool,
                                     self.confirm_evaluate_fn, supports_crn=True
                                 )
                                 g_se = self._paired_se(g_raw[1], g_raw[0]) if g_raw is not None else 0.0
@@ -2133,9 +2153,10 @@ class UniversalEvolutionEngine:
                                     absolute_ceiling_score = max(int(round(old_ceil * 0.97)), int(g_tms[1])) if old_ceil > 0 else int(g_tms[1])
                                     vault_rescued = True
                                     self._update_hof_archive(hof_archive, absolute_best_dna, best_cand_isl['node_id'], int(g_tms[1]), generation)
+                                    panel_lbl = f"Guard-{len(rescue_seeds)}" if self.vault_guard_seeds is not None else f"Fresh-{len(rescue_seeds)}"
                                     print(
                                         f"Gen {generation} | 🚑 [VAULT RESCUE] Promoted [{self._island_tag(best_cand_isl)}] into Vault! "
-                                        f"Guard-60: {g_tms[1]} vs Vault {g_tms[0]} (+{g_tms[1] - g_tms[0]} >= "
+                                        f"{panel_lbl}: {g_tms[1]} vs Vault {g_tms[0]} (+{g_tms[1] - g_tms[0]} >= "
                                         f"{self.periodic_rescue_se_margin:.2f}*SE={self.periodic_rescue_se_margin * g_se:.0f}, "
                                         f"Ceiling: {old_ceil} -> {absolute_ceiling_score})"
                                     )

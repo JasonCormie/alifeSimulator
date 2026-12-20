@@ -152,7 +152,7 @@ def test_lpgi_freeze_breaks_bird_chase_and_dpag_overrides():
     _call_step(301, bp, b)
     assert b["lc_state"][10] == 0.0, "Pain/circa-strike must immediately override LPGi-Crhbp+ freeze"
 
-    # 4. Verify Branco dPAG looming integrator (lc_tect_int > 0.12) overrides freeze immediately
+    # 4. Verify Branco dPAG looming integrator (lc_tect_int > 0.20) overrides freeze immediately
     b["inputs"][bp.idx_pain_int] = 0.0
     b["lc_state"][6] = 0.25
     b["inputs"][bp.idx_amygdala_cea] = 1.0

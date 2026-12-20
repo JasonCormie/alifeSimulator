@@ -2187,7 +2187,7 @@ def brain_step(
     # lc_state[13]: lpgi_freeze_last_threat (peak threat at bout start/refractory entry)
     lpgi_freeze_active = False
     if has_freeze_state:
-        is_circa_strike = (pain_signal > 0.05) or (lc_tect_int > 0.12)
+        is_circa_strike = (pain_signal > 0.05) or (lc_tect_int > 0.20)
         bout_t = max(0.0, lc_state[11])
         refrac_t = max(0.0, lc_state[12])
         last_thr = max(0.0, lc_state[13])
@@ -2971,12 +2971,13 @@ def brain_step(
                         if n_hits_tect > 0:
                             lc_u_stf = min(1.0, 0.15 + ((lc_u_stf - 0.15) * 0.9355) + (0.35 * (1.0 - lc_u_stf)))
                             tect_epsc = float(n_hits_tect) * 0.14 * lc_u_stf
-                            lc_tect_int = min(2.0, (lc_tect_int * 0.9817) + tect_epsc)
+                            if wfv_drive >= (2.2 * wfv_thresh):
+                                lc_tect_int = min(2.0, lc_tect_int + (tect_epsc / float(max(1, domain_half))))
                             if lc_tect_int > 0.045 or wfv_drive > (4.0 * wfv_thresh):
                                 tectal_pgi_drive += min(0.80, tect_epsc * 1.50)
                                 tectal_urgent_dom[d] = 1
                                 # Instantaneous Branco dmSC -> dPAG -| LPGi-Crhbp+ circa-strike flight release
-                                if has_freeze_state and (lc_tect_int > 0.12 or wfv_drive > (4.0 * wfv_thresh)):
+                                if has_freeze_state and (lc_tect_int > 0.20 or wfv_drive > (4.0 * wfv_thresh)):
                                     lpgi_freeze_active = False
                                     lc_state[10] = 0.0
                     else:
@@ -4026,9 +4027,9 @@ def brain_step(
         stomach[0] = max(0.0, stomach[0] - (0.008 * th_synth))
     lc_th_store = max(0.05, lc_th_store - (0.008 * lc_r_now))
 
-    # Decay tectal Short-Term Facilitation (tau_STF = 15 frames -> exp(-1/15)=0.9355) and 900 ms integrator (tau=54 -> 0.9817)
+    # Decay tectal Short-Term Facilitation (tau_STF = 15 frames -> exp(-1/15)=0.9355) and dPAG EPSP integrator (tau ~10f -> 0.90)
     lc_u_stf = max(0.15, 0.15 + ((lc_u_stf - 0.15) * 0.9355))
-    lc_tect_int *= 0.9817
+    lc_tect_int *= 0.90
 
     if has_lc_state:
         lc_state[0] = lc_r_now

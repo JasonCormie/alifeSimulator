@@ -191,9 +191,122 @@ def test_paired_se_guard_blocks_noisy_vault_overwrite_and_clamps_ceiling():
     print("  ✅ Paired-SE tournament guard rejected +10 noisy fluke and preserved Vault + ceiling!")
 
 
+def test_synapse_only_cosine_ignores_large_physio_tail():
+    g1 = np.array([0.2, 0.0, 0.0, 0.0, 150.0, 150.0, 2000.0], dtype=np.float64)
+    g2 = np.array([0.0, 0.2, 0.0, 0.0, 150.0, 150.0, 2000.0], dtype=np.float64)
+    eng = UniversalEvolutionEngine(
+        evaluate_fn=lambda d: 1000,
+        mutate_fn=lambda d, scale="standard": d.copy(),
+        load_state_fn=lambda: {},
+        save_state_fn=lambda p: None,
+        synapse_count=4,
+        hof_max_size=12,
+    )
+    sim = eng._genome_cosine_sim(g1, g2)
+    assert sim < 0.05, f"Expected synapse-only cosine < 0.05 despite large physio_dna tail, got {sim:.6f}"
+    hof = []
+    eng._update_hof_archive(hof, g1, "n1", 1000, 1)
+    eng._update_hof_archive(hof, g2, "n2", 1100, 2)
+    assert len(hof) == 2, f"Expected distinct synaptic genomes to occupy 2 HoF slots, got {len(hof)}"
+    print(f"  ✅ Synapse-only cosine ({sim:.4f}) ignored large physio_dna tail and populated 2 HoF niches!")
+
+
+def test_fresh_crn_guard_and_periodic_rescue_without_fixed_seeds():
+    vault_dna = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    better_i0 = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float64)
+    seen_seed_batches = []
+    saved = []
+
+    def eval_raw(dnas, seeds, pool):
+        seen_seed_batches.append(tuple(int(s) for s in seeds))
+        out = []
+        for d in dnas:
+            if np.allclose(d, vault_dna):
+                out.append([9600 + (50 if i % 2 == 0 else -50) for i in range(len(seeds))])
+            else:
+                out.append([10800 + (50 if i % 2 == 0 else -50) for i in range(len(seeds))])
+        return out
+
+    def val_bench(generation, event, vault_dna, islands, pool):
+        return {
+            "vault_tm": 9600,
+            "vault_cv": 0.1,
+            "island_tms": {0: 10800, 1: 9500, 2: 9400, 3: 8000},
+        }
+
+    state = {
+        "generation": 1000,
+        "local_target_score": 10800,
+        "local_best_score": 10800,
+        "local_stagnation_counter": 0.0,
+        "ancestry_stack": [(better_i0.copy(), "i0", 0.0, 10800, 10800, 0)],
+        "current_node_id": "i0",
+        "dot_nodes": [],
+        "dot_edges": [],
+        "best_dna": better_i0.copy(),
+        "lineage_total": 0.0,
+        "lineage_count": 0,
+        "absolute_best_dna": vault_dna.copy(),
+        "absolute_ceiling_score": 11000,
+        "doom_counter": 0,
+        "rollback_count": 0,
+        "lineage_age": 10,
+        "last_benchmark_gen": 0,
+        "islands": [
+            {"id": 0, "role": "elite", "dna": better_i0.copy(), "local_target_score": 10800, "local_best_score": 10800, "stagnation_counter": 0.0, "rollback_count": 0, "age": 10, "node_id": "i0", "lineage_total": 0.0, "lineage_count": 0, "dieoff_strikes": 0, "ancestry_stack": []},
+            {"id": 1, "role": "branch_a", "dna": vault_dna.copy(), "local_target_score": 9500, "local_best_score": 9500, "stagnation_counter": 0.0, "rollback_count": 0, "age": 10, "node_id": "i1", "lineage_total": 0.0, "lineage_count": 0, "dieoff_strikes": 0, "ancestry_stack": []},
+            {"id": 2, "role": "branch_b", "dna": vault_dna.copy(), "local_target_score": 9400, "local_best_score": 9400, "stagnation_counter": 0.0, "rollback_count": 0, "age": 10, "node_id": "i2", "lineage_total": 0.0, "lineage_count": 0, "dieoff_strikes": 0, "ancestry_stack": []},
+            {"id": 3, "role": "wasteland", "dna": vault_dna.copy(), "local_target_score": 8000, "local_best_score": 0, "stagnation_counter": 0.0, "rollback_count": 0, "age": 10, "node_id": "i3", "lineage_total": 0.0, "lineage_count": 0, "dieoff_strikes": 0, "ancestry_stack": []},
+        ],
+    }
+
+    def save_stop(payload):
+        saved.append(payload)
+        if payload.get("event_op") == "val_vault_rescue":
+            raise KeyboardInterrupt()
+
+    eng = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: 9600 if np.allclose(d, vault_dna) else 10800,
+        confirm_evaluate_fn=lambda d, life_seeds=None: 9600 if np.allclose(d, vault_dna) else 10800,
+        evaluate_panel_raw_fn=eval_raw,
+        vault_guard_seeds=None,
+        vault_confirm_lives=60,
+        validation_benchmark_fn=val_bench,
+        benchmark_interval_gens=100,
+        mutate_fn=lambda d, scale="standard": d.copy(),
+        crossover_fn=lambda a, b, mode="domain_block": a.copy(),
+        load_state_fn=lambda: state,
+        save_state_fn=save_stop,
+        population_size=4,
+        base_patience=1000,
+        max_doom_patience=50000,
+        num_islands=4,
+        synapse_count=4,
+    )
+    fallback_seeds = (11, 22, 33, 44, 55)
+    tms, raw = eng._eval_paired_guard([vault_dna, better_i0], fallback_seeds, None, eng.confirm_evaluate_fn, supports_crn=True)
+    assert raw is not None and seen_seed_batches[-1] == fallback_seeds, "Expected _eval_paired_guard to use fallback_seeds when vault_guard_seeds=None"
+    assert tms[1] > tms[0]
+
+    try:
+        eng.run()
+    except SystemExit:
+        pass
+    rescue_saves = [p for p in saved if p.get("event_op") == "val_vault_rescue"]
+    assert rescue_saves, "Expected periodic Watchdog Vault Rescue to fire with vault_guard_seeds=None"
+    rp = rescue_saves[-1]
+    assert np.allclose(rp["absolute_best_dna"], better_i0), "Expected stronger I0 to rescue Vault on fresh CRN panel"
+    assert len(seen_seed_batches[-1]) == 60, f"Expected 60 fresh CRN rescue seeds, got {len(seen_seed_batches[-1])}"
+    assert rp["force_vault_overwrite"] is True
+    assert len(rp.get("hof_archive", [])) == 2, f"Expected HoF backfill + rescue to retain 2 niches, got {len(rp.get('hof_archive', []))}"
+    print("  ✅ Fresh CRN paired guard & periodic Watchdog Vault Rescue worked without fixed vault_guard_seeds!")
+
+
 if __name__ == "__main__":
     test_guard_seeds_disjoint_from_validation()
     test_non_contracting_domain_block_and_plastic_only_graft()
     test_hof_archive_and_epochal_one_way_migration()
     test_paired_se_guard_blocks_noisy_vault_overwrite_and_clamps_ceiling()
+    test_synapse_only_cosine_ignores_large_physio_tail()
+    test_fresh_crn_guard_and_periodic_rescue_without_fixed_seeds()
     print("\n🎉 ALL TRACK 1 & 2 GUARD, ARCHIVE & DIVERSITY TESTS PASSED!")

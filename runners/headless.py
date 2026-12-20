@@ -16,7 +16,6 @@ from systems.state_manager import (
     load_or_initialize_state,
     resolve_lineage_seed,
     generate_validation_seeds,
-    generate_vault_guard_seeds,
     append_benchmark_log,
 )
 from systems.simulator import WormEnvironment
@@ -63,7 +62,6 @@ if args.screen_seeds is not None:
 
 LINEAGE_SEED = resolve_lineage_seed(TARGET_TIER, explicit_seed=args.seed, species_path=args.species)
 VALIDATION_SEEDS = generate_validation_seeds(LINEAGE_SEED, TARGET_TIER, count=args.benchmark_lives)
-VAULT_GUARD_SEEDS = generate_vault_guard_seeds(LINEAGE_SEED, TARGET_TIER, count=60)
 blueprint = OrganismBlueprint(json_path=args.species, seed=LINEAGE_SEED)
 curriculum = Curriculum(blueprint=blueprint, seed=LINEAGE_SEED)
 active_tier = curriculum.get_tier(TARGET_TIER)
@@ -369,9 +367,12 @@ if __name__ == '__main__':
         evaluate_panel_fn=evaluate_panel_wrapper,
         branch_b_confirm_lives=(int(args.branch_b_lives) if args.branch_b_lives is not None else 9),
         adaptive_branch_b_lives=(args.branch_b_lives is None),
-        vault_guard_seeds=VAULT_GUARD_SEEDS,
+        vault_confirm_lives=60,
+        tournament_lives=60,
+        vault_guard_seeds=None,
         evaluate_panel_raw_fn=evaluate_panel_raw_wrapper,
         migration_interval_waves=20,
         hof_max_size=12,
+        synapse_count=blueprint.synapse_count,
     )
     engine.run()
