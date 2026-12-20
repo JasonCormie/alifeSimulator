@@ -22,9 +22,16 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 from models.organism import OrganismBlueprint
+from models.environment import EnvironmentBlueprint
 from core.curriculum import Curriculum
-from core.genetics import seed_limbic_predator_tracts, _get_limbic_and_intero_node_sets, mutate_dna
+from core.genetics import (
+    seed_limbic_predator_tracts,
+    _get_limbic_and_intero_node_sets,
+    mutate_dna,
+    randomize_new_tier_nodes,
+)
 from systems import state_manager
+from systems.simulator import WormEnvironment
 
 
 def _check_headless_lock(force=False):
@@ -120,6 +127,7 @@ def main():
     parser.add_argument("--no-reanchor-islands", action="store_true", help="Keep current island DNAs untouched (only seed Vault)")
     parser.add_argument("--from-backup", type=str, default=None, help="Restore Vault weights/score/seed from a specific backup .npz before reseeding (Option A recovery)")
     parser.add_argument("--diversify-islands", action="store_true", help="Seed I1/I2/I3 with standard/macro/wasteland perturbations instead of identical clones")
+    parser.add_argument("--clean-from-prev-tier", action="store_true", help="Cleanly initialize Tier T Gen 1 from champions/tier_{T-1}_best.npz (backups existing Tier T files)")
     parser.add_argument("--force", action="store_true", help="Proceed even if headless.lock is held")
     args = parser.parse_args()
 
@@ -127,9 +135,204 @@ def main():
         sys.exit(1)
 
     champions_dir = os.path.join(ROOT_DIR, "champions")
+    history_dir = os.path.join(ROOT_DIR, "history")
     npz_path = os.path.join(champions_dir, f"tier_{args.tier}_best.npz")
     pkl_path = os.path.join(champions_dir, f"tier_{args.tier}_state.pkl")
     dot_path = os.path.join(champions_dir, f"tier_{args.tier}_lineage.dot")
+
+    if args.clean_from_prev_tier:
+        if args.tier < 1:
+            print("❌ --clean-from-prev-tier requires --tier >= 1")
+            sys.exit(1)
+        prev_npz = os.path.join(champions_dir, f"tier_{args.tier - 1}_best.npz")
+        if not os.path.exists(prev_npz):
+            print(f"❌ Previous-tier champion archive not found: {prev_npz}")
+            sys.exit(1)
+        prev_data = np.load(prev_npz, allow_pickle=True)
+        seed = int(args.seed) if args.seed is not None else (
+            int(prev_data["seed"]) if "seed" in prev_data.files else state_manager.resolve_lineage_seed(args.tier, species_path=args.species)
+        )
+        prev_dna = np.array(prev_data["weights"], dtype=np.float64)
+        blueprint = OrganismBlueprint(os.path.join(ROOT_DIR, args.species), seed=seed)
+        curriculum = Curriculum(blueprint, seed=seed)
+        active_tier = curriculum.get_tier(args.tier)
+        lsets = _get_limbic_and_intero_node_sets(blueprint)
+
+        clean_dna = randomize_new_tier_nodes(prev_dna, args.tier, blueprint, curriculum, seed=seed)
+        N = blueprint.num_neurons
+        num_syn = N * N
+        before_mat = prev_dna[:num_syn].reshape((N, N))
+        after_mat = clean_dna[:num_syn].reshape((N, N))
+        anc = curriculum.get_all_unlocked_nodes_up_to(args.tier - 1)
+        assert np.array_equal(before_mat[np.ix_(anc, anc)], after_mat[np.ix_(anc, anc)]), (
+            f"CRITICAL: Ancestral Tier 0..{args.tier - 1} (old -> old) synapses were modified!"
+        )
+
+        # Compute plastic synapse L1
+        allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(args.tier)
+        allowed_m = np.zeros(N, dtype=bool)
+        allowed_m[allowed_nodes] = True
+        plastic_m = np.zeros(N, dtype=bool)
+        plastic_m[active_tier.unlocked_nodes] = True
+        dist_2d = blueprint.distance_buffer.reshape((N, N))
+        is_local = (blueprint.neuron_type == 0).reshape((N, 1))
+        plastic_2d = (
+            np.outer(allowed_m, allowed_m)
+            & (blueprint.flat_anatomy_mask.reshape((N, N)) > 0.0)
+            & (~(is_local & (dist_2d > blueprint.r_max)))
+            & (plastic_m[:, None] | plastic_m[None, :])
+        )
+        if hasattr(blueprint, "idx_eye_l") and 0 <= blueprint.idx_eye_l < N:
+            plastic_2d[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = False
+        if hasattr(blueprint, "idx_eye_r") and 0 <= blueprint.idx_eye_r < N:
+            plastic_2d[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = False
+        plastic_l1 = float(np.sum(np.abs(after_mat[plastic_2d])))
+
+        # Report limbic scaffold counts
+        amy_only_l = lsets['amy_l'] - lsets['bla_l'] - lsets['cea_l']
+        amy_only_r = lsets['amy_r'] - lsets['bla_r'] - lsets['cea_r']
+        paths = [
+            ("SMELL_BIRD_L -> BLA_L", lsets['smell_bird_l'], lsets['bla_l']),
+            ("SMELL_BIRD_R -> BLA_R", lsets['smell_bird_r'], lsets['bla_r']),
+            ("mSC_L -> BLA_L",        lsets['msc_l'],        lsets['bla_l']),
+            ("mSC_R -> BLA_R",        lsets['msc_r'],        lsets['bla_r']),
+            ("BLA_L -> CEA_L",        lsets['bla_l'],        lsets['cea_l']),
+            ("BLA_R -> CEA_R",        lsets['bla_r'],        lsets['cea_r']),
+            ("BLA_L -> AMY_L",        lsets['bla_l'],        amy_only_l),
+            ("BLA_R -> AMY_R",        lsets['bla_r'],        amy_only_r),
+            ("AMY_L -> CEA_L",        amy_only_l,            lsets['cea_l']),
+            ("AMY_R -> CEA_R",        amy_only_r,            lsets['cea_r']),
+        ]
+        print(f"\n🧬 Clean Tier {args.tier} Init from {os.path.basename(prev_npz)} (Seed {seed}):")
+        for label, s_set, d_set in paths:
+            print(f"   {label:22s}: {_count_path(before_mat, s_set, d_set):4d} -> {_count_path(after_mat, s_set, d_set):4d} nonzero")
+        print(f"   Total nonzero synapses : {int(np.count_nonzero(before_mat))} -> {int(np.count_nonzero(after_mat))}")
+        print(f"   New plastic L1 norm    : {plastic_l1:.2f}")
+        print(f"   Ancestral Tier 0..{args.tier - 1} old->old delta: 0 synapses modified (verified bit-exact)")
+
+        # Evaluate 15-seed CRN baseline score
+        eval_seeds = state_manager.generate_validation_seeds(seed, args.tier, count=15)
+        env_bp = EnvironmentBlueprint(width=900.0, height=800.0, num_foods=25, num_birds=active_tier.num_birds)
+        env = WormEnvironment(clean_dna, blueprint, curriculum, starting_yolk=active_tier.starting_yolk, env_blueprint=env_bp, curriculum_tier=args.tier)
+        base_scores = []
+        base_eggs = 0
+        for s_ev in eval_seeds:
+            env.reset(dna=clean_dna, starting_yolk=active_tier.starting_yolk, curriculum_tier=args.tier, life_seed=int(s_ev))
+            base_scores.append(int(env.evaluate_life(diag_logger=None)))
+            base_eggs += int(getattr(env, "last_matured_eggs_count", 0))
+        base_scores_sorted = sorted(base_scores)
+        init_score = int(round(float(np.mean(base_scores_sorted[1:-1])))) if len(base_scores_sorted) > 4 else int(round(float(np.mean(base_scores_sorted))))
+        print(f"   Initial 15-seed CRN baseline: {init_score} (eggs={base_eggs}/15 lives, min={base_scores_sorted[0]}, max={base_scores_sorted[-1]})")
+
+        if args.dry_run:
+            print("\n🔍 Dry-run complete; no files were modified.")
+            return
+
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        for path in (npz_path, pkl_path, dot_path):
+            if os.path.exists(path):
+                bak = f"{path}.pre_3pillar_{stamp}.bak"
+                shutil.copy2(path, bak)
+                print(f"💾 Backed up {os.path.basename(path)} -> {os.path.basename(bak)}")
+        if os.path.isdir(history_dir):
+            for fname in sorted(os.listdir(history_dir)):
+                if f"tier_{args.tier}" in fname and fname.endswith(".csv"):
+                    src_csv = os.path.join(history_dir, fname)
+                    bak_csv = f"{src_csv}.pre_3pillar_{stamp}.bak"
+                    shutil.move(src_csv, bak_csv)
+                    print(f"💾 Archived {fname} -> {os.path.basename(bak_csv)}")
+
+        tmp_npz = npz_path + ".tmp.npz"
+        np.savez(tmp_npz, weights=clean_dna, time=init_score, seed=seed)
+        os.replace(tmp_npz, npz_path)
+        print(f"✅ Wrote clean {npz_path}")
+
+        # Build 4 fresh Gen 1 islands
+        dot_nodes = []
+        dot_edges = []
+        root_id = f"clean_root_t{args.tier}_g1"
+        dot_nodes.append(
+            f'"{root_id}" [shape=box, label="CLEAN T{args.tier} SEED (from T{args.tier-1})\\nGen 1 | Score {init_score}", fillcolor="gold", penwidth=2.0];'
+        )
+        island_specs = [
+            (0, "elite", None, 1.00, "lightgreen"),
+            (1, "branch_a", "standard", 0.95, "lightskyblue"),
+            (2, "branch_b", "macro", 0.90, "khaki"),
+            (3, "wasteland", "wasteland", 0.75, "plum"),
+        ]
+        islands = []
+        for idx, role, scale, tgt_mult, fill in island_specs:
+            if scale is None or (not args.diversify_islands and role != "wasteland"):
+                isl_dna = clean_dna.copy()
+            else:
+                isl_dna = mutate_dna(clean_dna, blueprint, curriculum, args.tier, scale=scale)
+            isl_tgt = max(200, int(round(init_score * tgt_mult)))
+            isl_best = isl_tgt if role != "wasteland" else 0
+            nid = f"i{idx}_seed_1"
+            dot_nodes.append(f'"{nid}" [shape=box, label="I{idx}:{role.upper()} Seed\\nGen 1 | Target {isl_tgt}", fillcolor="{fill}"];')
+            dot_edges.append(f'"{root_id}" -> "{nid}" [label="seed", style=dashed, color="gray40"];')
+            anc_stack = [] if role == "wasteland" else [(isl_dna.copy(), nid, 0.0, isl_tgt, isl_best, 0)]
+            isl_l1 = float(np.sum(np.abs(isl_dna[:num_syn].reshape((N, N))[plastic_2d])))
+            islands.append({
+                "id": idx,
+                "role": role,
+                "dna": isl_dna,
+                "local_target_score": isl_tgt,
+                "local_best_score": isl_best,
+                "peak_target_since_rollback": isl_tgt,
+                "drift_steps_since_anchor": 0,
+                "stagnation_counter": 0.0,
+                "rollback_count": 0,
+                "age": 0,
+                "node_id": nid,
+                "lineage_total": 0.0,
+                "lineage_count": 0,
+                "dieoff_strikes": 0,
+                "ancestry_stack": anc_stack,
+                "anchor_dna": isl_dna.copy(),
+                "accepts_since_anchor": 0,
+                "gens_since_anchor": 0,
+                "turrigiano_counter": 0,
+                "anchor_plastic_l1": isl_l1,
+            })
+
+        elite = islands[0]
+        state = {
+            "generation": 1,
+            "local_target_score": int(elite["local_target_score"]),
+            "local_best_score": int(elite["local_best_score"]),
+            "best_score": int(init_score),
+            "absolute_ceiling_score": int(init_score),
+            "absolute_best_dna": clean_dna.copy(),
+            "active_dna": clean_dna.copy(),
+            "doom_counter": 0,
+            "dethrone_streak": 0,
+            "island_wave_idx": 0,
+            "last_benchmark_gen": 0,
+            "stagnation_counter": 0.0,
+            "rollback_count": 0,
+            "lineage_total": 0.0,
+            "lineage_count": 0,
+            "current_node_id": elite["node_id"],
+            "ancestry_stack": list(elite["ancestry_stack"]),
+            "dot_nodes": dot_nodes,
+            "dot_edges": dot_edges,
+            "islands": islands,
+            "hof_archive": [{
+                "dna": clean_dna.copy(),
+                "node_id": elite["node_id"],
+                "score": int(init_score),
+                "gen": 1,
+            }],
+        }
+        tmp_pkl = pkl_path + ".tmp"
+        with open(tmp_pkl, "wb") as f:
+            pickle.dump(state, f)
+        os.replace(tmp_pkl, pkl_path)
+        print(f"✅ Wrote clean {pkl_path}")
+        state_manager._write_lineage_dot(dot_path, dot_nodes, dot_edges, islands=islands)
+        print(f"✅ Regenerated {dot_path}")
+        return
     source_npz_path = args.from_backup if args.from_backup else npz_path
     if not os.path.exists(source_npz_path):
         print(f"❌ Champion archive not found: {source_npz_path}")

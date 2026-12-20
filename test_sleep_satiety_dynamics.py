@@ -957,11 +957,12 @@ def test_headless_vs_gui_oviposition_and_leptin_parity():
 
     # 3. Sustained surplus with SATED input drives leptin from 0.50 -> >= 0.60 within 200 frames
     e_dyn = WormEnvironment(dna, bp, curr, 5000.0, env_bp, curriculum_tier=4)
-    e_dyn.reset(dna=dna, starting_yolk=5000.0, curriculum_tier=4, life_seed=4242)
+    init_yolk_dyn = 0.83 * e_dyn.max_stomach
+    e_dyn.reset(dna=dna, starting_yolk=init_yolk_dyn, curriculum_tier=4, life_seed=4242)
     e_dyn.frames_lived = 250
     e_dyn.egg_cooldown = 0
     for _ in range(250):
-        e_dyn.stomach[0] = 5200.0
+        e_dyn.stomach[0] = 0.867 * e_dyn.max_stomach
         dead, _, _, _ = e_dyn.step(fast_mode=True)
         if e_dyn.eggs_laid_total > 0 or dead:
             break

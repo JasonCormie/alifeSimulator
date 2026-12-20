@@ -434,7 +434,8 @@ def calculate_olfactory_signals(
     targets_x, targets_y, targets_active,
     sensor_nodes, sensor_angles, sensor_radii,
     smell_falloff, inputs,
-    wind_x=0.0, wind_y=0.0, frames_lived=0
+    wind_x=0.0, wind_y=0.0, frames_lived=0,
+    raw_out=None
 ):
     """
     Dual-Regime Mammalian Olfactory Model (Boundary-Layer Stereo + Wind-Advected Plumes):
@@ -457,6 +458,9 @@ def calculate_olfactory_signals(
     wind_cap = min(1.0, wind_mag) if has_wind else 0.0
 
     raw_smell = np.zeros(num_sensors, dtype=np.float64)
+    if raw_out is not None:
+        for s in range(len(raw_out)):
+            raw_out[s] = 0.0
     total_raw = 0.0
     valid_count = 0
 
@@ -507,6 +511,8 @@ def calculate_olfactory_signals(
                     s_sum += (base_intensity * directional_mult)
 
         raw_smell[s] = s_sum
+        if raw_out is not None and s < len(raw_out):
+            raw_out[s] = s_sum
         total_raw += s_sum
 
     if valid_count == 0 or total_raw < 1e-6:
@@ -581,7 +587,9 @@ def physics_step(
     physio_dna,
     wind_x=0.0,
     wind_y=0.0,
-    rng_state=None
+    rng_state=None,
+    food_yield=500.0,
+    raw_bird_odor=None
 ):
     p_smell_falloff = env_params[0]
     p_eat_dist      = env_params[1]
@@ -760,7 +768,7 @@ def physics_step(
 
                     if can_eat:
                         foods_active[f] = False
-                        stomach[0] = min(max_stomach, stomach[0] + 500.0)
+                        stomach[0] = min(max_stomach, stomach[0] + food_yield)
                 
                         # Respawn food in active donut area
                         if rng_state is not None:
@@ -780,7 +788,7 @@ def physics_step(
     # 6. MULTISENSORY OLFACTION, THERMAL & TACTILE PIPELINES
     # =======================================================
     calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, foods_x, foods_y, foods_active, food_sensor_nodes, food_sensor_angles, food_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived)
-    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, birds_x, birds_y, birds_active, bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived)
+    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, birds_x, birds_y, birds_active, bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived, raw_bird_odor)
     calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, bots_x, bots_y, bots_active, bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived)
 
     ambient_temp = calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude)

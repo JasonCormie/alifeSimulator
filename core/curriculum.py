@@ -19,7 +19,10 @@ class CurriculumTier:
         base_patience=None, 
         hero_threshold=6000, 
         starting_yolk=None,
-        wind_strength=0.0
+        wind_strength=0.0,
+        max_stomach=None,
+        food_yield=None,
+        egg_cost=None,
     ):
         self.tier_id = tier_id
         self.name = name
@@ -34,6 +37,11 @@ class CurriculumTier:
         self.hero_threshold = hero_threshold
         self.starting_yolk = starting_yolk
         self.wind_strength = float(wind_strength)
+        self.max_stomach = float(max_stomach) if max_stomach is not None else None
+        self.food_yield = float(food_yield) if food_yield is not None else None
+        self.egg_cost = float(egg_cost) if egg_cost is not None else None
+        self.connectome_ratio_u = 1.0
+        self.radius_ratio_r = 1.0
 
         # Topology scaling telemetry (populated by Curriculum._compute_scaled_tier_parameters)
         self.active_nodes_count = 0
@@ -418,7 +426,8 @@ class Curriculum:
 
         bp = self.blueprint
         N = max(1, int(getattr(bp, "num_neurons", 1)))
-        max_stomach = float(getattr(bp, "max_stomach", 6000.0))
+        base_max_stomach = float(getattr(bp, "max_stomach", 6000.0))
+        max_stomach = base_max_stomach
 
         # Construct valid anatomical synapse matrix (BBB mask + Grey Matter r_max cutoff)
         valid = None
@@ -445,6 +454,7 @@ class Curriculum:
         prev_nodes_count = 0
         prev_valid_syn = 0
         s0_new = None
+        n0_nodes = None
 
         for t_id in sorted_tier_ids:
             tier = self.tiers[t_id]
@@ -452,6 +462,8 @@ class Curriculum:
             all_u = sorted(set(cumulative_nodes))
             active_nodes_count = len(all_u)
             new_nodes_count = max(0, active_nodes_count - prev_nodes_count)
+            if n0_nodes is None:
+                n0_nodes = float(max(1, active_nodes_count))
 
             if valid is not None and active_nodes_count > 0:
                 idx_arr = np.asarray(all_u, dtype=np.int64)
@@ -490,6 +502,18 @@ class Curriculum:
                 yolk_floor = min(800.0, yolk_cap)
                 bounded_yolk = min(yolk_cap, max(yolk_floor, raw_yolk))
                 tier.starting_yolk = float(round(bounded_yolk / 50.0) * 50.0)
+
+            # Allometric foraging/bioenergetic scaling (preserves starting_yolk invariant above)
+            u_ratio = max(1.0, float(active_nodes_count) / max(1.0, n0_nodes))
+            r_ratio = max(1.0, float(tier.spawn_radius if tier.spawn_radius is not None else 600.0) / 225.0)
+            tier.connectome_ratio_u = float(u_ratio)
+            tier.radius_ratio_r = float(r_ratio)
+            if tier.max_stomach is None:
+                tier.max_stomach = float(round(base_max_stomach * (u_ratio ** 0.18) * (r_ratio ** 0.15), 1))
+            if tier.food_yield is None:
+                tier.food_yield = float(round(500.0 * (u_ratio ** 0.15) * (r_ratio ** 0.65), 1))
+            if tier.egg_cost is None:
+                tier.egg_cost = float(round(0.30 * base_max_stomach * (u_ratio ** 0.20), 1))
 
             prev_nodes_count = active_nodes_count
             prev_valid_syn = tot_valid_syn

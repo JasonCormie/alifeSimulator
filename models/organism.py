@@ -903,6 +903,47 @@ class OrganismBlueprint:
         self.bots_sensor_angles = np.array(bots_angles, dtype=np.float64)
         self.bots_sensor_radii = np.array(bots_radii, dtype=np.float64)
 
+        # Regional Resting Metabolic Weights (rho_r) for compartmental neuroenergetics:
+        # 1.00: Motor / CPG / Brainstem / Purkinje / DCN / Renshaw
+        # 0.40: Associative / Limbic / Habenula / Dentate Gyrus
+        # 0.20: Cerebellar Granule / UBC
+        # 0.75: Default (sensory, thalamic, basal, cortical relay)
+        self.node_metab_weight = np.full(self.num_neurons, 0.75, dtype=np.float64)
+        assoc_prefixes = (
+            "CORE1", "CORE2", "CORE3", "GEN1", "GEN4",
+            "SOMA1", "SOMA2", "VISUAL_CORTEX", "AMYGDALA", "HABENULA",
+        )
+        granule_prefixes = ("CB_GRANULAR", "CB_VERMIS_GRANULAR")
+        motor_prefixes = (
+            "OUT_", "PULSE", "CORE4", "SPINAL_REFLEX",
+            "CB_NUCLEI", "CB_VERMIS_NUCLEI", "CB_PURKINJE",
+            "CB_VERMIS_PLCB4", "CB_VERMIS_ALDOC",
+        )
+        for dom_name, dom_nodes in self.named_domains.items():
+            du = dom_name.upper()
+            if du.startswith(assoc_prefixes):
+                w_dom = 0.40
+            elif du.startswith(granule_prefixes):
+                w_dom = 0.20
+            elif du.startswith(motor_prefixes):
+                w_dom = 1.00
+            else:
+                continue
+            for n_idx in dom_nodes:
+                if 0 <= n_idx < self.num_neurons:
+                    self.node_metab_weight[n_idx] = w_dom
+        for n_idx in range(self.num_neurons):
+            b_type = int(self.node_biophysics_type[n_idx])
+            if b_type in (3, 4, 9):
+                self.node_metab_weight[n_idx] = 0.40
+            elif b_type == 10:
+                self.node_metab_weight[n_idx] = 0.20
+            elif b_type in (5, 11, 12, 13):
+                self.node_metab_weight[n_idx] = 1.00
+        for n_idx in self.motor_nodes:
+            if 0 <= n_idx < self.num_neurons:
+                self.node_metab_weight[n_idx] = 1.00
+
     def resolve_node_id(self, val):
         """Resolves an anatomical node label (e.g. 'OUT_L_1') or integer index to a valid neuron index."""
         if isinstance(val, (int, np.integer)):

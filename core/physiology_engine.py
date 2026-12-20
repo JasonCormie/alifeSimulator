@@ -880,7 +880,14 @@ def brain_step(
     idx_lhb_lateral_r=-1,
     idx_lhb_medial_r=-1,
     spinal_domain_mask=None,
-    rng_state=None
+    rng_state=None,
+    node_metab_weight=None,
+    node_synaptic_maturity=None,
+    connectome_ratio_u=1.0,
+    raw_bird_odor=None,
+    bird_sensor_nodes=None,
+    bird_odor_state=None,
+    domain_metab_state=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -2123,7 +2130,132 @@ def brain_step(
 
     # ====================================================================
     # 2.5 THE AMYGDALA CONFLICT (Norepinephrine vs. Serotonin)
+    #     + MODULE A: Pre-Hill Kairomone Habituation & Phasic Coincidence
+    #     + MODULE B: Threat-Recession Early Release & Resettable Refractory
+    #     + MODULE C: Energy-Urgency Hill (n=4) Veto
     # ====================================================================
+    has_bird_odor_state = (bird_odor_state is not None and len(bird_odor_state) >= 16)
+    bo_i_surge = 0.0
+    bo_novel_side = False
+    bo_t_rec = 0.0
+    bo_b_bar = 0.0
+    if has_bird_odor_state and (not is_asleep):
+        bo_x_l = bird_odor_state[0]
+        bo_x_r = bird_odor_state[1]
+        if bo_x_l <= 0.0:
+            bo_x_l = 1.0
+        if bo_x_r <= 0.0:
+            bo_x_r = 1.0
+        bo_cs_l = bird_odor_state[2]
+        bo_cs_r = bird_odor_state[3]
+        bo_cf_l = bird_odor_state[4]
+        bo_cf_r = bird_odor_state[5]
+        bo_csa_l = bird_odor_state[6]
+        bo_csa_r = bird_odor_state[7]
+        bo_prev_raw = bird_odor_state[8]
+        bo_b_bar = bird_odor_state[9]
+        bo_prev_vis = bird_odor_state[10]
+        bo_t_rec = bird_odor_state[11]
+        bo_dtheta = bird_odor_state[13]
+        bo_last_side = bird_odor_state[14]
+
+        c_l = 0.0
+        c_r = 0.0
+        if raw_bird_odor is not None and len(raw_bird_odor) >= 2:
+            c_l = max(0.0, raw_bird_odor[0])
+            c_r = max(0.0, raw_bird_odor[1])
+        elif raw_bird_odor is not None and len(raw_bird_odor) == 1:
+            c_l = max(0.0, raw_bird_odor[0])
+            c_r = c_l
+
+        # mGluRIII presynaptic depression (tau_rec = 2400, k_dep = 0.001, clamped [0.20, 1.0])
+        bo_x_l = max(0.20, min(1.0, bo_x_l + ((1.0 - bo_x_l) / 2400.0) - (0.001 * bo_x_l * c_l)))
+        bo_x_r = max(0.20, min(1.0, bo_x_r + ((1.0 - bo_x_r) / 2400.0) - (0.001 * bo_x_r * c_r)))
+
+        # Slow raw baseline EMA (alpha_s = 0.0111) & adapted bilateral odor
+        alpha_s = 0.0111
+        alpha_f = 0.1535
+        bo_cs_l += alpha_s * (c_l - bo_cs_l)
+        bo_cs_r += alpha_s * (c_r - bo_cs_r)
+        c_adap_l = (bo_x_l * c_l) / (0.20 + (0.80 * bo_cs_l))
+        c_adap_r = (bo_x_r * c_r) / (0.20 + (0.80 * bo_cs_r))
+
+        if (c_l + c_r) > 1e-9 and bird_sensor_nodes is not None:
+            if len(bird_sensor_nodes) >= 1 and 0 <= bird_sensor_nodes[0] < num_neurons:
+                inputs[bird_sensor_nodes[0]] = min(1.0, c_adap_l)
+            if len(bird_sensor_nodes) >= 2 and 0 <= bird_sensor_nodes[1] < num_neurons:
+                inputs[bird_sensor_nodes[1]] = min(1.0, c_adap_r)
+
+        # Dual-EMA band-pass filter on adapted odor
+        bo_cf_l += alpha_f * (c_adap_l - bo_cf_l)
+        bo_cf_r += alpha_f * (c_adap_r - bo_cf_r)
+        bo_csa_l += alpha_s * (c_adap_l - bo_csa_l)
+        bo_csa_r += alpha_s * (c_adap_r - bo_csa_r)
+        i_o_l = max(0.0, bo_cf_l - bo_csa_l)
+        i_o_r = max(0.0, bo_cf_r - bo_csa_r)
+
+        # Unadapted boundary-layer surge bypass
+        c_raw_max = max(c_l, c_r)
+        d_c_raw = c_raw_max - bo_prev_raw
+        if c_raw_max > 0.65 and d_c_raw > 0.02:
+            bo_i_surge = min(1.0, ((c_raw_max - 0.65) * 2.5) + (d_c_raw * 6.0))
+        elif d_c_raw > 0.06:
+            bo_i_surge = min(1.0, d_c_raw * 5.0)
+
+        # Ambient background risk EMA (tau = 1800)
+        bo_b_bar += (min(1.0, c_raw_max) - bo_b_bar) / 1800.0
+
+        # Tectal visual looming proxy
+        i_vis = min(1.0, lc_tect_int * 2.0) if lc_tect_int > 0.02 else 0.0
+        di_vis = i_vis - bo_prev_vis
+
+        c_slow_max = max(bo_cs_l, bo_cs_r)
+        surge_l = bo_i_surge if c_l >= c_r else 0.0
+        surge_r = bo_i_surge if c_r >= c_l else 0.0
+        d_bla_l = max(0.0, i_o_l + surge_l + (0.35 * i_vis) - (0.25 * c_slow_max))
+        d_bla_r = max(0.0, i_o_r + surge_r + (0.35 * i_vis) - (0.25 * c_slow_max))
+        d_bla = max(d_bla_l, d_bla_r)
+
+        if d_bla_l > 0.02 and 0 <= idx_amygdala_bla < num_neurons:
+            v_l = min(1.0, d_bla_l)
+            if v_l > inputs[idx_amygdala_bla]:
+                inputs[idx_amygdala_bla] = v_l
+        if d_bla_r > 0.02 and 0 <= idx_amygdala_bla_r < num_neurons:
+            v_r = min(1.0, d_bla_r)
+            if v_r > inputs[idx_amygdala_bla_r]:
+                inputs[idx_amygdala_bla_r] = v_r
+
+        # Threat recession timer
+        if d_c_raw <= 0.0 and di_vis <= 0.0 and bo_i_surge <= 0.0 and d_bla < 0.05:
+            bo_t_rec += 1.0
+        else:
+            bo_t_rec = 0.0
+
+        # Azimuth side-shift detection & relative refractory bump decay (tau = 45 -> *0.9780)
+        cur_side = -1.0 if (i_o_l > (i_o_r + 0.02)) else (1.0 if (i_o_r > (i_o_l + 0.02)) else bo_last_side)
+        if cur_side != 0.0 and bo_last_side != 0.0 and cur_side != bo_last_side and d_bla > 0.08:
+            bo_novel_side = True
+        if bo_i_surge > 0.0 or bo_novel_side:
+            bo_dtheta = 0.0
+        else:
+            bo_dtheta *= 0.9780
+
+        bird_odor_state[0] = bo_x_l
+        bird_odor_state[1] = bo_x_r
+        bird_odor_state[2] = bo_cs_l
+        bird_odor_state[3] = bo_cs_r
+        bird_odor_state[4] = bo_cf_l
+        bird_odor_state[5] = bo_cf_r
+        bird_odor_state[6] = bo_csa_l
+        bird_odor_state[7] = bo_csa_r
+        bird_odor_state[8] = c_raw_max
+        bird_odor_state[9] = bo_b_bar
+        bird_odor_state[10] = i_vis
+        bird_odor_state[11] = bo_t_rec
+        bird_odor_state[13] = bo_dtheta
+        bird_odor_state[14] = cur_side
+        bird_odor_state[15] = d_bla
+
     cea_activity = 0.0
     if 0 <= idx_amygdala_cea < num_neurons:
         cea_activity = max(activations[idx_amygdala_cea], inputs[idx_amygdala_cea])
@@ -2132,8 +2264,13 @@ def brain_step(
 
     base_threat = max(cea_activity, pain_signal)
     hunger_level = float(activations[idx_hunger_hypothalamus]) if idx_hunger_hypothalamus >= 0 else 0.0
-    hunger_inhibition = float(hunger_level * hunger_veto_strength)
+    stomach_ratio_e = max(0.0, min(1.0, stomach[0] / max(1.0, max_stomach_val)))
+    h_urg = 1.0 - stomach_ratio_e
+    h4 = h_urg * h_urg * h_urg * h_urg
+    v_energy = (h4 / (h4 + 0.26873856)) * 1.26873856
+    hunger_inhibition = float(((0.45 * hunger_level) + (0.55 * v_energy)) * hunger_veto_strength)
     effective_threat = max(0.0, base_threat - hunger_inhibition)
+    max_bout_ticks = (75.0 * (1.0 - v_energy)) + (12.0 * v_energy)
 
     # Social Buffering via Oxytocin:
     # Conspecific presence / oxytocin volume bath attenuates perceived threat bilaterally in amygdala
@@ -2198,30 +2335,78 @@ def brain_step(
         bout_t = max(0.0, lc_state[11])
         refrac_t = max(0.0, lc_state[12])
         last_thr = max(0.0, lc_state[13])
-        if is_asleep or frames_lived < int(emb_dur):
-            lpgi_freeze_active = False
-            bout_t = max(0.0, bout_t - 2.0)
-            refrac_t = max(0.0, refrac_t - 1.0)
-        else:
-            if refrac_t > 0.0:
-                refrac_t = max(0.0, refrac_t - 1.0)
-                if fear_triggered and (max_perceived_threat >= last_thr + 0.25) and (not is_circa_strike):
-                    refrac_t = 0.0
-            if is_circa_strike or (not freeze_sustained):
+        if has_bird_odor_state:
+            freeze_init_thresh = min(0.95, fear_threshold + (0.45 * v_energy) + (0.15 * max(0.0, bo_b_bar - 0.50)) + bird_odor_state[13])
+            p_trace = max(0.0, bird_odor_state[12])
+            if (max_perceived_threat > freeze_init_thresh) and (bo_t_rec < 12.0):
+                if max_perceived_threat > p_trace:
+                    p_trace = min(1.0, max_perceived_threat)
+            if was_frozen and (bo_t_rec < 12.0) and (cea_crh_trace > p_trace):
+                p_trace = min(1.0, cea_crh_trace)
+            if bo_t_rec >= 12.0:
+                p_trace *= 0.65
+            else:
+                p_trace *= 0.9835
+            bo_freeze_init = (max_perceived_threat > freeze_init_thresh)
+            bo_freeze_sustained = bo_freeze_init or (was_frozen and p_trace > 0.30 and bo_t_rec < 12.0)
+
+            if is_asleep or frames_lived < int(emb_dur):
                 lpgi_freeze_active = False
-                if bout_t > 0.0:
-                    bout_t = max(0.0, bout_t - 2.0)
-            elif refrac_t <= 0.0:
-                if bout_t < 75.0:
-                    lpgi_freeze_active = True
-                    bout_t += 1.0
-                    if max_perceived_threat > last_thr:
-                        last_thr = max_perceived_threat
-                else:
-                    # 75-frame bout cap -> 120-frame anti-helplessness habituation refractory
+                bout_t = max(0.0, bout_t - 2.0)
+                refrac_t = max(0.0, refrac_t - 1.0)
+            else:
+                if refrac_t > 0.0:
+                    refrac_t = max(0.0, refrac_t - 1.0)
+                    if (bo_i_surge > 0.0 or bo_novel_side or (bo_freeze_init and max_perceived_threat >= last_thr + 0.25)) and (not is_circa_strike):
+                        refrac_t = 0.0
+                if is_circa_strike or (not bo_freeze_sustained):
+                    if was_frozen and (bo_t_rec >= 12.0):
+                        lpgi_freeze_active = False
+                        bout_t = 0.0
+                        refrac_t = 9.0
+                        bird_odor_state[13] = 0.25
+                    else:
+                        lpgi_freeze_active = False
+                        if bout_t > 0.0:
+                            bout_t = max(0.0, bout_t - 2.0)
+                elif refrac_t <= 0.0:
+                    if bout_t < max_bout_ticks:
+                        lpgi_freeze_active = True
+                        bout_t += 1.0
+                        if max_perceived_threat > last_thr:
+                            last_thr = max_perceived_threat
+                    else:
+                        # Energy-scaled bout cap -> 9f hard refractory + 45f decaying threshold bump
+                        lpgi_freeze_active = False
+                        bout_t = 0.0
+                        refrac_t = 9.0
+                        bird_odor_state[13] = 0.25
+            bird_odor_state[12] = p_trace
+        else:
+            if is_asleep or frames_lived < int(emb_dur):
+                lpgi_freeze_active = False
+                bout_t = max(0.0, bout_t - 2.0)
+                refrac_t = max(0.0, refrac_t - 1.0)
+            else:
+                if refrac_t > 0.0:
+                    refrac_t = max(0.0, refrac_t - 1.0)
+                    if fear_triggered and (max_perceived_threat >= last_thr + 0.25) and (not is_circa_strike):
+                        refrac_t = 0.0
+                if is_circa_strike or (not freeze_sustained):
                     lpgi_freeze_active = False
-                    bout_t = 0.0
-                    refrac_t = 120.0
+                    if bout_t > 0.0:
+                        bout_t = max(0.0, bout_t - 2.0)
+                elif refrac_t <= 0.0:
+                    if bout_t < 75.0:
+                        lpgi_freeze_active = True
+                        bout_t += 1.0
+                        if max_perceived_threat > last_thr:
+                            last_thr = max_perceived_threat
+                    else:
+                        # 75-frame bout cap -> 120-frame anti-helplessness habituation refractory
+                        lpgi_freeze_active = False
+                        bout_t = 0.0
+                        refrac_t = 120.0
         lc_state[10] = 1.0 if lpgi_freeze_active else 0.0
         lc_state[11] = bout_t
         lc_state[12] = refrac_t
@@ -2420,6 +2605,47 @@ def brain_step(
     new_ht_lat_cnt = 0
     new_ht_med_sum = 0.0
     new_ht_med_cnt = 0
+
+    # Precompute 3 Endogenous Domain Metabolic Brakes (Loop 1 Divisive Norm, Loop 2 A1R, Loop 3 K_ATP)
+    has_metab_brakes = (domain_metab_state is not None and len(domain_metab_state) >= num_domains)
+    dom_div_norm = np.ones(num_domains, dtype=np.float64)
+    dom_a1_metab_att = np.ones(num_domains, dtype=np.float64)
+    dom_k_atp_shift = np.zeros(num_domains, dtype=np.float64)
+    is_photo_domain = np.zeros(num_domains, dtype=np.bool_)
+    if has_metab_brakes:
+        k_atp_base = 1.6 / (1.0 + math.exp((1.0 - 0.55) / 0.08))
+        for d_mb in range(num_domains):
+            st_mb = domain_offsets[d_mb]
+            en_mb = domain_offsets[d_mb + 1] if (d_mb + 1) < len(domain_offsets) else len(flat_domains)
+            living_mb = 0
+            active_mb = 0
+            for k_mb in range(st_mb, en_mb):
+                n_mb = flat_domains[k_mb]
+                if 0 <= n_mb < num_neurons:
+                    if node_biophysics_type[n_mb] == 1:
+                        is_photo_domain[d_mb] = True
+                    if allowed_node_mask[n_mb] and neuron_health[n_mb] > 0.0:
+                        living_mb += 1
+                        if activations[n_mb] > 0.0:
+                            active_mb += 1
+            if (not motor_domain_mask[d_mb]) and (not is_photo_domain[d_mb]):
+                # Loop 1: Fast divisive PV+ normalization (p_act > 0.035, gamma=5.5, K=0.06)
+                if living_mb > 0:
+                    p_act_mb = float(active_mb) / float(living_mb)
+                    if p_act_mb > 0.035:
+                        exc_mb = p_act_mb - 0.035
+                        dom_div_norm[d_mb] = 1.0 + (5.5 * exc_mb / (0.06 + exc_mb))
+                # Loop 2: Cooperative Hill (n=2) presynaptic A1R brake (K=0.35)
+                a_mb = max(0.0, domain_metab_state[d_mb])
+                if a_mb > 0.0:
+                    a_sq = a_mb * a_mb
+                    dom_a1_metab_att[d_mb] = 1.0 - (a_sq / (a_sq + 0.1225))
+                # Loop 3: Astrocyte-lactate K_ATP hyperpolarizing shift (normalized to [0.05, 1.0] vs 1.5 mM baseline)
+                if domain_lactate is not None and d_mb < len(domain_lactate):
+                    l_norm = min(1.0, max(0.05, domain_lactate[d_mb] / 1.5))
+                    k_atp_raw = 1.6 / (1.0 + math.exp((l_norm - 0.55) / 0.08))
+                    if k_atp_raw > k_atp_base:
+                        dom_k_atp_shift[d_mb] = k_atp_raw - k_atp_base
 
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
@@ -2821,6 +3047,13 @@ def brain_step(
         if has_lc_state and not is_sensory and not is_motor and not is_lhb and (b_type == 0 or b_type == 3 or b_type == 4):
             lc_gain_mod = 0.72 + (0.28 * min(3.2, lc_gain_g))
             signal_in *= lc_gain_mod
+
+        # Apply 3 Endogenous Domain Metabolic Brakes (exempt motor & photoreceptor domains)
+        if has_metab_brakes and (not is_sensory) and (not is_motor) and (not is_lhb) and (not motor_domain_mask[d]) and (not is_photo_domain[d]):
+            if signal_in > 0.0:
+                signal_in /= dom_div_norm[d]
+            signal_in *= dom_a1_metab_att[d]
+            signal_in -= dom_k_atp_shift[d]
 
         # Record raw somatic driving current for population sparse coding audits
         signals_in[i] = signal_in
@@ -3554,7 +3787,40 @@ def brain_step(
                 csc_indices, csc_indptr
             )
 
-    if stomach[0] > 0.0:
+    if node_metab_weight is not None and len(node_metab_weight) >= num_neurons:
+        u_eff = max(1.0, float(connectome_ratio_u))
+        u_scale_rest = u_eff ** -0.15
+        u_scale_soma = u_eff ** 0.15
+        p_target_d = 0.60 / float(max(1, num_domains))
+        has_maturity = (node_synaptic_maturity is not None and len(node_synaptic_maturity) >= num_neurons)
+        dom_burn = np.zeros(num_domains, dtype=np.float64)
+        total_neural_burn = 0.0
+        for i_mb in range(num_neurons):
+            if allowed_node_mask[i_mb] and neuron_health[i_mb] > 0.0:
+                d_mb = node_to_domain[i_mb]
+                mat_i = node_synaptic_maturity[i_mb] if has_maturity else 1.0
+                burn_i = 0.00125 * node_metab_weight[i_mb] * u_scale_rest * mat_i
+                if next_activations[i_mb] > 0.0 and (not protected_nodes_mask[i_mb]) and node_biophysics_type[i_mb] != 1:
+                    burn_i += 0.0045
+                if 0 <= d_mb < num_domains:
+                    dom_burn[d_mb] += burn_i
+                total_neural_burn += burn_i
+        lc_phasic_arousal = lc_p_phasic if has_lc_state else 0.0
+        p_soma = (p_basal_metab * 0.64) * u_scale_soma * (1.0 + (0.08 * lc_phasic_arousal))
+        if stomach[0] > 0.0:
+            stomach[0] = max(0.0, stomach[0] - (total_neural_burn + p_soma))
+        if has_metab_brakes:
+            stomach_ratio_lac = max(0.0, min(1.0, stomach[0] / max(1.0, max_stomach_val)))
+            glc_lac = stomach_ratio_lac / (stomach_ratio_lac + 0.12)
+            for d_mb in range(num_domains):
+                excess_burn_d = max(0.0, dom_burn[d_mb] - p_target_d)
+                domain_metab_state[d_mb] = max(0.0, (0.94 * domain_metab_state[d_mb]) + (18.0 * excess_burn_d))
+                if domain_lactate is not None and d_mb < len(domain_lactate):
+                    if excess_burn_d > 0.0:
+                        domain_lactate[d_mb] = max(0.075, domain_lactate[d_mb] - (2.34 * excess_burn_d))
+                    elif domain_lactate[d_mb] < 1.5 and stomach[0] > 0.0:
+                        domain_lactate[d_mb] = min(1.5, domain_lactate[d_mb] + (0.04 * glc_lac * (1.5 - domain_lactate[d_mb])))
+    elif stomach[0] > 0.0:
         base_drain = p_basal_metab * (living_cells / float(max(1, num_neurons)))
         cognitive_load_multiplier = 1.0 + (orexin_level * 0.5)
         stomach[0] = max(0.0, stomach[0] - (base_drain * cognitive_load_multiplier))

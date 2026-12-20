@@ -874,6 +874,12 @@ def _upgrade_islands(islands, blueprint, expected_len):
         if not isinstance(isl_dna, np.ndarray) or len(isl_dna) != expected_len:
             return None
         isl_copy['dna'] = isl_dna.copy()
+        if isinstance(isl_copy.get('anchor_dna', None), np.ndarray):
+            anc_dna = _upgrade_physio_tail_if_compatible(isl_copy['anchor_dna'], blueprint, expected_len)
+            if isinstance(anc_dna, np.ndarray) and len(anc_dna) == expected_len:
+                isl_copy['anchor_dna'] = anc_dna.copy()
+            else:
+                isl_copy['anchor_dna'] = isl_dna.copy()
         if 'ancestry_stack' in isl_copy and isinstance(isl_copy['ancestry_stack'], list):
             isl_copy['ancestry_stack'] = _upgrade_stack(isl_copy['ancestry_stack'], blueprint, expected_len)
         upgraded_islands.append(isl_copy)

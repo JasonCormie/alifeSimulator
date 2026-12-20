@@ -19,7 +19,7 @@ from systems.state_manager import (
     append_benchmark_log,
 )
 from systems.simulator import WormEnvironment
-from core.genetics import generate_dna, mutate_dna, crossover_dna
+from core.genetics import generate_dna, mutate_dna, crossover_dna, apply_turrigiano_homeostasis
 from models.organism import OrganismBlueprint
 from core.curriculum import Curriculum
 from models.environment import EnvironmentBlueprint
@@ -342,6 +342,33 @@ def save_wrapper(state):
 if __name__ == '__main__':
     mp.freeze_support()
     lock = acquire_lock()
+
+    # Build current-tier valid plastic synapse mask for I1 L1 cap & Turrigiano scaling
+    _N = blueprint.num_neurons
+    _allowed = curriculum.get_all_unlocked_nodes_up_to(TARGET_TIER)
+    _allowed_mask = np.zeros(_N, dtype=bool)
+    if len(_allowed) > 0:
+        _allowed_mask[_allowed] = True
+    _plastic_node_mask = np.zeros(_N, dtype=bool)
+    if len(active_tier.unlocked_nodes) > 0:
+        _plastic_node_mask[active_tier.unlocked_nodes] = True
+    _dist_2d = blueprint.distance_buffer.reshape((_N, _N))
+    _is_local = (blueprint.neuron_type == 0).reshape((_N, 1))
+    _plastic_2d = (
+        np.outer(_allowed_mask, _allowed_mask)
+        & (blueprint.flat_anatomy_mask.reshape((_N, _N)) > 0.0)
+        & (~(_is_local & (_dist_2d > blueprint.r_max)))
+        & (_plastic_node_mask[:, None] | _plastic_node_mask[None, :])
+    )
+    if hasattr(blueprint, 'idx_eye_l') and 0 <= blueprint.idx_eye_l < _N:
+        _plastic_2d[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = False
+    if hasattr(blueprint, 'idx_eye_r') and 0 <= blueprint.idx_eye_r < _N:
+        _plastic_2d[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = False
+    plastic_synapse_mask = _plastic_2d.ravel()
+
+    def turrigiano_wrapper(dna):
+        return apply_turrigiano_homeostasis(dna, blueprint, curriculum, TARGET_TIER)
+
     effective_benchmark_interval = (
         int(args.benchmark_interval)
         if args.benchmark_interval is not None
@@ -374,5 +401,8 @@ if __name__ == '__main__':
         migration_interval_waves=20,
         hof_max_size=12,
         synapse_count=blueprint.synapse_count,
+        use_multifidelity_racing=True,
+        homeostasis_fn=turrigiano_wrapper,
+        plastic_synapse_mask=plastic_synapse_mask,
     )
     engine.run()

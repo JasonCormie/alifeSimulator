@@ -40,6 +40,47 @@ class LocalEgg:
     def progress(self):
         return max(0.0, min(1.0, 1.0 - (self.timer / self.max_timer)))
 
+@njit(fastmath=True, nogil=True)
+def refresh_synaptic_maturity_numba(
+    weights, num_neurons, allowed_node_mask, out_maturity,
+    csr_indices=None, csr_indptr=None
+):
+    """Computes per-neuron synaptic maturity M_i in [0.20, 1.0] from incident L1 weight sum."""
+    for i in range(num_neurons):
+        out_maturity[i] = 0.0
+    if csr_indices is not None and csr_indptr is not None:
+        for i in range(num_neurons):
+            if not allowed_node_mask[i]:
+                continue
+            row_off = i * num_neurons
+            st = csr_indptr[i]
+            en = csr_indptr[i + 1]
+            for ptr in range(st, en):
+                j = csr_indices[ptr]
+                if allowed_node_mask[j]:
+                    w = abs(weights[row_off + j])
+                    if w > 0.0:
+                        out_maturity[i] += w
+                        out_maturity[j] += w
+    else:
+        for i in range(num_neurons):
+            if not allowed_node_mask[i]:
+                continue
+            row_off = i * num_neurons
+            for j in range(num_neurons):
+                if allowed_node_mask[j]:
+                    w = abs(weights[row_off + j])
+                    if w > 0.0:
+                        out_maturity[i] += w
+                        out_maturity[j] += w
+    for i in range(num_neurons):
+        s = out_maturity[i]
+        if s >= 12.0:
+            out_maturity[i] = 1.0
+        else:
+            out_maturity[i] = 0.20 + (0.80 * (s / 12.0))
+
+
 # =====================================================================
 # --- 3. THE NUMBA PHYSICS ENGINE (THE "ENGINE ROOM") ---
 # =====================================================================
@@ -158,7 +199,14 @@ def fast_physics_step(
     wind_x=0.0,
     wind_y=0.0,
     rng_state=None,
-    deferred_harrowing_mask=None
+    deferred_harrowing_mask=None,
+    food_yield=500.0,
+    node_metab_weight=None,
+    node_synaptic_maturity=None,
+    connectome_ratio_u=1.0,
+    raw_bird_odor=None,
+    bird_odor_state=None,
+    domain_metab_state=None
 ):
     active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
@@ -222,7 +270,8 @@ def fast_physics_step(
         hot_sensor_indices, cold_sensor_indices, ambient_temp,
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
         bite_power, has_bite_actuator, physio_dna,
-        wind_x, wind_y, rng_state
+        wind_x, wind_y, rng_state,
+        food_yield, raw_bird_odor
     )
 
     # Kinematic forward-model validation (Realized displacement vs Command):
@@ -518,7 +567,14 @@ def fast_physics_step(
         idx_lhb_lateral_r,
         idx_lhb_medial_r,
         spinal_domain_mask,
-        rng_state
+        rng_state,
+        node_metab_weight,
+        node_synaptic_maturity,
+        connectome_ratio_u,
+        raw_bird_odor,
+        bird_sensor_nodes,
+        bird_odor_state,
+        domain_metab_state
     )
 
     if vlpo_state[0] == 1:
@@ -543,7 +599,7 @@ def fast_physics_step(
             m_tension = 0.0
         total_muscle_exertion += m_tension
 
-    MUSCLE_ATP_COST = 0.5 
+    MUSCLE_ATP_COST = 0.35 
     stomach[0] = max(0.0, stomach[0] - (total_muscle_exertion * MUSCLE_ATP_COST))
 
     is_paralyzed = True
@@ -754,7 +810,17 @@ def run_amortized_headless_kernel(
     wind_x=0.0,
     wind_y=0.0,
     rng_state=None,
-    deferred_harrowing_mask=None
+    deferred_harrowing_mask=None,
+    food_yield=500.0,
+    egg_cost=2100.0,
+    node_metab_weight=None,
+    node_synaptic_maturity=None,
+    connectome_ratio_u=1.0,
+    radius_ratio_r=1.0,
+    raw_bird_odor=None,
+    bird_odor_state=None,
+    domain_metab_state=None,
+    metab_ema_state=None
 ):
     steps_executed = 0
     is_dead = False
@@ -766,6 +832,13 @@ def run_amortized_headless_kernel(
     while steps_executed < max_steps and not is_dead:
         current_frame = frames_lived + steps_executed
         previous_hp = worm_health[0]
+        stomach_before = stomach[0]
+
+        if node_synaptic_maturity is not None and current_frame > 0 and (current_frame % 60 == 0):
+            refresh_synaptic_maturity_numba(
+                weights, num_neurons, allowed_node_mask, node_synaptic_maturity,
+                csr_indices, csr_indptr
+            )
 
         (
             is_dead, death_reason_code, meal_triggered,
@@ -865,8 +938,22 @@ def run_amortized_headless_kernel(
             spinal_domain_mask,
             wind_x,
             wind_y,
-            rng_state
+            rng_state,
+            deferred_harrowing_mask,
+            food_yield,
+            node_metab_weight,
+            node_synaptic_maturity,
+            connectome_ratio_u,
+            raw_bird_odor,
+            bird_odor_state,
+            domain_metab_state
         )
+
+        step_gain = food_yield if meal_triggered else 0.0
+        step_burn = max(0.0, stomach_before + step_gain - stomach[0])
+        if metab_ema_state is not None and len(metab_ema_state) >= 2:
+            metab_ema_state[0] = (0.995 * metab_ema_state[0]) + (0.005 * step_burn)
+            metab_ema_state[1] = (0.9978 * metab_ema_state[1]) + (0.0022 * (step_gain - step_burn))
 
         if meal_triggered:
             food_eaten_count += 1
@@ -943,16 +1030,24 @@ def run_amortized_headless_kernel(
                     csr_indices, csr_indptr, csc_indices, csc_indptr
                 )
 
-        # Oviposition (unified stomach + tonic leptin parity with step())
+        # Oviposition (Hybrid Capital-Income gate with allometric egg_cost)
         intero_unlocked = (
             (idx_sated >= 0 and allowed_node_mask[idx_sated]) or
             (idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus])
         )
         leptin_ok = (satiety_leptin is None) or (not intero_unlocked) or (satiety_leptin[0] >= 0.60)
+        capital_ok = (stomach[0] >= (0.70 * max_stomach)) and leptin_ok
+        income_ok = False
+        if metab_ema_state is not None and len(metab_ema_state) >= 2:
+            p_ema = metab_ema_state[0]
+            f_net = metab_ema_state[1]
+            dyn_thresh = min(0.75 * max_stomach, egg_cost + (2.0 * 280.0 * radius_ratio_r * p_ema))
+            leptin_inc_ok = (satiety_leptin is None) or (not intero_unlocked) or (satiety_leptin[0] >= 0.45)
+            income_ok = (stomach[0] >= dyn_thresh) and leptin_inc_ok and (f_net >= (0.05 * p_ema))
         if egg_cooldown > 0:
             egg_cooldown -= 1
-        elif current_frame >= min_maturation_age and stomach[0] >= (0.70 * max_stomach) and leptin_ok:
-            stomach[0] -= (0.35 * max_stomach)
+        elif current_frame >= min_maturation_age and (capital_ok or income_ok) and stomach[0] >= egg_cost:
+            stomach[0] -= egg_cost
             egg_cooldown = 250
             for e_idx in range(len(eggs_active)):
                 if not eggs_active[e_idx]:
@@ -1055,7 +1150,24 @@ class WormEnvironment:
         # Biochemical Astrocyte Domains
         nd = self.blueprint.num_domains
         self.num_domains = nd
-        self.max_stomach = blueprint.max_stomach
+        active_tier = self.curriculum.get_tier(self.curriculum_tier)
+        self.max_stomach = float(
+            active_tier.max_stomach
+            if getattr(active_tier, 'max_stomach', None) is not None
+            else blueprint.max_stomach
+        )
+        self.food_yield = float(
+            active_tier.food_yield
+            if getattr(active_tier, 'food_yield', None) is not None
+            else 500.0
+        )
+        self.egg_cost = float(
+            active_tier.egg_cost
+            if getattr(active_tier, 'egg_cost', None) is not None
+            else (0.35 * self.max_stomach)
+        )
+        self.connectome_ratio_u = float(getattr(active_tier, 'connectome_ratio_u', 1.0))
+        self.radius_ratio_r = float(getattr(active_tier, 'radius_ratio_r', 1.0))
         self.max_astrocyte_gaba = blueprint.max_astrocyte_gaba
         self.max_vesicle_pool = blueprint.max_vesicle_pool
         
@@ -1106,6 +1218,17 @@ class WormEnvironment:
             else self.blueprint.syncytium_adjacency.astype(np.float64).copy()
         )
         self.domain_activity = np.zeros(nd, dtype=np.float64)
+        self.domain_metab_state = np.zeros(nd, dtype=np.float64)
+        self.node_metab_weight = np.asarray(
+            getattr(blueprint, 'node_metab_weight', np.full(blueprint.num_neurons, 0.75, dtype=np.float64)),
+            dtype=np.float64
+        )
+        self.node_synaptic_maturity = np.ones(blueprint.num_neurons, dtype=np.float64)
+        self.raw_bird_odor = np.zeros(max(2, len(getattr(blueprint, 'bird_sensor_nodes', []))), dtype=np.float64)
+        self.bird_odor_state = np.zeros(16, dtype=np.float64)
+        self.bird_odor_state[0] = 1.0
+        self.bird_odor_state[1] = 1.0
+        self.metab_ema_state = np.array([0.85, 0.0], dtype=np.float64)
 
         anatomy = blueprint.raw_json.get("anatomy", {}).get("sensory", {})
         self.idx_eye_l = anatomy.get("EYE_L", 0)
@@ -1277,6 +1400,10 @@ class WormEnvironment:
         )
 
         self.compile_sparse_matrices()
+        refresh_synaptic_maturity_numba(
+            self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
+            self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
+        )
 
     def reset(self, dna=None, starting_yolk=None, curriculum_tier=None, life_seed=None):
         if starting_yolk is not None:
@@ -1296,6 +1423,23 @@ class WormEnvironment:
                 self.phylogenetic_mask[ancestor_nodes] = True
             tier_mask_2d = np.outer(self.allowed_node_mask, self.allowed_node_mask)
             self.flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
+            self.max_stomach = float(
+                active_tier.max_stomach
+                if getattr(active_tier, 'max_stomach', None) is not None
+                else self.blueprint.max_stomach
+            )
+            self.food_yield = float(
+                active_tier.food_yield
+                if getattr(active_tier, 'food_yield', None) is not None
+                else 500.0
+            )
+            self.egg_cost = float(
+                active_tier.egg_cost
+                if getattr(active_tier, 'egg_cost', None) is not None
+                else (0.35 * self.max_stomach)
+            )
+            self.connectome_ratio_u = float(getattr(active_tier, 'connectome_ratio_u', 1.0))
+            self.radius_ratio_r = float(getattr(active_tier, 'radius_ratio_r', 1.0))
 
         if dna is not None:
             from systems.state_manager import _upgrade_physio_tail_if_compatible
@@ -1339,6 +1483,10 @@ class WormEnvironment:
 
         # 2. Recompile sparse matrices
         self.compile_sparse_matrices()
+        refresh_synaptic_maturity_numba(
+            self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
+            self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
+        )
 
         # Neural dynamic buffers
         self.activations.fill(0.0)
@@ -1351,6 +1499,12 @@ class WormEnvironment:
         else:
             np.copyto(self.syncytium_weights, self.blueprint.syncytium_adjacency.astype(np.float64))
         self.domain_activity.fill(0.0)
+        self.domain_metab_state.fill(0.0)
+        self.raw_bird_odor.fill(0.0)
+        self.bird_odor_state.fill(0.0)
+        self.bird_odor_state[0] = 1.0
+        self.bird_odor_state[1] = 1.0
+        self.metab_ema_state[:] = [0.85, 0.0]
         self.raw_activation.fill(0.0)
         self.calcium.fill(0.0)
         self.node_traces.fill(0.0)
@@ -1642,7 +1796,17 @@ class WormEnvironment:
                 float(self.wind_vec[0]),
                 float(self.wind_vec[1]),
                 self.rng_state,
-                getattr(self.blueprint, 'deferred_harrowing_mask', None)
+                getattr(self.blueprint, 'deferred_harrowing_mask', None),
+                self.food_yield,
+                self.egg_cost,
+                self.node_metab_weight,
+                self.node_synaptic_maturity,
+                self.connectome_ratio_u,
+                self.radius_ratio_r,
+                self.raw_bird_odor,
+                self.bird_odor_state,
+                self.domain_metab_state,
+                self.metab_ema_state
             )
 
             self.frames_lived += steps_done
@@ -1742,6 +1906,12 @@ class WormEnvironment:
 
         prev_resurrected = self.resurrected_nodes.copy() if not fast_mode else None
         previous_hp = self.worm_health[0]
+        stomach_before = self.stomach[0]
+        if self.frames_lived > 0 and (self.frames_lived % 60 == 0):
+            refresh_synaptic_maturity_numba(
+                self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
+                self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
+            )
 
         (
             self.is_dead, self.death_reason_code, meal_triggered,
@@ -1841,8 +2011,21 @@ class WormEnvironment:
             getattr(self.blueprint, 'spinal_domain_mask', None),
             float(self.wind_vec[0]),
             float(self.wind_vec[1]),
-            self.rng_state
+            self.rng_state,
+            getattr(self.blueprint, 'deferred_harrowing_mask', None),
+            self.food_yield,
+            self.node_metab_weight,
+            self.node_synaptic_maturity,
+            self.connectome_ratio_u,
+            self.raw_bird_odor,
+            self.bird_odor_state,
+            self.domain_metab_state
         )
+
+        step_gain = self.food_yield if meal_triggered else 0.0
+        step_burn = max(0.0, stomach_before + step_gain - self.stomach[0])
+        self.metab_ema_state[0] = (0.995 * self.metab_ema_state[0]) + (0.005 * step_burn)
+        self.metab_ema_state[1] = (0.9978 * self.metab_ema_state[1]) + (0.0022 * (step_gain - step_burn))
         
         # Update domain-level intracellular calcium & activity for the Biophysical Fire Door & Glial Plasticity
         for d in range(self.num_domains):
@@ -1915,9 +2098,9 @@ class WormEnvironment:
         if self.egg_cooldown > 0:
             self.egg_cooldown -= 1
 
-        # Somatic surplus threshold: 70% of max stomach capacity
+        # Somatic surplus: Hybrid Capital-Income oviposition gate with allometric egg_cost
         SURPLUS_THRESHOLD = 0.70 * self.max_stomach
-        REPRODUCTIVE_TAX = 0.35 * self.max_stomach
+        REPRODUCTIVE_TAX = self.egg_cost
 
         MIN_MATURATION_AGE = int(p_emb + p_juv)  # Stage 3 Adult Lifecycle
         intero_unlocked = (
@@ -1925,7 +2108,13 @@ class WormEnvironment:
             (self.blueprint.idx_hunger_hypothalamus >= 0 and self.allowed_node_mask[self.blueprint.idx_hunger_hypothalamus])
         )
         leptin_ok = (self.satiety_leptin[0] >= 0.60) if intero_unlocked else True
-        if self.frames_lived >= MIN_MATURATION_AGE and self.stomach[0] >= SURPLUS_THRESHOLD and leptin_ok and self.egg_cooldown <= 0:
+        capital_ok = (self.stomach[0] >= SURPLUS_THRESHOLD) and leptin_ok
+        p_ema = float(self.metab_ema_state[0])
+        f_net = float(self.metab_ema_state[1])
+        dyn_thresh = min(0.75 * self.max_stomach, REPRODUCTIVE_TAX + (2.0 * 280.0 * self.radius_ratio_r * p_ema))
+        leptin_inc_ok = (self.satiety_leptin[0] >= 0.45) if intero_unlocked else True
+        income_ok = (self.stomach[0] >= dyn_thresh) and leptin_inc_ok and (f_net >= (0.05 * p_ema))
+        if self.frames_lived >= MIN_MATURATION_AGE and (capital_ok or income_ok) and self.stomach[0] >= REPRODUCTIVE_TAX and self.egg_cooldown <= 0:
             self.stomach[0] -= REPRODUCTIVE_TAX
             self.egg_cooldown = 250  # Enforce resting period between clutches
 
