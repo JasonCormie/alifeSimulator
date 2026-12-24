@@ -396,6 +396,7 @@ if __name__ == '__main__':
         adaptive_branch_b_lives=(args.branch_b_lives is None),
         vault_confirm_lives=60,
         tournament_lives=60,
+        vault_se_margin=2.0,
         vault_guard_seeds=None,
         evaluate_panel_raw_fn=evaluate_panel_raw_wrapper,
         migration_interval_waves=20,

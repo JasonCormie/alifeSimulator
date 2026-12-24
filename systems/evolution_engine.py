@@ -166,6 +166,103 @@ class UniversalEvolutionEngine:
             return 0.0
         return float(np.sum(np.abs(np.asarray(dna[:n_m], dtype=np.float64)[self.plastic_synapse_mask])))
 
+    def _confirm_two_stage_vault_ratchet(
+        self, vault_dna, cand_dna, crn_rng, pool,
+        old_ceiling=0, vault_ref_est=None,
+        gate_a_raw=None, gate_a_t_req=None, gate_a_rel_req=0.03,
+        gate_b_t_req=2.00,
+    ):
+        """
+        Monotonic Two-Stage Disjoint Paired Gold Vault Ratchet (Codex Part 23 #24):
+          - Gate A (60 fresh CRN seeds): mean_d > 0, t >= gate_a_t_req (default >= 2.50), mean_d >= 3% ref
+          - Gate B (60 independent fresh CRN seeds): mean_d > 0, t >= 2.00
+          - Combined false-positive rate alpha < 2e-4, zero single-draw scalar ceiling deadlock,
+            and non-collapsing 120-life pooled ceiling estimation.
+        """
+        v_lives = max(15, int(self.vault_confirm_lives))
+
+        def _seeds(n):
+            return tuple(int(s) for s in crn_rng.integers(1, 2**31 - 1, size=int(n)))
+
+        if gate_a_raw is not None:
+            v_raw_1 = gate_a_raw
+        else:
+            v_raw_1 = self.evaluate_panel_raw_fn([vault_dna, cand_dna], _seeds(v_lives), pool)
+
+        v_md_1, v_se_1, v_t_1 = self._paired_diff_stats(v_raw_1[1], v_raw_1[0], trim_extremes=True)
+        v_ref_tm_1 = self._trimmed_mean(v_raw_1[0])
+        v_cand_tm_1 = self._trimmed_mean(v_raw_1[1])
+        req_a = float(gate_a_t_req) if gate_a_t_req is not None else max(2.50, float(self.vault_se_margin))
+        rel_req = max(0.0, float(gate_a_rel_req))
+        rel_ok = (v_ref_tm_1 <= 0) or (v_md_1 >= (rel_req * float(v_ref_tm_1)))
+
+        oc = int(old_ceiling or 0)
+        v_prev = (
+            int(vault_ref_est[0])
+            if (isinstance(vault_ref_est, list) and len(vault_ref_est) > 0 and int(vault_ref_est[0] or 0) > 0)
+            else oc
+        )
+
+        if not (v_md_1 > 0.0 and v_t_1 >= req_a and rel_ok):
+            if isinstance(vault_ref_est, list) and len(vault_ref_est) > 0 and v_ref_tm_1 > 0:
+                blended = int(round((0.75 * v_prev) + (0.25 * v_ref_tm_1))) if v_prev > 0 else int(v_ref_tm_1)
+                vault_ref_est[0] = max(int(round(v_prev * 0.94)), blended) if v_prev > 0 else int(v_ref_tm_1)
+            return False, oc, {
+                "stage": "A",
+                "cand_tm": v_cand_tm_1,
+                "ref_tm": v_ref_tm_1,
+                "md1": v_md_1,
+                "t1": v_t_1,
+                "req_a": req_a,
+                "lives": len(v_raw_1[0]),
+            }
+
+        # Gate B: Disjoint independent 60-life CRN confirmation panel
+        v_raw_2 = self.evaluate_panel_raw_fn([vault_dna, cand_dna], _seeds(v_lives), pool)
+        v_md_2, v_se_2, v_t_2 = self._paired_diff_stats(v_raw_2[1], v_raw_2[0], trim_extremes=True)
+        pooled_ref = list(v_raw_1[0]) + list(v_raw_2[0])
+        pooled_cand = list(v_raw_1[1]) + list(v_raw_2[1])
+        v_ref_tm_120 = self._trimmed_mean(pooled_ref)
+        v_cand_tm_120 = self._trimmed_mean(pooled_cand)
+        req_b = float(gate_b_t_req)
+
+        if not (v_md_2 > 0.0 and v_t_2 >= req_b):
+            if isinstance(vault_ref_est, list) and len(vault_ref_est) > 0 and v_ref_tm_120 > 0:
+                vault_ref_est[0] = max(int(round(v_prev * 0.94)), int(v_ref_tm_120)) if v_prev > 0 else int(v_ref_tm_120)
+            return False, oc, {
+                "stage": "B",
+                "cand_tm": v_cand_tm_120,
+                "ref_tm": v_ref_tm_120,
+                "md1": v_md_1,
+                "t1": v_t_1,
+                "md2": v_md_2,
+                "t2": v_t_2,
+                "req_a": req_a,
+                "req_b": req_b,
+                "lives": len(pooled_cand),
+            }
+
+        # Both disjoint panels passed: compute non-collapsing 120-life ceiling
+        if oc > 0 and oc <= int(round(v_cand_tm_120 * 1.15)):
+            new_ceil = max(int(round(oc * 0.99)), int(v_cand_tm_120))
+        else:
+            new_ceil = int(v_cand_tm_120)
+        if isinstance(vault_ref_est, list) and len(vault_ref_est) > 0:
+            vault_ref_est[0] = int(v_cand_tm_120)
+
+        return True, int(new_ceil), {
+            "stage": "PASS",
+            "cand_tm": v_cand_tm_120,
+            "ref_tm": v_ref_tm_120,
+            "md1": v_md_1,
+            "t1": v_t_1,
+            "md2": v_md_2,
+            "t2": v_t_2,
+            "req_a": req_a,
+            "req_b": req_b,
+            "lives": len(pooled_cand),
+        }
+
     def _eval_paired_guard(self, dnas, fallback_seeds, pool, fallback_fn, supports_crn):
         """Evaluates genomes on the dedicated VAULT_GUARD_SEEDS panel (or fallback_seeds),
         returning (trimmed_means, raw_lists_or_None) for paired-SE Vault replacement gating."""
@@ -589,6 +686,7 @@ class UniversalEvolutionEngine:
         dot_nodes, dot_edges, hof_archive, pool, crn_rng,
         mutate_supports_scale, crossover_supports_mode,
         persist_island_state, emit_milestone_dot,
+        vault_ref_est=None,
     ):
         """
         8-core-aligned Multi-Fidelity Cumulative Paired CRN Racing + 60L Anchor Audits:
@@ -823,29 +921,49 @@ class UniversalEvolutionEngine:
                 if _maybe_turrigiano(island):
                     print(f"Gen {generation} [{tag}] | ⚖️ Turrigiano E/I homeostatic scaling applied (every 10 accepts).")
 
-            if cand_tm > int(absolute_ceiling_score or 0):
-                v_lives = max(15, int(self.vault_confirm_lives))
-                v_raw = _eval_raw([absolute_best_dna, island['dna']], _seeds(v_lives))
-                v_md, v_se, v_t = self._paired_diff_stats(v_raw[1], v_raw[0], trim_extremes=True)
-                v_ref_tm = self._trimmed_mean(v_raw[0])
-                v_cand_tm = self._trimmed_mean(v_raw[1])
-                req_t = max(1.5, float(self.vault_se_margin))
-                if v_md > 0.0 and v_t >= req_t and v_cand_tm > int(absolute_ceiling_score or 0):
+            v_est = (
+                int(vault_ref_est[0])
+                if (isinstance(vault_ref_est, list) and len(vault_ref_est) > 0 and int(vault_ref_est[0] or 0) > 0)
+                else int(absolute_ceiling_score or 0)
+            )
+            vault_challenge_bar = min(
+                int(absolute_ceiling_score or 0),
+                int(round(v_est * 1.03))
+            ) if (int(absolute_ceiling_score or 0) > 0 and v_est > 0) else int(v_est)
+            # Source-gate single-wave Vault challenges strictly to verified 3-stage hill-climbers (I0, I2);
+            # permissive 12L neutral/wasteland waves (I1, I3) may only challenge after a 60L anchor promotion below.
+            if (
+                role in ('elite', 'branch_b')
+                and (not np.array_equal(island['dna'], absolute_best_dna))
+                and cand_tm > vault_challenge_bar
+            ):
+                v_ok, new_ceil, v_info = self._confirm_two_stage_vault_ratchet(
+                    absolute_best_dna, island['dna'], crn_rng, pool,
+                    old_ceiling=absolute_ceiling_score, vault_ref_est=vault_ref_est,
+                )
+                if v_ok:
                     absolute_best_dna = island['dna'].copy()
-                    absolute_ceiling_score = int(v_cand_tm)
+                    absolute_ceiling_score = int(new_ceil)
                     doom_counter = 0
                     dethrone_streak = 0
                     vault_broken = True
                     print(
                         f"Gen {generation} [{tag}] | 🏆 SHATTERED VAULT ({winner_tag})! "
-                        f"{v_lives}L Paired: {v_cand_tm} vs Vault {v_ref_tm} (Δ={v_md:+.0f}, t={v_t:.2f} >= {req_t:.2f})"
+                        f"{v_info['lives']}L 2-Stage Paired: {v_info['cand_tm']} vs Vault {v_info['ref_tm']} "
+                        f"(tA={v_info['t1']:.2f}>={v_info['req_a']:.2f}, tB={v_info['t2']:.2f}>={v_info['req_b']:.2f}, Ceil={absolute_ceiling_score})"
                     )
                 else:
                     doom_counter += lam
-                    print(
-                        f"Gen {generation} [{tag}] | 🔍 Vault {v_lives}L confirm rejected ({winner_tag}): "
-                        f"{v_cand_tm} vs Vault {v_ref_tm} (Δ={v_md:+.0f}, t={v_t:.2f} < {req_t:.2f})"
-                    )
+                    if v_info['stage'] == 'A':
+                        print(
+                            f"Gen {generation} [{tag}] | 🔍 Vault Gate-A rejected ({winner_tag}): "
+                            f"{v_info['cand_tm']} vs Vault {v_info['ref_tm']} (Δ={v_info['md1']:+.0f}, tA={v_info['t1']:.2f} < {v_info['req_a']:.2f}/+3%)"
+                        )
+                    else:
+                        print(
+                            f"Gen {generation} [{tag}] | 🛡️ Vault Gate-B disjoint guard rejected ({winner_tag}): "
+                            f"120L {v_info['cand_tm']} vs Vault {v_info['ref_tm']} (tA={v_info['t1']:.2f} PASS, tB={v_info['t2']:.2f} < {v_info['req_b']:.2f})"
+                        )
             else:
                 doom_counter += lam
 
@@ -912,10 +1030,40 @@ class UniversalEvolutionEngine:
                 if cur_mean >= anc0_mean:
                     island['anchor_dna'] = island['dna'].copy()
                     island['anchor_plastic_l1'] = self._plastic_l1(island['dna'])
+                    a_cur_tm_i1 = self._trimmed_mean(a_raw[1])
                     print(
                         f"Gen {generation} [{tag}] | ⚓ 60L I1 VIABILITY OK (anchor updated): "
                         f"{cur_mean:.0f} >= I0-Anchor {anc0_mean:.0f} (t={a_t:.2f})"
                     )
+                    v_est_i1 = (
+                        int(vault_ref_est[0])
+                        if (isinstance(vault_ref_est, list) and len(vault_ref_est) > 0 and int(vault_ref_est[0] or 0) > 0)
+                        else int(absolute_ceiling_score or 0)
+                    )
+                    v_bar_i1 = min(int(absolute_ceiling_score or 0), int(round(v_est_i1 * 1.03))) if (int(absolute_ceiling_score or 0) > 0 and v_est_i1 > 0) else int(v_est_i1)
+                    if (not vault_broken) and (not np.array_equal(island['dna'], absolute_best_dna)) and a_cur_tm_i1 > v_bar_i1:
+                        v_ok_i1, new_ceil_i1, v_info_i1 = self._confirm_two_stage_vault_ratchet(
+                            absolute_best_dna, island['dna'], crn_rng, pool,
+                            old_ceiling=absolute_ceiling_score, vault_ref_est=vault_ref_est,
+                        )
+                        if v_ok_i1:
+                            absolute_best_dna = island['dna'].copy()
+                            absolute_ceiling_score = int(new_ceil_i1)
+                            doom_counter = 0
+                            dethrone_streak = 0
+                            print(
+                                f"Gen {generation} [{tag}] | 🏆 I1 60L-ANCHOR SHATTERED VAULT! "
+                                f"{v_info_i1['lives']}L 2-Stage Paired: {v_info_i1['cand_tm']} vs Vault {v_info_i1['ref_tm']} "
+                                f"(tA={v_info_i1['t1']:.2f}, tB={v_info_i1['t2']:.2f}, Ceil={absolute_ceiling_score})"
+                            )
+                            emit_milestone_dot(island, int(v_info_i1['cand_tm']), "anchor_vault", None, True, False, 0.0, float(a_cur_tm_i1))
+                            self._update_hof_archive(hof_archive, island['dna'], island['node_id'], int(v_info_i1['cand_tm']), generation)
+                            persist_island_state(
+                                batch_best=int(v_info_i1['cand_tm']),
+                                force_vault_overwrite=True,
+                                event_island=island,
+                                event_op="vault_break",
+                            )
                 elif anc0_mean > 0.0 and cur_mean < (0.88 * anc0_mean) and a_t < -2.0:
                     reseeded = self._call_mutate(ref_i0_anc, scale="standard", supports_scale=mutate_supports_scale)
                     island['dna'] = reseeded.copy()
@@ -986,6 +1134,7 @@ class UniversalEvolutionEngine:
         for _isl in islands:
             _isl.setdefault('peak_target_since_rollback', int(_isl.get('local_target_score', 0)))
             _isl.setdefault('drift_steps_since_anchor', 0)
+        vault_ref_est = [int(absolute_ceiling_score or 0)]
 
         def persist_island_state(batch_best=None, force_vault_overwrite=False, event_island=None, event_op=None):
             elite = islands[0]
@@ -1027,6 +1176,8 @@ class UniversalEvolutionEngine:
             """Applies Option A CV-adaptive I2 panel sizing & periodic I0 Vault-drift watchdog."""
             if not isinstance(val_res, dict):
                 return False
+            if int(val_res.get('vault_tm', 0) or 0) > 0:
+                vault_ref_est[0] = int(val_res['vault_tm'])
             if self.adaptive_branch_b_lives and float(val_res.get('vault_cv', 0.0) or 0.0) > 0.0:
                 new_lives = self._compute_adaptive_branch_b_lives(val_res['vault_cv'])
                 if new_lives != self.branch_b_confirm_lives:
@@ -1057,6 +1208,10 @@ class UniversalEvolutionEngine:
                     old_node = el['node_id']
                     new_t = int(round(v_tm * 1.02))
                     el['dna'] = absolute_best_dna.copy()
+                    el['anchor_dna'] = absolute_best_dna.copy()
+                    el['anchor_plastic_l1'] = self._plastic_l1(absolute_best_dna)
+                    el['accepts_since_anchor'] = 0
+                    el['gens_since_anchor'] = 0
                     el['local_target_score'] = new_t
                     el['local_best_score'] = max(v_tm, int(absolute_ceiling_score or 0))
                     el['stagnation_counter'] = 0.0
@@ -1184,6 +1339,7 @@ class UniversalEvolutionEngine:
                         dot_nodes, dot_edges, hof_archive, pool, crn_rng,
                         mutate_supports_scale, crossover_supports_mode,
                         persist_island_state, _emit_core_milestone_dot,
+                        vault_ref_est=vault_ref_est,
                     )
                     skip_legacy_wave = True
                 else:
@@ -2353,17 +2509,45 @@ class UniversalEvolutionEngine:
                         and mean_d_tourney >= (self.vault_se_margin * se_tourney)
                     ):
                         old_ceiling = absolute_ceiling_score
-                        # Never collapse absolute_ceiling_score below 97% of its previous mark
-                        clamped_ceiling = max(int(round(old_ceiling * 0.97)), int(winner_fresh)) if old_ceiling > 0 else int(winner_fresh)
-                        absolute_ceiling_score = clamped_ceiling
-                        absolute_best_dna = winner_dna.copy()
-                        vault_replaced = True
-                        self._update_hof_archive(hof_archive, winner_dna, f"doom_{generation}", winner_fresh, generation)
-                        print(
-                            f"Gen {generation} | 👑 VAULT REPLACED BY TOURNAMENT WINNER [{winner_label}]! "
-                            f"Head-to-Head ({n_recal} lives): {winner_fresh} vs Old Vault {vault_fresh} "
-                            f"(SE_pair={se_tourney:.0f}, Ceiling: {old_ceiling} -> {absolute_ceiling_score})"
-                        )
+                        if self.use_multifidelity_racing and self.evaluate_panel_raw_fn is not None and cand_raw is not None:
+                            t_ok_2, new_t_ceil, t_info_2 = self._confirm_two_stage_vault_ratchet(
+                                absolute_best_dna, winner_dna, crn_rng, pool,
+                                old_ceiling=old_ceiling, vault_ref_est=vault_ref_est,
+                                gate_a_raw=[raw_by_id[-1], raw_by_id[winner_cid]],
+                                gate_a_t_req=max(2.0, float(self.vault_se_margin)),
+                                gate_a_rel_req=0.02,
+                                gate_b_t_req=2.00,
+                            )
+                            if t_ok_2:
+                                absolute_ceiling_score = int(new_t_ceil)
+                                absolute_best_dna = winner_dna.copy()
+                                winner_fresh = int(t_info_2['cand_tm'])
+                                vault_replaced = True
+                                self._update_hof_archive(hof_archive, winner_dna, f"doom_{generation}", winner_fresh, generation)
+                                print(
+                                    f"Gen {generation} | 👑 VAULT REPLACED BY 2-STAGE TOURNAMENT WINNER [{winner_label}]! "
+                                    f"120L Paired: {t_info_2['cand_tm']} vs Old Vault {t_info_2['ref_tm']} "
+                                    f"(tA={t_info_2['t1']:.2f}, tB={t_info_2['t2']:.2f}, Ceiling: {old_ceiling} -> {absolute_ceiling_score})"
+                                )
+                            else:
+                                print(
+                                    f"Gen {generation} | 🛡️ VAULT RETAINED (2-stage tournament guard [{t_info_2['stage']}]): challenger [{winner_label}] "
+                                    f"{t_info_2['cand_tm']} vs Vault {t_info_2['ref_tm']} (tA={t_info_2['t1']:.2f}, tB={t_info_2.get('t2', 0.0):.2f})"
+                                )
+                                winner_label, winner_cid, winner_dna = "vault", -1, absolute_best_dna
+                                winner_fresh = int(t_info_2['ref_tm'])
+                        else:
+                            # Legacy single-stage tournament path (preserved for non-multifidelity tests)
+                            clamped_ceiling = max(int(round(old_ceiling * 0.97)), int(winner_fresh)) if old_ceiling > 0 else int(winner_fresh)
+                            absolute_ceiling_score = clamped_ceiling
+                            absolute_best_dna = winner_dna.copy()
+                            vault_replaced = True
+                            self._update_hof_archive(hof_archive, winner_dna, f"doom_{generation}", winner_fresh, generation)
+                            print(
+                                f"Gen {generation} | 👑 VAULT REPLACED BY TOURNAMENT WINNER [{winner_label}]! "
+                                f"Head-to-Head ({n_recal} lives): {winner_fresh} vs Old Vault {vault_fresh} "
+                                f"(SE_pair={se_tourney:.0f}, Ceiling: {old_ceiling} -> {absolute_ceiling_score})"
+                            )
                     elif winner_cid != -1 and winner_fresh > vault_fresh:
                         print(
                             f"Gen {generation} | 🛡️ VAULT RETAINED (paired-SE guard): challenger [{winner_label}] "
@@ -2406,6 +2590,12 @@ class UniversalEvolutionEngine:
 
                     if not keep_elite_dna:
                         elite['dna'] = winner_dna.copy()
+                        elite['anchor_dna'] = winner_dna.copy()
+                        elite['anchor_plastic_l1'] = self._plastic_l1(winner_dna)
+                        elite['accepts_since_anchor'] = 0
+                        elite['gens_since_anchor'] = 0
+                    if winner_fresh > 0:
+                        vault_ref_est[0] = int(winner_fresh)
                     elite['local_target_score'] = int(recalibrated_target)
                     elite['local_best_score'] = int(recalibrated_target)
                     elite['peak_target_since_rollback'] = int(recalibrated_target)
@@ -2487,6 +2677,10 @@ class UniversalEvolutionEngine:
                         else:
                             hybrid = winner_dna.copy()
                         weakest_br['dna'] = self._call_mutate(hybrid, scale="macro", supports_scale=mutate_supports_scale)
+                        weakest_br['anchor_dna'] = weakest_br['dna'].copy()
+                        weakest_br['anchor_plastic_l1'] = self._plastic_l1(weakest_br['dna'])
+                        weakest_br['accepts_since_anchor'] = 0
+                        weakest_br['gens_since_anchor'] = 0
                         br_target = self._scaled_target(recalibrated_target, 0.85)
                         weakest_br['local_target_score'] = int(br_target)
                         weakest_br['local_best_score'] = int(br_target)
@@ -2591,17 +2785,38 @@ class UniversalEvolutionEngine:
                                 )
                                 if g_tms[1] > g_tms[0] and g_md > 0.0 and g_md >= (self.periodic_rescue_se_margin * g_se):
                                     old_ceil = int(absolute_ceiling_score or 0)
-                                    absolute_best_dna = best_cand_isl['dna'].copy()
-                                    absolute_ceiling_score = max(int(round(old_ceil * 0.97)), int(g_tms[1])) if old_ceil > 0 else int(g_tms[1])
-                                    vault_rescued = True
-                                    self._update_hof_archive(hof_archive, absolute_best_dna, best_cand_isl['node_id'], int(g_tms[1]), generation)
-                                    panel_lbl = f"Guard-{len(rescue_seeds)}" if self.vault_guard_seeds is not None else f"Fresh-{len(rescue_seeds)}"
-                                    print(
-                                        f"Gen {generation} | 🚑 [VAULT RESCUE] Promoted [{self._island_tag(best_cand_isl)}] into Vault! "
-                                        f"{panel_lbl}: {g_tms[1]} vs Vault {g_tms[0]} (+{g_tms[1] - g_tms[0]} >= "
-                                        f"{self.periodic_rescue_se_margin:.2f}*SE={self.periodic_rescue_se_margin * g_se:.0f}, "
-                                        f"Ceiling: {old_ceil} -> {absolute_ceiling_score})"
-                                    )
+                                    if self.use_multifidelity_racing and self.evaluate_panel_raw_fn is not None and g_raw is not None:
+                                        r_ok_2, new_r_ceil, r_info_2 = self._confirm_two_stage_vault_ratchet(
+                                            absolute_best_dna, best_cand_isl['dna'], crn_rng, pool,
+                                            old_ceiling=old_ceil, vault_ref_est=vault_ref_est,
+                                            gate_a_raw=g_raw,
+                                            gate_a_t_req=max(2.0, float(self.periodic_rescue_se_margin)),
+                                            gate_a_rel_req=0.03,
+                                            gate_b_t_req=2.00,
+                                        )
+                                        if r_ok_2:
+                                            absolute_best_dna = best_cand_isl['dna'].copy()
+                                            absolute_ceiling_score = int(new_r_ceil)
+                                            vault_rescued = True
+                                            self._update_hof_archive(hof_archive, absolute_best_dna, best_cand_isl['node_id'], int(r_info_2['cand_tm']), generation)
+                                            print(
+                                                f"Gen {generation} | 🚑 [VAULT RESCUE 2-STAGE] Promoted [{self._island_tag(best_cand_isl)}] into Vault! "
+                                                f"120L Paired: {r_info_2['cand_tm']} vs Vault {r_info_2['ref_tm']} "
+                                                f"(tA={r_info_2['t1']:.2f}, tB={r_info_2['t2']:.2f}, Ceiling: {old_ceil} -> {absolute_ceiling_score})"
+                                            )
+                                    else:
+                                        absolute_best_dna = best_cand_isl['dna'].copy()
+                                        absolute_ceiling_score = max(int(round(old_ceil * 0.97)), int(g_tms[1])) if old_ceil > 0 else int(g_tms[1])
+                                        vault_ref_est[0] = int(g_tms[1])
+                                        vault_rescued = True
+                                        self._update_hof_archive(hof_archive, absolute_best_dna, best_cand_isl['node_id'], int(g_tms[1]), generation)
+                                        panel_lbl = f"Guard-{len(rescue_seeds)}" if self.vault_guard_seeds is not None else f"Fresh-{len(rescue_seeds)}"
+                                        print(
+                                            f"Gen {generation} | 🚑 [VAULT RESCUE] Promoted [{self._island_tag(best_cand_isl)}] into Vault! "
+                                            f"{panel_lbl}: {g_tms[1]} vs Vault {g_tms[0]} (+{g_tms[1] - g_tms[0]} >= "
+                                            f"{self.periodic_rescue_se_margin:.2f}*SE={self.periodic_rescue_se_margin * g_se:.0f}, "
+                                            f"Ceiling: {old_ceil} -> {absolute_ceiling_score})"
+                                        )
                     last_benchmark_gen = generation
                     ev_op_p = "val_vault_rescue" if vault_rescued else ("val_reanchor" if reanchored_el else "val_periodic")
                     persist_island_state(

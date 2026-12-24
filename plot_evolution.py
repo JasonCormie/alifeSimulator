@@ -15,10 +15,10 @@ from matplotlib.lines import Line2D
 
 
 ISLAND_META = {
-    0: ("I0: Elite (15L)", "#2e9d4c"),
-    1: ("I1: Neutral Drift (5L)", "#2b82d9"),
-    2: ("I2: Hill Climber (9L)", "#d99a1e"),
-    3: ("I3: Wasteland", "#9c3ec9"),
+    0: ("I0: Elite (25L MF)", "#2e9d4c"),
+    1: ("I1: Neutral Drift (12L NI)", "#2b82d9"),
+    2: ("I2: Hill Climber (21L MF)", "#d99a1e"),
+    3: ("I3: Wasteland (12L Mut)", "#9c3ec9"),
 }
 
 _NID_RE = re.compile(r'^\s*"([^"]+)"')

@@ -364,15 +364,70 @@ def test_pillar3b_paired_crn_racing_and_clean_reseed():
             lambda **kw: None, lambda *a, **kw: None,
         )
         assert lam == 15 and abs_ceil > 1000
-        # Run 10 waves on I1 to verify L1 cap and Turrigiano trigger
+        # Verify pure paired Vault promotion breaks through an artificially inflated ceiling (Fix 1)
+        vault_ref_est = [1175]
+        lam2, abs_dna2, abs_ceil2, doom2, _ = eng._run_multifidelity_island_wave(
+            islands[0], islands, 1175, 16, 4,
+            abs_dna.copy(), 99999, 50, 0,
+            [], [], [], pool, crn_rng,
+            True, False,
+            lambda **kw: None, lambda *a, **kw: None,
+            vault_ref_est=vault_ref_est,
+        )
+        assert lam2 == 15 and doom2 == 0 and abs_ceil2 < 99999 and abs_ceil2 > 1175, (
+            f"Expected pure paired Vault promotion past inflated ceiling 99999, got ceil={abs_ceil2}, doom={doom2}"
+        )
+        assert vault_ref_est[0] == abs_ceil2
+        abs_dna, abs_ceil = abs_dna2, abs_ceil2
+
+        # Codex Rule #24a: Source-gating — I1 (12L neutral drift) single-wave accepts MUST NOT overwrite Vault
+        ceil_before_i1 = abs_ceil
+        dna_before_i1 = abs_dna.copy()
         for w in range(10):
-            eng._run_multifidelity_island_wave(
+            _, abs_dna, abs_ceil, _, _ = eng._run_multifidelity_island_wave(
                 islands[1], islands, 1000, 10 + w * 7, 1 + w * 4,
                 abs_dna, abs_ceil, 0, 0,
                 [], [], [], pool, crn_rng,
                 True, False,
                 lambda **kw: None, lambda *a, **kw: None,
+                vault_ref_est=vault_ref_est,
             )
+        assert abs_ceil == ceil_before_i1 and np.array_equal(abs_dna, dna_before_i1), (
+            f"I1 12L neutral-drift single-wave accepts must be source-gated from overwriting Vault (ceil {ceil_before_i1} -> {abs_ceil})"
+        )
+
+        # Codex Rule #24b: Two-Stage Disjoint Gate-B rejection blocks 1-panel flukes
+        panel_counter = [0]
+        def _fluke_eval_raw(dnas, life_seeds, _pool):
+            panel_counter[0] += 1
+            out = []
+            for idx_d, _ in enumerate(dnas):
+                if panel_counter[0] == 1:
+                    # Gate A: candidate wins big (+120, t >> 2.5)
+                    sc = [1000 + (120 if idx_d == 1 else 0) + (k % 5) for k in range(len(life_seeds))]
+                else:
+                    # Gate B (disjoint panel): candidate is actually worse (-50)
+                    sc = [1000 + (-50 if idx_d == 1 else 0) + (k % 5) for k in range(len(life_seeds))]
+                out.append(sc)
+            return out
+
+        eng_fluke = UniversalEvolutionEngine(
+            evaluate_fn=_eval,
+            mutate_fn=_mut,
+            load_state_fn=lambda: None,
+            save_state_fn=lambda p: None,
+            population_size=8,
+            num_islands=4,
+            use_multifidelity_racing=True,
+            evaluate_panel_raw_fn=_fluke_eval_raw,
+            vault_confirm_lives=20,
+        )
+        ok_fluke, ceil_fluke, info_fluke = eng_fluke._confirm_two_stage_vault_ratchet(
+            init_dna, init_dna + 1.0, crn_rng, pool, old_ceiling=1100, vault_ref_est=[1000]
+        )
+        assert (not ok_fluke) and info_fluke["stage"] == "B" and ceil_fluke == 1100, (
+            f"Gate-B disjoint confirmation must reject 1-panel fluke! Got ok={ok_fluke}, info={info_fluke}"
+        )
     assert len(turrigiano_calls) >= 1, "Expected Turrigiano homeostasis callback after 10 I1 accepts"
 
     # Temp-dir clean Tier 4 -> Tier 5 reseed preserves ancestral old->old weights bit-exact

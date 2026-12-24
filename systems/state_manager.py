@@ -391,10 +391,10 @@ _DOT_ISLAND_TAG_RE = re.compile(r'(?:^i|_i)(\d+)_')
 _DOT_GEN_RE = re.compile(r'_(\d+)$')
 
 _ISLAND_CLUSTER_STYLE = {
-    'elite': ('ELITE (Strict Polisher)', '#eef9ee', '#2e7d32'),
-    'branch_a': ('NEUTRAL DRIFT (5L Stepping-Stone)', '#eef5ff', '#1565c0'),
-    'branch_b': ('HILL CLIMBER (9L Paired)', '#fffbe6', '#b78103'),
-    'wasteland': ('RADIOACTIVE WASTELAND (Mutator Sink)', '#f9eefb', '#7b1fa2'),
+    'elite': ('ELITE (25L MF Polisher)', '#eef9ee', '#2e7d32'),
+    'branch_a': ('NEUTRAL DRIFT (12L NI Walk)', '#eef5ff', '#1565c0'),
+    'branch_b': ('HILL CLIMBER (21L MF Climber)', '#fffbe6', '#b78103'),
+    'wasteland': ('RADIOACTIVE WASTELAND (12L Mutator)', '#f9eefb', '#7b1fa2'),
 }
 
 
@@ -502,10 +502,10 @@ def _write_lineage_dot(tier_dot_file, nodes, edges, islands=None):
             f.write('      <TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0" CELLPADDING="4">\n')
             f.write('        <TR><TD COLSPAN="4" BGCOLOR="#eaeaea"><B>Islands (Chronological Swimlanes)</B></TD></TR>\n')
             f.write('        <TR>\n')
-            f.write('          <TD BGCOLOR="lightgreen">I0: ELITE (15L Strict)</TD>\n')
-            f.write('          <TD BGCOLOR="lightskyblue">I1: NEUTRAL DRIFT (5L)</TD>\n')
-            f.write('          <TD BGCOLOR="khaki">I2: HILL CLIMBER (9L)</TD>\n')
-            f.write('          <TD BGCOLOR="plum">I3: WASTELAND (Mutator)</TD>\n')
+            f.write('          <TD BGCOLOR="lightgreen">I0: ELITE (25L MF)</TD>\n')
+            f.write('          <TD BGCOLOR="lightskyblue">I1: NEUTRAL DRIFT (12L NI)</TD>\n')
+            f.write('          <TD BGCOLOR="khaki">I2: HILL CLIMBER (21L MF)</TD>\n')
+            f.write('          <TD BGCOLOR="plum">I3: WASTELAND (12L Mut)</TD>\n')
             f.write('        </TR>\n')
             f.write('        <TR><TD COLSPAN="4" BGCOLOR="#eaeaea"><B>Sexual Recombination, Mutation &amp; Tournament Events</B></TD></TR>\n')
             f.write('        <TR>\n')
