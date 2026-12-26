@@ -210,19 +210,41 @@ def main():
         print(f"   New plastic L1 norm    : {plastic_l1:.2f}")
         print(f"   Ancestral Tier 0..{args.tier - 1} old->old delta: 0 synapses modified (verified bit-exact)")
 
-        # Evaluate 15-seed CRN baseline score
-        eval_seeds = state_manager.generate_validation_seeds(seed, args.tier, count=15)
+        # Evaluate 60-seed CRN baseline score strictly disjoint from unseen VALIDATION_SEEDS
+        eval_seeds = state_manager.generate_vault_guard_seeds(seed, args.tier, count=60)
         env_bp = EnvironmentBlueprint(width=900.0, height=800.0, num_foods=25, num_birds=active_tier.num_birds)
-        env = WormEnvironment(clean_dna, blueprint, curriculum, starting_yolk=active_tier.starting_yolk, env_blueprint=env_bp, curriculum_tier=args.tier)
-        base_scores = []
-        base_eggs = 0
-        for s_ev in eval_seeds:
-            env.reset(dna=clean_dna, starting_yolk=active_tier.starting_yolk, curriculum_tier=args.tier, life_seed=int(s_ev))
-            base_scores.append(int(env.evaluate_life(diag_logger=None)))
-            base_eggs += int(getattr(env, "last_matured_eggs_count", 0))
+        # Warm up Numba JIT single-threaded once before parallel evaluation
+        _warm_env = WormEnvironment(clean_dna, blueprint, curriculum, starting_yolk=active_tier.starting_yolk, env_blueprint=env_bp, curriculum_tier=args.tier)
+        _warm_env.reset(dna=clean_dna, starting_yolk=active_tier.starting_yolk, curriculum_tier=args.tier, life_seed=int(eval_seeds[0]))
+        _warm_first_sc = int(_warm_env.evaluate_life(diag_logger=None))
+        _warm_first_egg = int(getattr(_warm_env, "last_matured_eggs_count", 0))
+
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        import multiprocessing as _mp
+        _tls = threading.local()
+
+        def _eval_one_guard(s_ev):
+            e = getattr(_tls, "env", None)
+            if e is None:
+                e_bp = EnvironmentBlueprint(width=900.0, height=800.0, num_foods=25, num_birds=active_tier.num_birds)
+                e = WormEnvironment(clean_dna, blueprint, curriculum, starting_yolk=active_tier.starting_yolk, env_blueprint=e_bp, curriculum_tier=args.tier)
+                _tls.env = e
+            e.reset(dna=clean_dna, starting_yolk=active_tier.starting_yolk, curriculum_tier=args.tier, life_seed=int(s_ev))
+            return int(e.evaluate_life(diag_logger=None)), int(getattr(e, "last_matured_eggs_count", 0))
+
+        with ThreadPoolExecutor(max_workers=max(1, _mp.cpu_count())) as _pool:
+            _rest = list(_pool.map(_eval_one_guard, eval_seeds[1:]))
+        base_scores = [_warm_first_sc] + [r[0] for r in _rest]
+        base_eggs = sum(1 for e in ([_warm_first_egg] + [r[1] for r in _rest]) if e > 0)
         base_scores_sorted = sorted(base_scores)
-        init_score = int(round(float(np.mean(base_scores_sorted[1:-1])))) if len(base_scores_sorted) > 4 else int(round(float(np.mean(base_scores_sorted))))
-        print(f"   Initial 15-seed CRN baseline: {init_score} (eggs={base_eggs}/15 lives, min={base_scores_sorted[0]}, max={base_scores_sorted[-1]})")
+        trim_k = 2 if len(base_scores_sorted) >= 40 else 1
+        init_score = (
+            int(round(float(np.mean(base_scores_sorted[trim_k:-trim_k]))))
+            if len(base_scores_sorted) > (2 * trim_k)
+            else int(round(float(np.mean(base_scores_sorted))))
+        )
+        print(f"   Initial 60-seed disjoint Guard CRN baseline: {init_score} (eggs={base_eggs}/60 lives, min={base_scores_sorted[0]}, max={base_scores_sorted[-1]})")
 
         if args.dry_run:
             print("\n🔍 Dry-run complete; no files were modified.")

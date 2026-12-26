@@ -278,6 +278,8 @@ def validation_benchmark_wrapper(generation, event, vault_dna, islands, pool):
         "vault_std": v_std,
         "vault_cv": v_cv,
         "island_tms": island_tms,
+        "vault_scores": list(v_scores),
+        "island_scores": {cid: list(scores_by_u[u_idx]) for (_, cid, _), u_idx in zip(candidates[1:], cand_to_unique[1:])},
     }
 
 def mutate_wrapper(dna, scale="standard"):

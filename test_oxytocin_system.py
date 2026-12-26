@@ -136,8 +136,9 @@ def test_oxytocin_synthesis_and_volume_transmission():
     print(f"  PVN node index: {pvn_node} in domain {env.node_to_domain[pvn_node]}")
     print(f"  Bot smell sensors: L={bp.idx_smell_bots_l}, R={bp.idx_smell_bots_r}")
 
-    # Baseline: clear inputs and oxytocin pools
+    # Baseline: clear inputs, refractory timer, and oxytocin pools
     env.inputs.fill(0.0)
+    env.refractory_timers[pvn_node] = 0.0
     env.oxytocin.fill(0.0)
     env.oxt_metabolite.fill(0.0)
 
@@ -148,8 +149,12 @@ def test_oxytocin_synthesis_and_volume_transmission():
     _call_brain_step(env, frames_lived=2000)
 
     pvn_in = env.inputs[pvn_node]
-    print(f"  PVN afferent input after conspecific smell: {pvn_in:.4f}")
-    assert pvn_in > 0.50, f"PVN should be excited by conspecific smell, got {pvn_in}"
+    pvn_act = env.activations[pvn_node]
+    print(f"  PVN post-tick transient input={pvn_in:.4f} (un-latched), activation={pvn_act:.4f}, trace={env.node_traces[pvn_node]:.4f}")
+    assert pvn_in == 0.0, f"PVN input must clear at end of brain_step (no permanent latch), got {pvn_in}"
+    assert (pvn_act > 0.0 or env.node_traces[pvn_node] > 0.0), (
+        f"PVN should have fired on conspecific smell (act={pvn_act}, trace={env.node_traces[pvn_node]})"
+    )
 
     d_pvn = env.node_to_domain[pvn_node]
     d_amyg = env.node_to_domain[bp.idx_amygdala_bla]
@@ -195,6 +200,9 @@ def test_amygdala_fear_extinction_and_social_buffering():
     cea_node = bp.idx_amygdala_cea
     bla_node = bp.idx_amygdala_bla
     d_amyg = env.node_to_domain[cea_node]
+
+    # Ensure worm is well-fed so Hill n=4 starvation veto does not suppress fear freezing
+    env.stomach[0] = env.max_stomach
 
     # Trial A: Intense threat WITHOUT oxytocin -> fear freezing triggered
     env.oxytocin.fill(0.0)

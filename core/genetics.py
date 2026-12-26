@@ -330,6 +330,9 @@ def seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_t
                 probs = p_base / (1.0 + param * d_vals)
                 mags = rng.uniform(w_min, w_max, len(dst_arr))
 
+            if nodes_subset is not None and target_tier >= 5:
+                mags = mags * 0.55
+
             hits = rng.rand(len(dst_arr)) < probs
             brain_matrix[src, dst_arr] = np.where(hits, mags * my_sign, 0.0)
 
@@ -440,6 +443,9 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
     #      triggering Stage 1 embryonic GABA-refill ATP runaway.
     #    - Retains gentle intra-cohort (new -> new) & afferent (old -> new) trophic links so
     #      overcrowded cortical/hippocampal/cerebellar cohorts survive PCDH embryonic culling.
+    # NESS-aligned initial seeding density on large high-tier expansions (e.g. T5/T6)
+    p_hidden_base = 0.16 if (target_tier >= 5 and len(new_nodes) >= 150) else 0.35
+
     for node in new_nodes:
         my_sign = existing_signs[node]
         b_type = int(blueprint.node_biophysics_type[node]) if hasattr(blueprint, 'node_biophysics_type') else 0
@@ -459,7 +465,7 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
             sprout = rng.rand(N) < p_out
             brain_matrix[node, :] = np.where(sprout, mags * my_sign, 0.0)
         else:
-            p_out = (0.35 / (1.0 + 0.08 * (d_row * d_row))) if is_myelinated_wm else 0.35
+            p_out = (p_hidden_base / (1.0 + 0.08 * (d_row * d_row))) if is_myelinated_wm else p_hidden_base
             mags = np.where(old_nodes_mask, rng.uniform(0.002, 0.010, N), rng.uniform(0.03, 0.10, N))
             sprout = rng.rand(N) < p_out
             brain_matrix[node, :] = np.where(sprout, mags * my_sign, 0.0)
@@ -471,7 +477,7 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
             old_btype = int(blueprint.node_biophysics_type[old_n]) if hasattr(blueprint, 'node_biophysics_type') else 0
             old_myelinated = (blueprint.neuron_type[old_n] == 1) and (old_btype not in (1, 10))
             d_sub = dist_2d[old_n, new_nodes]
-            p_in = (0.35 / (1.0 + 0.08 * (d_sub * d_sub))) if old_myelinated else 0.35
+            p_in = (p_hidden_base / (1.0 + 0.08 * (d_sub * d_sub))) if old_myelinated else p_hidden_base
             mags_in = rng.uniform(0.015, 0.05, len(new_nodes))
             sprout_in = rng.rand(len(new_nodes)) < p_in
             brain_matrix[old_n, new_nodes] = np.where(sprout_in, mags_in * old_sign, 0.0)
@@ -558,13 +564,13 @@ MUTATION_SCALE_PROFILES = {
     },
     "wasteland": {
         "rate_mult": 3.00,
-        "legacy_rate_mult": 3.00,
+        "legacy_rate_mult": 1.00,
         "sigma_ln": 0.70,
         "cajal_decay": 0.988,
         "sprout_init": 0.0353,
         "tau_exit": 8.84,
         "new_amp": 0.28,
-        "legacy_amp": 0.08,
+        "legacy_amp": 0.03,
         "harrow_prob": 0.60,
         "sprout_mult": 3.00,
         "physio_mult": 2.00,

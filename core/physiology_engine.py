@@ -1204,12 +1204,15 @@ def brain_step(
     # 3. Postprandial satiety / cooperative feeding (sated_drive, CCK)
     oxt_release = 0.0
     if oxytocin is not None:
-        # A. Conspecific Olfactory Detection
+        # A. Conspecific Olfactory Detection (Epigenetically silenced + cubic Hill proximal cooperativity
+        #    so distant 400 px Weber-Fechner background bots do not chronically saturate PVN)
         smell_bots = 0.0
-        if 0 <= idx_smell_bots_l < num_neurons:
+        if 0 <= idx_smell_bots_l < num_neurons and allowed_node_mask[idx_smell_bots_l] and neuron_health[idx_smell_bots_l] > 0.0:
             smell_bots = max(smell_bots, max(0.0, inputs[idx_smell_bots_l]))
-        if 0 <= idx_smell_bots_r < num_neurons:
+        if 0 <= idx_smell_bots_r < num_neurons and allowed_node_mask[idx_smell_bots_r] and neuron_health[idx_smell_bots_r] > 0.0:
             smell_bots = max(smell_bots, max(0.0, inputs[idx_smell_bots_r]))
+        s_b3 = smell_bots * smell_bots * smell_bots
+        smell_soc = (s_b3 / (0.22 + (0.78 * s_b3))) if smell_bots > 0.0 else 0.0
 
         # B. Gentle Cutaneous / Vagal Somatosensory Touch (non-noxious)
         touch_drive = 0.0
@@ -1219,35 +1222,37 @@ def brain_step(
             if 0 <= idx_touch_r < num_neurons:
                 touch_drive = max(touch_drive, max(0.0, inputs[idx_touch_r]))
 
-        # C. Afferent Drive into Hypothalamic PVN/SON
-        cck_boost = (satiety_cck[0] * 0.40) if satiety_cck is not None else 0.0
-        pvn_drive = (1.20 * smell_bots) + (0.85 * touch_drive) + (0.45 * sated_drive) + cck_boost
+        # C. Afferent Drive into Hypothalamic PVN/SON (transient, un-latched every tick)
+        cck_boost = (satiety_cck[0] * 0.25) if satiety_cck is not None else 0.0
+        pvn_drive = (1.20 * smell_soc) + (0.85 * touch_drive) + (0.30 * sated_drive) + cck_boost
 
-        if 0 <= idx_oxytocin_pvn < num_neurons and allowed_node_mask[idx_oxytocin_pvn] and neuron_health[idx_oxytocin_pvn] > 0.0:
-            if pvn_drive > 0.01:
-                inputs[idx_oxytocin_pvn] = max(inputs[idx_oxytocin_pvn], min(2.0, pvn_drive))
-            pvn_act = max(activations[idx_oxytocin_pvn], max(0.0, inputs[idx_oxytocin_pvn]))
-            oxt_release = 0.08 * pvn_act
+        if 0 <= idx_oxytocin_pvn < num_neurons:
+            if allowed_node_mask[idx_oxytocin_pvn] and neuron_health[idx_oxytocin_pvn] > 0.0:
+                inputs[idx_oxytocin_pvn] = min(2.0, pvn_drive) if pvn_drive > 0.01 else 0.0
+                pvn_eff = (0.35 * activations[idx_oxytocin_pvn]) + (0.85 * inputs[idx_oxytocin_pvn])
+                oxt_release = 0.08 * pvn_eff
+            else:
+                inputs[idx_oxytocin_pvn] = 0.0
+                oxt_release = 0.0
         else:
-            oxt_release = 0.06 * min(2.0, pvn_drive)
+            oxt_release = 0.05 * min(2.0, pvn_drive)
 
         # Magnocellular Somatodendritic Volume Transmission & Enzymatic Prohormone Cleavage:
-        # Parent nonapeptide diffuses through extracellular space and CSF, reaching limbic hubs
-        # (Hypothalamus, Amygdala, Cognitive DG/CA2, Striatum) and broad cortical/sensory circuits.
-        # IRAP (oxytocinase) & PREP cleave parent oxytocin into bioactive fragment MIF-1 (Pro-Leu-Gly-NH2),
-        # an enduring positive allosteric modulator of dopamine D2/D4 receptors.
+        # Recalibrated clearance (14%/tick parent OXT, 8%/tick MIF-1) keeps live steady-state social
+        # tone inside a calming physiological window without lobotomizing BLA threat detection or
+        # pegging MIF-1 dopamine amplification at 4.6x.
         for d in range(num_domains):
             is_limbic = is_intero_domain[d] or is_amygdala_domain[d] or is_dg_domain[d]
             vol_mult = 1.0 if is_limbic else 0.45
             oxytocin[d] += oxt_release * vol_mult
 
-            # Enzymatic degradation of parent cyclic oxytocin (~5% per step)
-            oxt_decay = oxytocin[d] * 0.05
+            # Enzymatic degradation of parent cyclic oxytocin (~14% per step)
+            oxt_decay = oxytocin[d] * 0.14
             oxytocin[d] = max(0.0, min(5.0, oxytocin[d] - oxt_decay))
 
-            # Bioactive fragment cleavage (MIF-1 / OT(4-9)): clears slowly (~0.5% per step)
+            # Bioactive fragment cleavage (MIF-1 / OT(4-9)): balanced clearance (~8% per step)
             if oxt_metabolite is not None:
-                oxt_metabolite[d] = max(0.0, min(5.0, (oxt_metabolite[d] * 0.995) + (0.70 * oxt_decay)))
+                oxt_metabolite[d] = max(0.0, min(5.0, (oxt_metabolite[d] * 0.92) + (0.35 * oxt_decay)))
 
     is_asleep = (vlpo_state[0] > 0)
     is_nrem = (vlpo_state[0] == 1)
@@ -2647,8 +2652,15 @@ def brain_step(
                     if k_atp_raw > k_atp_base:
                         dom_k_atp_shift[d_mb] = k_atp_raw - k_atp_base
 
+    # Snapshot & clear transient jaw-facilitation input so Pitx2+ writes apply strictly for 1 tick
+    bite_input_current = 0.0
+    if 0 <= idx_bite < num_neurons:
+        bite_input_current = inputs[idx_bite]
+        inputs[idx_bite] = 0.0
+
     for i in range(num_neurons):
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
+        raw_in_i = bite_input_current if (i == idx_bite) else inputs[i]
         d = node_to_domain[i]
         is_lhb = (
             b_type == 9
@@ -2712,7 +2724,7 @@ def brain_step(
 
         # Müller Glia Direct Optical Waveguiding & Inverted Photoreceptor Dark Current
         if b_type == 1:
-            raw_photons = min(1.0, inputs[i] * 1.15)
+            raw_photons = min(1.0, raw_in_i * 1.15)
             eff_photons = raw_photons
             # Constitutive inward dark current maintains depolarized state (1.0) in darkness;
             # Photic stimulation (rhodopsin -> transducin -> PDE -> cGMP hydrolysis) causes graded hyperpolarization.
@@ -2745,7 +2757,7 @@ def brain_step(
             wy_rw = rw_y_r if is_right_rw else rw_y_l
             dist2_rw = ((gx_rw - wx_rw) * (gx_rw - wx_rw)) + ((gy_rw - wy_rw) * (gy_rw - wy_rw))
             wave_patch = math.exp(-dist2_rw / 3.2)
-            signal_in = ((inputs[i] + noise_val - dom_inhib[d]) * a1_attenuation) + (0.30 * wave_patch)
+            signal_in = ((raw_in_i + noise_val - dom_inhib[d]) * a1_attenuation) + (0.30 * wave_patch)
         elif b_type == 6:
             # Superficial looming/prey detector (sSC): inhibitory corollary discharge and cerebellar
             # forward model dampen self-motion optical slip ONLY in proportion to actual movement
@@ -2755,24 +2767,24 @@ def brain_step(
             if not is_embryonic and cb_state is not None and len(cb_state) >= 12:
                 cb_motion_gate = min(1.0, max(0.0, cb_state[11] / 1.5))
             cd_gate = 0.0 if is_embryonic else cd_suppression
-            signal_in = (inputs[i] + noise_val - dom_inhib[d] - (0.18 * cd_gate) - (0.20 * c_cb * cb_motion_gate)) * a1_attenuation
+            signal_in = (raw_in_i + noise_val - dom_inhib[d] - (0.18 * cd_gate) - (0.20 * c_cb * cb_motion_gate)) * a1_attenuation
         elif b_type == 12:
             # Deep cerebellar nuclei comparator: cancels expected self-motion vestibular reafference
-            signal_in = inputs[i] + noise_val - (0.50 * c_cb)
+            signal_in = raw_in_i + noise_val - (0.50 * c_cb)
         elif is_sensory or is_lhb:
             # Primary Sensory, Interoceptive & Epithalamic Hub Transducers: Direct receptor potential
             # and long-range afferent integration exempt from cortical lateral inhibition and baseline noise
-            signal_in = inputs[i]
+            signal_in = raw_in_i
         elif is_motor:
             # Neuromuscular Alpha-Motoneuron Effectors: Exempt from cortical lateral inhibition,
             # presynaptic A1 attenuation, and phantom baseline noise to prevent spontaneous resting twitches
-            signal_in = inputs[i]
+            signal_in = raw_in_i
         elif b_type == 13:
             # Ventral-horn Renshaw interneurons: Exempt from cortical lateral inhibition & phantom
             # baseline noise so resting motor pools are not randomly clamped in the absence of motor drive
-            signal_in = inputs[i]
+            signal_in = raw_in_i
         else:
-            signal_in = (inputs[i] + noise_val - dom_inhib[d]) * a1_attenuation
+            signal_in = (raw_in_i + noise_val - dom_inhib[d]) * a1_attenuation
         
         # Retrograde gas messenger (Nitric Oxide) modulation of incoming presynaptic release
         retrograde_gain = 1.0
@@ -4479,8 +4491,8 @@ def brain_step(
     else:
         coma_counter[0] = 0
 
-    # Clear transient amygdala hub inputs AFTER Section 3 spikes commit so neither hemisphere
-    # latches across direct-call substeps while preserving bilateral CEA_L / CEA_R spiking symmetry.
+    # Clear transient amygdala, cerebellar IO/vestibular, and PVN hub inputs AFTER Section 3 spikes commit
+    # so neither hemisphere nor transient afferent channels latch across frames.
     if 0 <= idx_amygdala_cea < num_neurons:
         inputs[idx_amygdala_cea] = 0.0
     if 0 <= idx_amygdala_cea_r < num_neurons:
@@ -4489,5 +4501,15 @@ def brain_step(
         inputs[idx_amygdala_bla] = 0.0
     if 0 <= idx_amygdala_bla_r < num_neurons:
         inputs[idx_amygdala_bla_r] = 0.0
+    if 0 <= idx_io_climbing_l < num_neurons:
+        inputs[idx_io_climbing_l] = 0.0
+    if 0 <= idx_io_climbing_r < num_neurons:
+        inputs[idx_io_climbing_r] = 0.0
+    if 0 <= idx_vestib_proprio_l < num_neurons:
+        inputs[idx_vestib_proprio_l] = 0.0
+    if 0 <= idx_vestib_proprio_r < num_neurons:
+        inputs[idx_vestib_proprio_r] = 0.0
+    if 0 <= idx_oxytocin_pvn < num_neurons:
+        inputs[idx_oxytocin_pvn] = 0.0
 
     return bool(coma_counter[0] > p_coma_thresh)

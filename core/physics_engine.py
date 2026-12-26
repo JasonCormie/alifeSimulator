@@ -106,8 +106,8 @@ def step_bots(
                 dy = foods_y[f] - bots_y[b]
                 dist = math.sqrt(dx**2 + dy**2)
                 
-                # Bots detect food up to 300px away
-                if dist < 300.0 and dist < closest_food_dist:
+                # Bots detect food up to 165px away (fair conspecific competition)
+                if dist < 165.0 and dist < closest_food_dist:
                     closest_food_dist = dist
                     food_dx = dx
                     food_dy = dy
@@ -115,7 +115,7 @@ def step_bots(
                     
             if target_food_idx != -1:
                 bots_state[b] = 2 # FORAGE
-                speed_limit = 1.0
+                speed_limit = 0.85
                 
                 if closest_food_dist < p_eat_dist:
                     # Bite and respawn food uniformly across map
@@ -123,11 +123,11 @@ def step_bots(
                     if rng_state is not None:
                         foods_x[target_food_idx] = 50.0 + (_xorshift64_uniform(rng_state) * (env_width - 100.0))
                         foods_y[target_food_idx] = 50.0 + (_xorshift64_uniform(rng_state) * (env_height - 100.0))
-                        bots_timer[b] = _xorshift64_randint(rng_state, 300, 600)
+                        bots_timer[b] = _xorshift64_randint(rng_state, 550, 950)
                     else:
                         foods_x[target_food_idx] = random.uniform(50.0, env_width - 50.0)
                         foods_y[target_food_idx] = random.uniform(50.0, env_height - 50.0)
-                        bots_timer[b] = random.randint(300, 600)
+                        bots_timer[b] = random.randint(550, 950)
                     foods_active[target_food_idx] = True
                     
                     # Enter food coma
@@ -185,12 +185,14 @@ def calculate_tactile_signals(
     worm_x, worm_y, worm_angle, head_radius,
     foods_x, foods_y, foods_active,
     tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
-    inputs, env_width, env_height
+    inputs, env_width, env_height,
+    bots_x=None, bots_y=None, bots_active=None
 ):
     """
     Calculates physical collisions for generalized tactile sensors.
     Spikes the neural input to 1.0 if the sensor contacts food or touches
-    the physical arena boundary wall (clamped at 10.0px margin).
+    the physical arena boundary wall (clamped at 10.0px margin), and 0.85
+    for gentle non-noxious conspecific bot contact (dist < 9.0px).
     """
     food_radius_sq = 25.0 # 5.0px radius squared
 
@@ -219,6 +221,16 @@ def calculate_tactile_signals(
                 if dist_sq < food_radius_sq: 
                     inputs[idx] = 1.0
                     break
+
+        # Gentle non-noxious conspecific social touch (enables tactile OXYTOCIN_PVN engagement)
+        if inputs[idx] == 0.0 and bots_active is not None and bots_x is not None and bots_y is not None:
+            for b in range(len(bots_active)):
+                if bots_active[b]:
+                    bdx = sx - bots_x[b]
+                    bdy = sy - bots_y[b]
+                    if (bdx * bdx + bdy * bdy) < 81.0:
+                        inputs[idx] = 0.85
+                        break
 
 
 # =======================================================
@@ -310,8 +322,21 @@ def step_predators(
                 dy = worm_y[w_idx] - birds_y[b]
                 dist = math.sqrt(dx**2 + dy**2)
                 
-                # T-Rex motion vision: Stillness reduces detection radius
-                aware_rad = (p_bird_kill + 10.0) if speed_array[w_idx] < 0.1 else dynamic_aware_radius
+                # T-Rex motion vision + Hamilton selfish-herd predator-confusion dilution
+                if speed_array[w_idx] < 0.1:
+                    aware_rad = p_bird_kill + 10.0
+                else:
+                    herd_peers = 0
+                    for hb_i in range(len(bots_x)):
+                        if bots_active[hb_i] and bots_health[hb_i] > 0.0:
+                            hdx = worm_x[w_idx] - bots_x[hb_i]
+                            hdy = worm_y[w_idx] - bots_y[hb_i]
+                            if (hdx * hdx + hdy * hdy) < 7225.0:
+                                herd_peers += 1
+                    if herd_peers > 0:
+                        aware_rad = max(p_bird_kill + 10.0, dynamic_aware_radius / (1.0 + (0.28 * float(herd_peers))))
+                    else:
+                        aware_rad = dynamic_aware_radius
                 
                 if dist < aware_rad and dist < closest_dist:
                     closest_dist = dist
@@ -702,7 +727,8 @@ def physics_step(
     calculate_tactile_signals(
         worm_x[0], worm_y[0], worm_angle[0], head_radius, foods_x, foods_y, foods_active,
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
-        inputs, env_width, env_height
+        inputs, env_width, env_height,
+        bots_x, bots_y, bots_active
     )
 
     # Derive left/right touch flags directly from active tactile sensors
@@ -792,7 +818,20 @@ def physics_step(
     calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, bots_x, bots_y, bots_active, bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived)
 
     ambient_temp = calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude)
-    calculate_thermal_sensors(ambient_temp, inputs, hot_sensor_indices, cold_sensor_indices) 
+    effective_temp = ambient_temp
+    if ambient_temp < 20.0:
+        # Nocturnal thermoregulatory social huddling with nearby conspecific bots (<= 60 px)
+        huddle_score = 0.0
+        for hb_i in range(len(bots_x)):
+            if bots_active[hb_i]:
+                hdx = worm_x[0] - bots_x[hb_i]
+                hdy = worm_y[0] - bots_y[hb_i]
+                hdist_sq = (hdx * hdx) + (hdy * hdy)
+                if hdist_sq < 3600.0:
+                    huddle_score += (1.0 - (math.sqrt(hdist_sq) / 60.0))
+        if huddle_score > 0.0:
+            effective_temp = ambient_temp + ((20.0 - ambient_temp) * min(0.85, 0.55 * huddle_score))
+    calculate_thermal_sensors(effective_temp, inputs, hot_sensor_indices, cold_sensor_indices) 
 
     # Left Eye (64 nodes starting at index 0, looking 30 degrees left)
     calculate_retinotopic_vision(

@@ -505,7 +505,8 @@ class Curriculum:
 
             # Allometric foraging/bioenergetic scaling (preserves starting_yolk invariant above)
             u_ratio = max(1.0, float(active_nodes_count) / max(1.0, n0_nodes))
-            r_ratio = max(1.0, float(tier.spawn_radius if tier.spawn_radius is not None else 600.0) / 225.0)
+            eff_forage_rad = float(tier.spawn_radius) if tier.spawn_radius is not None else 720.0
+            r_ratio = max(1.0, eff_forage_rad / 225.0)
             tier.connectome_ratio_u = float(u_ratio)
             tier.radius_ratio_r = float(r_ratio)
             if tier.max_stomach is None:

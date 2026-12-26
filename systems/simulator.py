@@ -820,7 +820,8 @@ def run_amortized_headless_kernel(
     raw_bird_odor=None,
     bird_odor_state=None,
     domain_metab_state=None,
-    metab_ema_state=None
+    metab_ema_state=None,
+    eggs_laid_count=0
 ):
     steps_executed = 0
     is_dead = False
@@ -1056,6 +1057,7 @@ def run_amortized_headless_kernel(
                     eggs_buffer[e_idx, 2] = worm_y[0]
                     eggs_buffer[e_idx, 3] = 50.0
                     eggs_active[e_idx] = True
+                    eggs_laid_count += 1
                     break
 
         # Incubating eggs countdown & predation
@@ -1102,7 +1104,7 @@ def run_amortized_headless_kernel(
         steps_executed, is_dead, death_reason_code,
         food_eaten_count, bird_attack_count, matured_eggs_count,
         min_x, max_x, min_y, max_y, egg_cooldown,
-        motor_l, motor_r, bite_power
+        motor_l, motor_r, bite_power, eggs_laid_count
     )
 
 
@@ -1689,6 +1691,7 @@ class WormEnvironment:
         food_eaten_count = 0
         bird_attack_count = 0
         matured_eggs_count = 0
+        eggs_laid_count = 0
         egg_cooldown = self.egg_cooldown
 
         chunk_size = 20 if diag_logger is not None else 100
@@ -1699,7 +1702,7 @@ class WormEnvironment:
                 steps_done, is_dead, death_code,
                 food_eaten_count, bird_attack_count, matured_eggs_count,
                 min_x, max_x, min_y, max_y, egg_cooldown,
-                self.motor_l, self.motor_r, self.bite_power
+                self.motor_l, self.motor_r, self.bite_power, eggs_laid_count
             ) = run_amortized_headless_kernel(
                 steps_to_run, self.frames_lived,
                 self.birds_active, self.birds_x, self.birds_y,
@@ -1806,7 +1809,8 @@ class WormEnvironment:
                 self.raw_bird_odor,
                 self.bird_odor_state,
                 self.domain_metab_state,
-                self.metab_ema_state
+                self.metab_ema_state,
+                eggs_laid_count
             )
 
             self.frames_lived += steps_done
@@ -1839,10 +1843,32 @@ class WormEnvironment:
         for i in range(1, food_eaten_count + 1):
             food_bonus += int(5000 / i)
 
-        # Harmonic Diminishing Returns for Matured Eggs
+        # Smooth Harmonic Reproduction & Incubation Credit:
+        # - 20% (4,000 / i) on valid adult oviposition (after paying full egg_cost ATP)
+        # - 80% (16,000 / i) on full hatching, plus continuous pro-rata incubation * nest-health
+        #   credit for surviving still-incubating eggs when the parent's evaluation ends
+        #   (eliminating the 2-frame +20,000 death-timing cliff while keeping 0 hatch bonus for bird-destroyed nests).
         egg_bonus = 0
+        for i in range(1, eggs_laid_count + 1):
+            egg_bonus += int(4000 / i)
         for i in range(1, matured_eggs_count + 1):
-            egg_bonus += int(20000 / i)
+            egg_bonus += int(16000 / i)
+
+        surviving_fracs = []
+        for e_idx in range(len(self.headless_eggs_active)):
+            if self.headless_eggs_active[e_idx]:
+                rem_t = float(self.headless_eggs_buffer[e_idx, 0])
+                e_hlth = float(self.headless_eggs_buffer[e_idx, 3])
+                if e_hlth > 0.0:
+                    prog = max(0.0, min(1.0, (250.0 - rem_t) / 250.0))
+                    hlth_frac = max(0.0, min(1.0, e_hlth / 50.0))
+                    surviving_fracs.append(prog * hlth_frac)
+        if surviving_fracs:
+            surviving_fracs.sort(reverse=True)
+            for idx_s, frac in enumerate(surviving_fracs):
+                rank_i = matured_eggs_count + idx_s + 1
+                if rank_i <= max(eggs_laid_count, matured_eggs_count + len(surviving_fracs)):
+                    egg_bonus += int(round((16000.0 / float(rank_i)) * frac))
 
         dx = max(abs(max_x - spawn_x), abs(min_x - spawn_x))
         dy = max(abs(max_y - spawn_y), abs(min_y - spawn_y))
@@ -1853,6 +1879,7 @@ class WormEnvironment:
             safe_dist = min(float(self.spawn_radius), safe_dist)
 
         self.last_food_eaten_count = int(food_eaten_count)
+        self.last_eggs_laid_count = int(eggs_laid_count)
         self.last_matured_eggs_count = int(matured_eggs_count)
         self.last_bird_attack_count = int(bird_attack_count)
         life_score = int((self.frames_lived // 10) + safe_dist + food_bonus + egg_bonus - (bird_attack_count * 1000))
