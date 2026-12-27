@@ -131,13 +131,13 @@ def _call_brain(frame, bp, b, max_stomach=11094.1, ratio_u=13.429):
 
 def test_pillar1_allometry_maturity_brakes_and_hybrid_oviposition():
     print("Running test_pillar1_allometry_maturity_brakes_and_hybrid_oviposition...")
-    bp = OrganismBlueprint("species_org_v11.json", seed=42)
+    bp = OrganismBlueprint("species_org_v12.json", seed=42)
     cur = Curriculum(bp, seed=42)
     t5 = cur.get_tier(5)
-    assert abs(t5.max_stomach - 11094.1) < 2.0, f"Unexpected T5 max_stomach: {t5.max_stomach}"
-    assert abs(t5.food_yield - 1396.5) < 2.0, f"Unexpected T5 food_yield: {t5.food_yield}"
-    assert abs(t5.egg_cost - 3026.1) < 2.0, f"Unexpected T5 egg_cost: {t5.egg_cost}"
-    assert abs(t5.starting_yolk - 1800.0) < 1e-6, f"starting_yolk changed: {t5.starting_yolk}"
+    assert abs(t5.max_stomach - 11387.4) < 2.0, f"Unexpected T5 max_stomach: {t5.max_stomach}"
+    assert abs(t5.food_yield - 1427.2) < 2.0, f"Unexpected T5 food_yield: {t5.food_yield}"
+    assert abs(t5.egg_cost - 3115.1) < 2.0, f"Unexpected T5 egg_cost: {t5.egg_cost}"
+    assert abs(t5.starting_yolk - 1750.0) < 1e-6, f"starting_yolk changed: {t5.starting_yolk}"
 
     # Verify regional metabolic weights
     assert bp.node_metab_weight[bp.motor_nodes[0]] == 1.0
@@ -201,7 +201,7 @@ def test_pillar1_allometry_maturity_brakes_and_hybrid_oviposition():
 
 def test_pillar2_kairomone_habituation_early_release_and_refreeze():
     print("Running test_pillar2_kairomone_habituation_early_release_and_refreeze...")
-    bp = OrganismBlueprint("species_org_v11.json", seed=42)
+    bp = OrganismBlueprint("species_org_v12.json", seed=42)
     N = bp.num_neurons
     b = _make_brain_buffers(bp, N)
     # Steady 0.55 ambient patrol odor -> 0% freeze after adaptation
@@ -283,7 +283,7 @@ def test_pillar3a_ito_50k_zero_drift_and_turrigiano():
         assert 0.75 <= l1_ratio <= 1.35, f"{scale} L1 ratio out of [0.75, 1.35]: {l1_ratio}"
 
     # Turrigiano keeps ancestral old->old bit-exact
-    bp = OrganismBlueprint("species_org_v11.json", seed=42)
+    bp = OrganismBlueprint("species_org_v12.json", seed=42)
     cur = Curriculum(bp, seed=42)
     dna = generate_dna(bp, cur, target_tier=5, seed=42)
     scaled = apply_turrigiano_homeostasis(dna, bp, cur, 5)
@@ -431,7 +431,7 @@ def test_pillar3b_paired_crn_racing_and_clean_reseed():
     assert len(turrigiano_calls) >= 1, "Expected Turrigiano homeostasis callback after 10 I1 accepts"
 
     # Temp-dir clean Tier 4 -> Tier 5 reseed preserves ancestral old->old weights bit-exact
-    bp = OrganismBlueprint("species_org_v11.json", seed=42)
+    bp = OrganismBlueprint("species_org_v12.json", seed=42)
     cur = Curriculum(bp, seed=42)
     t4_dna = generate_dna(bp, cur, target_tier=4, seed=42)
     t5_clean = randomize_new_tier_nodes(t4_dna, 5, bp, cur, seed=42)

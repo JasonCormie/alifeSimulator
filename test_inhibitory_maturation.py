@@ -181,25 +181,40 @@ def test_inhibitory_synaptic_potentiation():
     print("🧪 2. INHIBITORY SYNAPTIC CURRENT MODULATION (mIPSC SCALING)")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     physio_dna = get_physio_dna(blueprint)
 
-    # Select a canonical LIF inhibitory interneuron and postsynaptic target in THERMAL_L
-    th_dom = blueprint.domain_name_to_idx["THERMAL_L"]
-    th_nodes = [
-        int(n) for n in blueprint.astrocyte_domains[th_dom]
-        if blueprint.node_biophysics_type[n] == 0
-        and not blueprint.protected_nodes_mask[n]
-        and not blueprint.motor_domain_mask[th_dom]
-    ]
-    inh_src = next(n for n in th_nodes if blueprint.node_signs[n] < 0)
-    target_node = next(
-        n for n in th_nodes
-        if n != inh_src
-        and blueprint.node_signs[n] > 0
-        and blueprint.flat_anatomy_mask[inh_src * blueprint.num_neurons + n] > 0.0
-        and (blueprint.neuron_type[inh_src] == 1 or blueprint.distance_buffer[inh_src * blueprint.num_neurons + n] <= blueprint.r_max)
-    )
+    # Select a canonical LIF inhibitory interneuron and postsynaptic target in a non-motor cortical/subcortical domain
+    th_dom = None
+    inh_src = None
+    target_node = None
+    for d_name in ("THERMAL_L", "GEN3_L", "VISUAL_CORTEX_L", "OLFACTORY_L", "SSC_L", "OUT_L"):
+        if d_name not in blueprint.domain_name_to_idx:
+            continue
+        d_cand = blueprint.domain_name_to_idx[d_name]
+        cand_nodes = [
+            int(n) for n in blueprint.astrocyte_domains[d_cand]
+            if blueprint.node_biophysics_type[n] == 0
+            and not blueprint.protected_nodes_mask[n]
+            and not blueprint.motor_domain_mask[d_cand]
+        ]
+        inh_cands = [n for n in cand_nodes if blueprint.node_signs[n] < 0]
+        for s_n in inh_cands:
+            tgt_cands = [
+                n for n in cand_nodes
+                if n != s_n
+                and blueprint.node_signs[n] > 0
+                and blueprint.flat_anatomy_mask[s_n * blueprint.num_neurons + n] > 0.0
+                and (blueprint.neuron_type[s_n] == 1 or blueprint.distance_buffer[s_n * blueprint.num_neurons + n] <= blueprint.r_max)
+            ]
+            if tgt_cands:
+                th_dom = d_cand
+                inh_src = s_n
+                target_node = tgt_cands[0]
+                break
+        if inh_src is not None:
+            break
+    assert inh_src is not None and target_node is not None, "Expected valid LIF inh->exc pair in blueprint"
 
     w_idx = inh_src * blueprint.num_neurons + target_node
 
@@ -240,17 +255,26 @@ def test_fast_spiking_refractory_acceleration():
     print("🧪 3. FAST-SPIKING INTERNEURON REFRACTORY ACCELERATION")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     physio_dna = get_physio_dna(blueprint)
 
-    th_dom = blueprint.domain_name_to_idx["THERMAL_L"]
-    inh_node = next(
-        int(n) for n in blueprint.astrocyte_domains[th_dom]
-        if blueprint.node_biophysics_type[n] == 0
-        and not blueprint.protected_nodes_mask[n]
-        and not blueprint.motor_domain_mask[th_dom]
-        and blueprint.node_signs[n] < 0
-    )
+    inh_node = None
+    for d_name in ("THERMAL_L", "GEN3_L", "VISUAL_CORTEX_L", "OLFACTORY_L", "SSC_L", "OUT_L"):
+        if d_name not in blueprint.domain_name_to_idx:
+            continue
+        d_cand = blueprint.domain_name_to_idx[d_name]
+        if blueprint.motor_domain_mask[d_cand]:
+            continue
+        cands = [
+            int(n) for n in blueprint.astrocyte_domains[d_cand]
+            if blueprint.node_biophysics_type[n] == 0
+            and not blueprint.protected_nodes_mask[n]
+            and blueprint.node_signs[n] < 0
+        ]
+        if cands:
+            inh_node = cands[0]
+            break
+    assert inh_node is not None, "Expected non-motor canonical LIF inhibitory interneuron"
 
     # Run spike at Frame 150 (early juvenile: THPROG = 1.0)
     b150 = create_test_buffers(blueprint)

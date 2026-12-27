@@ -12,7 +12,7 @@ for all 6 physical 2.5D cards:
 plus a combined 6-page printable PDF.
 
 Usage:
-    ~/.venvs/worm/bin/python generate_printouts.py [--species species_org_v11.json]
+    ~/.venvs/worm/bin/python generate_printouts.py [--species species_org_v12.json]
 """
 
 import os
@@ -680,7 +680,7 @@ def _render_cerebellar_sheet(bp: OrganismBlueprint, out_dir: str):
     return fname
 
 
-def generate_printouts(blueprint_path="species_org_v11.json"):
+def generate_printouts(blueprint_path="species_org_v12.json"):
     print(f"📄 Loading blueprint: {blueprint_path}...")
     with open(blueprint_path) as f:
         spec = json.load(f)
@@ -716,6 +716,6 @@ def generate_printouts(blueprint_path="species_org_v11.json"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="ALIFE v11 Option A Domain Maps Printout Generator")
-    parser.add_argument("--species", default="species_org_v11.json", help="Path to species JSON blueprint")
+    parser.add_argument("--species", default="species_org_v12.json", help="Path to species JSON blueprint")
     args = parser.parse_args()
     generate_printouts(args.species)

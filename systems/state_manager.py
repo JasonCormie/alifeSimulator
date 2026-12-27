@@ -302,7 +302,7 @@ def screen_candidate_seeds_report(species_path_or_dict, count=10):
     return sorted_res
 
 
-def resolve_lineage_seed(tier, explicit_seed=None, species_path="species_org_v11.json", default_fallback=42):
+def resolve_lineage_seed(tier, explicit_seed=None, species_path="species_org_v12.json", default_fallback=42):
     """
     Resolves the authoritative lineage seed for an organism bloodline.
     
@@ -787,7 +787,7 @@ def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None)
     """
     if not isinstance(dna, np.ndarray):
         return dna
-    N_new = getattr(blueprint, "num_neurons", 1168)
+    N_new = getattr(blueprint, "num_neurons", 1360)
     syn_new = getattr(blueprint, "synapse_count", N_new * N_new)
     physio_new = len(blueprint.physio_start) if hasattr(blueprint, "physio_start") else 0
     target_len = syn_new + physio_new if expected_len is None else expected_len

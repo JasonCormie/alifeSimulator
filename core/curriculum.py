@@ -278,6 +278,11 @@ class Curriculum:
             "CB_GRANULAR_UBC": ["CB_GRANULAR_L", "CB_VERMIS_GRANULAR", "CB_GRANULAR_R"],
             "CB_PURKINJE_PLCB4": ["CB_PURKINJE_PLCB4_L", "CB_VERMIS_PLCB4", "CB_PURKINJE_PLCB4_R"],
             "CB_PURKINJE_ALDOC": ["CB_PURKINJE_ALDOC_L", "CB_VERMIS_ALDOC", "CB_PURKINJE_ALDOC_R"],
+            "HIPP_LOOP": ["POS_HD_L", "POS_HD_R", "MEC_GRID_L", "MEC_GRID_R", "CA3_L", "CA3_R", "CA1_L", "CA1_R", "SUBICULUM_L", "SUBICULUM_R", "LATERAL_SEPTUM_L", "LATERAL_SEPTUM_R"],
+            "TRIGEMINAL_GRIP": ["TRIGEMINAL_GRIP_L", "TRIGEMINAL_GRIP_R"],
+            "PFC_BG": ["MPFC_L", "MPFC_R", "MD_THALAMUS_L", "MD_THALAMUS_R", "STRIATUM_D1_L", "STRIATUM_D1_R", "STRIATUM_D2_L", "STRIATUM_D2_R", "BG_GATING_L", "BG_GATING_R"],
+            "INSULA_PBN": ["INSULA_PBN_L", "INSULA_PBN_R"],
+            "STRIATUM_TS": ["STRIATUM_TS_L", "STRIATUM_TS_R"],
             "SAC_L": ["VISUAL_CORTEX_L"],
             "SSC_L": ["VISUAL_CORTEX_L"],
             "SAC_R": ["VISUAL_CORTEX_R"],
@@ -545,7 +550,8 @@ class Curriculum:
             spawn_radius=300, 
             unlocked_nodes=self._resolve_nodes(["CPG_PACEMAKER", "SCN_CLOCK", "TEMP_HOT_R", "TEMP_COLD_R", "TEMP_HOT_L", "TEMP_COLD_L"]) 
              + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.30, 0.40)
-             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.00, 0.30),
+             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.00, 0.30)
+             + self._get_hidden_slice(["HIPP_LOOP"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
             hero_threshold=21000
@@ -564,7 +570,9 @@ class Curriculum:
             # Cerebellar Forward Model (CARD_CB): vestibular/proprioceptive afferents, IO climbing fibres
             # and the first DCN / UBC / Purkinje cohort come online with wall contact
             + self._resolve_nodes(["VESTIB_PROPRIO_L", "VESTIB_PROPRIO_R", "IO_CLIMBING_L", "IO_CLIMBING_R"])
-            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.00, 0.40),
+            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.00, 0.40)
+            + self._get_hidden_slice(["HIPP_LOOP"], 0.30, 0.40)
+            + self._get_hidden_slice(["TRIGEMINAL_GRIP"], 0.00, 0.40),
             spawn_predators=False,
             num_birds=0,
             hero_threshold=22000,
@@ -578,7 +586,8 @@ class Curriculum:
             score_threshold=1750,
             spawn_radius=400,
             unlocked_nodes=self._resolve_nodes(["EYE_L", "EYE_R"])
-            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R"], 0.00, 0.40),
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R"], 0.00, 0.40)
+            + self._get_hidden_slice(["PFC_BG"], 0.00, 0.40),
             spawn_predators=True,
             num_birds=3,
             hero_threshold=23500,
@@ -596,7 +605,11 @@ class Curriculum:
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.40, 0.50)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.50, 0.60)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.40, 0.50)
-            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.40, 0.55),
+            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.40, 0.55)
+            + self._get_hidden_slice(["HIPP_LOOP"], 0.40, 0.50)
+            + self._get_hidden_slice(["TRIGEMINAL_GRIP"], 0.40, 0.55)
+            + self._get_hidden_slice(["PFC_BG"], 0.40, 0.55)
+            + self._get_hidden_slice(["INSULA_PBN"], 0.00, 0.50),
             spawn_predators=True,
             num_birds=4,
             hero_threshold=25000,
@@ -615,7 +628,12 @@ class Curriculum:
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.50, 0.70)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.60, 0.70)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.50, 0.70)
-            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.55, 0.75),
+            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.55, 0.75)
+            + self._get_hidden_slice(["HIPP_LOOP"], 0.50, 0.70)
+            + self._get_hidden_slice(["TRIGEMINAL_GRIP"], 0.55, 0.75)
+            + self._get_hidden_slice(["PFC_BG"], 0.55, 0.75)
+            + self._get_hidden_slice(["INSULA_PBN"], 0.50, 0.75)
+            + self._get_hidden_slice(["STRIATUM_TS"], 0.00, 0.60),
             spawn_predators=True,
             num_birds=10,
             hero_threshold=30000,
@@ -634,7 +652,12 @@ class Curriculum:
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.70,1.00)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.70, 1.00)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.70, 1.00)
-            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.75, 1.00),
+            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.75, 1.00)
+            + self._get_hidden_slice(["HIPP_LOOP"], 0.70, 1.00)
+            + self._get_hidden_slice(["TRIGEMINAL_GRIP"], 0.75, 1.00)
+            + self._get_hidden_slice(["PFC_BG"], 0.75, 1.00)
+            + self._get_hidden_slice(["INSULA_PBN"], 0.75, 1.00)
+            + self._get_hidden_slice(["STRIATUM_TS"], 0.60, 1.00),
             spawn_predators=True,
             num_birds=10,
             hero_threshold=40000,

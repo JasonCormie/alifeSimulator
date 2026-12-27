@@ -51,7 +51,7 @@ class MidlineHubWorker:
     def __init__(
         self,
         shm_ctx: OrganismSharedMemory,
-        schema_path: str = "species_org_v11.json",
+        schema_path: str = "species_org_v12.json",
         dna=None,
         tier: int = 6,
     ):
@@ -105,6 +105,8 @@ class MidlineHubWorker:
         self.metabolic_waste = np.zeros(N, dtype=np.float64)
         self.neuron_fatigue = np.zeros(N, dtype=np.float64)
         self.synaptic_tags = np.zeros(bp.synapse_count, dtype=np.float64)
+        self.p_struct = np.zeros(bp.synapse_count, dtype=np.float32)
+        self.cog_state = np.zeros((6, N), dtype=np.float64)
         self.vesicular_zinc = np.ones(N, dtype=np.float64)
         self.sac_ach = np.zeros(N, dtype=np.float64)
         self.sac_gaba = np.zeros(N, dtype=np.float64)
@@ -126,7 +128,7 @@ class MidlineHubWorker:
         self.domain_activity = np.zeros(D, dtype=np.float64)
         self.syncytium_weights = bp.syncytium_init_weights.copy()
         self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25], dtype=np.float64)
-        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.oxytocin = np.zeros(D, dtype=np.float64)
         self.oxt_metabolite = np.zeros(D, dtype=np.float64)
         self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
@@ -136,7 +138,7 @@ class MidlineHubWorker:
         self.dopegal = np.full(D, 1.4, dtype=np.float64)
         self.signal_history = np.zeros((4, N), dtype=np.float64)
         self.gaba_b_clamp = np.zeros(N, dtype=np.float64)
-        self.brain_scratch_nf = np.zeros((7, N), dtype=np.float64)
+        self.brain_scratch_nf = np.zeros((12, N), dtype=np.float64)
         self.brain_scratch_nb = np.zeros((1, N), dtype=np.bool_)
         self.brain_scratch_df = np.zeros((18, D), dtype=np.float64)
         self.brain_scratch_di = np.zeros((5, D), dtype=np.int32)
@@ -282,6 +284,8 @@ class MidlineHubWorker:
             scratch_df=self.brain_scratch_df,
             scratch_di=self.brain_scratch_di,
             scratch_db=self.brain_scratch_db,
+            p_struct=self.p_struct,
+            cog_state=self.cog_state,
         )
 
         self.activations[~self.midline_node_mask] = 0.0
@@ -354,7 +358,7 @@ class MidlineHubWorker:
 def run_midline_hub():
     parser = argparse.ArgumentParser(description="Unpaired Midline Hub Microservice Worker (Core 3)")
     parser.add_argument("--id", type=int, default=1)
-    parser.add_argument("--schema", type=str, default="species_org_v11.json")
+    parser.add_argument("--schema", type=str, default="species_org_v12.json")
     parser.add_argument("--dna", type=str, default="")
     parser.add_argument("--tier", type=int, default=6)
     args = parser.parse_args()

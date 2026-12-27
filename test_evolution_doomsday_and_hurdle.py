@@ -115,7 +115,7 @@ def test_fresh_tier_hurdle_does_not_seed_absolute_ceiling(tmp_path, monkeypatch)
     """Tier N>0 initialization keeps 75% hurdle in local_target_score while .npz starts at earned score 0."""
     monkeypatch.setattr(state_manager, "CHAMPIONS_DIR", str(tmp_path))
 
-    bp = OrganismBlueprint("species_org_v11.json", seed=101)
+    bp = OrganismBlueprint("species_org_v12.json", seed=101)
     curr = Curriculum(blueprint=bp, seed=101)
     expected_len = bp.synapse_count + len(bp.physio_start)
 
@@ -262,7 +262,7 @@ def test_interrupt_and_resume_preserve_active_branch_and_vault_separately(tmp_pa
     monkeypatch.setattr(state_manager, "CHAMPIONS_DIR", str(tmp_path))
     bp = _make_tiny_blueprint(n=4, n_phys=4)
     expected_len = bp.synapse_count + len(bp.physio_start)
-    curr = Curriculum(blueprint=OrganismBlueprint("species_org_v11.json", seed=42), seed=42)
+    curr = Curriculum(blueprint=OrganismBlueprint("species_org_v12.json", seed=42), seed=42)
 
     dna_start = _dna_with_tag(1.0, expected_len)
     np.savez(os.path.join(tmp_path, "tier_0_best.npz"), time=1000, weights=dna_start, seed=42)
@@ -333,7 +333,7 @@ def test_legacy_unearned_hurdle_reconciliation(tmp_path, monkeypatch):
     monkeypatch.setattr(state_manager, "CHAMPIONS_DIR", str(tmp_path))
     bp = _make_tiny_blueprint(n=4, n_phys=4)
     expected_len = bp.synapse_count + len(bp.physio_start)
-    curr = Curriculum(blueprint=OrganismBlueprint("species_org_v11.json", seed=42), seed=42)
+    curr = Curriculum(blueprint=OrganismBlueprint("species_org_v12.json", seed=42), seed=42)
 
     dna_seed = _dna_with_tag(1.0, expected_len)
     dna_c1 = _dna_with_tag(2.0, expected_len)

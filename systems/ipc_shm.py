@@ -9,8 +9,8 @@ MAX_FOODS = 64
 MAX_BIRDS = 16
 MAX_OTHER_WORMS = 16
 MAX_MOTORS = 8
-MAX_HEMI_NODES = 1280    # Full v11 Option A (1168+) connectome signal vector width for callosal / midline rings
-MAX_HEMI_DOMAINS = 64    # Max astrocyte domains for cross-process fibrous syncytium sync
+MAX_HEMI_NODES = 2048    # Full v12 (1360+) connectome signal vector width for callosal / midline rings
+MAX_HEMI_DOMAINS = 128   # Max astrocyte domains for cross-process fibrous syncytium sync
 HEMI_META_STRIDE = 16    # Per-tick lock-free coordination, motor commands & USWS flags
 
 SENSORY_SCALARS_COUNT = 20

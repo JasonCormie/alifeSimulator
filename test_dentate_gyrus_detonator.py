@@ -17,7 +17,7 @@ Verifies:
    - High-frequency burst drives conditional detonation via feedforward disinhibition
      and pyramidal LTP.
 4. End-to-End Simulation Stability:
-   - 30 live environment steps with full active physics & brain_step on species_org_v11.json.
+   - 30 live environment steps with full active physics & brain_step on species_org_v12.json.
 """
 
 import os
@@ -33,7 +33,7 @@ from core.curriculum import Curriculum
 from core.genetics import generate_dna
 from core.physiology_engine import brain_step, compile_sparse_matrices_numba
 
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v12.json")
 
 
 def test_vesicular_zinc_allosteric_brake():

@@ -70,7 +70,7 @@ def _assert_biological_masks(dna, blueprint, curriculum, target_tier, reference_
 
 def test_multiscale_mutation_scaling_and_masks():
     print("Running test_multiscale_mutation_scaling_and_masks...")
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     curr = Curriculum(blueprint=bp, seed=256087)
     target_tier = 3
 
@@ -115,7 +115,7 @@ def test_multiscale_mutation_scaling_and_masks():
 
 def test_domain_block_and_wasteland_graft_crossover():
     print("Running test_domain_block_and_wasteland_graft_crossover...")
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     curr = Curriculum(blueprint=bp, seed=256087)
     target_tier = 3
     N = bp.num_neurons
@@ -687,7 +687,7 @@ def test_global_doomsday_cross_island_tournament():
 
 def test_state_manager_islands_roundtrip():
     print("Running test_state_manager_islands_roundtrip...")
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     curr = Curriculum(blueprint=bp, seed=256087)
     target_tier = 3
     dna0 = generate_dna(bp, curr, target_tier, seed=256087)
@@ -774,7 +774,7 @@ def test_lineage_dot_islands_and_sex_rendering():
     print("Running test_lineage_dot_islands_and_sex_rendering...")
     # Build a rich 4-island lineage containing legacy trunk, 4 island swimlanes,
     # asexual mutants, domain_block sex, wasteland_graft, wasteland repop, Vault peak, and Tournament.
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     curr = Curriculum(blueprint=bp, seed=256087)
     dna0 = generate_dna(bp, curr, 3, seed=256087)
 
@@ -967,7 +967,7 @@ def test_tournament_dethrones_stale_high_ceiling_vault():
     # Stale Vault holds inflated 15-life peak ceiling=20586, but its real 50-life score is 12400.
     # I2:BR_B beats it head-to-head on the 50-life tournament at 14100 (< 20586, > 12400).
     # Verify BOTH engine state AND tier_3_best.npz on disk are replaced with I2:BR_B at 14100!
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     curr = Curriculum(blueprint=bp, seed=256087)
     target_tier = 3
 
@@ -1184,7 +1184,7 @@ def test_vault_takeover_below_local_target_promotes_and_logs_50l_dot():
     # 50L=16616) while local_target_score is still higher (15200).
     # Must STILL promote into I0, emit a golden PEAK DOT node displaying 50-life score 16616,
     # and preserve local_target_score without stepping backward!
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     curr = Curriculum(blueprint=bp, seed=256087)
     target_tier = 4
 
@@ -1288,7 +1288,7 @@ def test_vault_takeover_below_local_target_promotes_and_logs_50l_dot():
 
 def test_tournament_vault_win_reanchors_stale_ceiling_and_stage2_crn_dethrones():
     print("Running test_tournament_vault_win_reanchors_stale_ceiling_and_stage2_crn_dethrones...")
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     curr = Curriculum(blueprint=bp, seed=256087)
     target_tier = 4
 
@@ -1455,7 +1455,7 @@ def test_dethrone_escalating_margin_and_streak_reset():
     # Verify escalating +4% -> +6% -> +8% head-to-head dethrone bar across Core & Wasteland,
     # non-reset of doom_counter, preservation of absolute_ceiling_score, slate DETHRONE vs gold PEAK DOT nodes,
     # state persistence of dethrone_streak, and reset on both true upward PEAK and Doomsday Tournament.
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     curr = Curriculum(blueprint=bp, seed=256087)
     target_tier = 4
 
@@ -1628,7 +1628,7 @@ def test_validation_benchmark_triggers_csv_and_plot_overlay():
     assert s_a != s_other_tier and all(x > 0 for x in s_a)
 
     # 2. Engine benchmark trigger lifecycle: init -> periodic -> tournament (no double trigger on tournament wave)
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     curr = Curriculum(blueprint=bp, seed=256087)
     target_tier = 4
     dna0 = generate_dna(bp, curr, target_tier, seed=256087)

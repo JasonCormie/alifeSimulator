@@ -6,7 +6,7 @@ champion while preserving 100% of ancestral Tier 0..4 synapses bit-for-bit and
 re-anchoring drifted core islands onto the upgraded Vault.
 
 Usage:
-    python3 scripts/reseed_tier5_limbic.py [--tier 5] [--species species_org_v11.json] [--dry-run] [--no-reanchor-islands] [--force]
+    python3 scripts/reseed_tier5_limbic.py [--tier 5] [--species species_org_v12.json] [--dry-run] [--no-reanchor-islands] [--force]
 """
 import argparse
 import datetime
@@ -121,7 +121,7 @@ def upgrade_dna_limbic_tracts(dna, blueprint, curriculum, target_tier, seed=None
 def main():
     parser = argparse.ArgumentParser(description="Seed innate predator-detection limbic tracts onto Tier 5+ Vault.")
     parser.add_argument("--tier", type=int, default=5, help="Curriculum tier to upgrade (default: 5)")
-    parser.add_argument("--species", type=str, default="species_org_v11.json", help="Species blueprint JSON")
+    parser.add_argument("--species", type=str, default="species_org_v12.json", help="Species blueprint JSON")
     parser.add_argument("--seed", type=int, default=None, help="Lineage seed override (default: from .npz / state_manager)")
     parser.add_argument("--dry-run", action="store_true", help="Inspect synapse deltas without modifying files")
     parser.add_argument("--no-reanchor-islands", action="store_true", help="Keep current island DNAs untouched (only seed Vault)")

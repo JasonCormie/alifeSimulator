@@ -18,20 +18,24 @@ def test_amygdala_fear_partition():
     print("=================================================================")
     print("🧪 1. BLUEPRINT DOMAIN SEGREGATION (fear_domains_mask)")
     print("=================================================================")
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     
-    # Domains in species_org_v11 (47 bilateral + midline domains):
-    # Fear gating strictly covers hippocampal/cognitive domains (CORE1/2/3_L/R, THERMAL_L/R, etc.)
-    # and excludes retinas, SAC, V1, SSC, amygdala, habenula, motor, spinal reflex, CPG, and cerebellum.
+    # Domains in species_org_v12 (75 bilateral + midline domains):
+    # Fear GABA gating strictly covers hypothalamic/neuroendocrine/IPN hubs (HYPOTHALAMUS, NEUROENDOCRINE, IPN_HUB)
+    # and excludes cognitive/hippocampal/PFC/BG domains (so acute threat does not wipe WM/cognition),
+    # retinas, SAC, V1, SSC, amygdala, habenula, motor, spinal reflex, CPG, and cerebellum.
     d_idx = bp.domain_name_to_idx
     active_fear_domains = {d for d, val in enumerate(bp.fear_domains_mask) if val}
-    required_cognitive = {
-        d_idx[name] for name in ("CORE1_L", "CORE2_L", "CORE3_L", "CORE1_R", "CORE2_R", "CORE3_R")
-    }
-    assert required_cognitive.issubset(active_fear_domains), (
-        f"Missing hippocampal domains in fear_domains_mask! Required {required_cognitive}, got {active_fear_domains}"
+    expected_fear = {d_idx[name] for name in ("HYPOTHALAMUS", "NEUROENDOCRINE", "IPN_HUB")}
+    assert active_fear_domains == expected_fear, (
+        f"Unexpected v12 fear_domains_mask! Expected {expected_fear}, got {active_fear_domains}"
     )
-    print(f"  ✅ Fear Gating Mask contains {len(active_fear_domains)} Cognitive & Hippocampal domains: {sorted(list(active_fear_domains))}")
+    for cog_name in (
+        "CORE1_L", "CORE2_L", "CORE3_L", "CORE1_R", "CORE2_R", "CORE3_R",
+        "CA3_L", "CA3_R", "CA1_L", "CA1_R", "MPFC_L", "MPFC_R",
+    ):
+        assert not bp.fear_domains_mask[d_idx[cog_name]], f"v12 {cog_name} must be excluded from fear_domains_mask!"
+    print(f"  ✅ Fear Gating Mask strictly targets {len(active_fear_domains)} subcortical hubs: {sorted(list(active_fear_domains))}")
     
     # Motor actuators and reflex arc protection
     motor_domains = {d for d, val in enumerate(bp.motor_domain_mask) if val}
@@ -177,16 +181,20 @@ def test_v11_amygdala_bbb_serial_gating_bilateral_cea_and_bla_gaba():
     print("\n=================================================================")
     print("🧪 4. V11 BLA->CeA SERIAL GATING, BILATERAL CEA SPIKES & BLA GABA")
     print("=================================================================")
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     N = bp.num_neurons
     mask = bp.flat_anatomy_mask.reshape((N, N))
 
-    # 1. Topology/Dale compatibility against live V5 checkpoint (if present)
+    # 1. Topology/Dale compatibility against live V5 checkpoint (if v12-sized & present)
     if os.path.exists("champions/tier_5_best.npz"):
         with np.load("champions/tier_5_best.npz") as d:
-            w_ckpt = d["weights"][: N * N].reshape((N, N))
-        assert np.sum(w_ckpt[bp.node_signs > 0] < -1e-9) == 0
-        assert np.sum(w_ckpt[bp.node_signs < 0] > 1e-9) == 0
+            raw_w = d["weights"]
+        if len(raw_w) >= N * N:
+            w_ckpt = raw_w[: N * N].reshape((N, N))
+            assert np.sum(w_ckpt[bp.node_signs > 0] < -1e-9) == 0
+            assert np.sum(w_ckpt[bp.node_signs < 0] > 1e-9) == 0
+        else:
+            print(f"  [INFO] skipping pre-v12 topology check on champions/tier_5_best.npz (len={len(raw_w)} < {N * N})")
 
     # 2. BLA convergent open; CeA strictly serial from ipsi BLA/AMY/HAB/HYP/IPN; PVN restricted
     bla_l, bla_r = bp.idx_amygdala_bla_l, bp.idx_amygdala_bla_r
@@ -318,14 +326,14 @@ def test_v11_amygdala_bbb_serial_gating_bilateral_cea_and_bla_gaba():
         idx_amygdala_bla_r=bla_r, idx_amygdala_cea_r=cea_r,
     )
     assert activations[bla_l] == 0.0, "Local ambient_gaba must inhibit BLA_L"
-    # Verify GEN3_L/R (Type 7 SC_PREMOTOR_VECTOR) and SOMA1 (Type 8 SC_FIXATION_OPN) are excluded from fear_domains_mask
-    # while CORE1..3_L/R and HYPOTHALAMUS remain included.
+    # Verify GEN3_L/R, SOMA1, and v12 cognitive/hippocampal domains (CORE1..3_L/R) are excluded from fear_domains_mask
+    # while HYPOTHALAMUS remains included.
     for d_idx, lbl in enumerate(bp.domain_labels):
-        if lbl in ("GEN3_L", "GEN3_R", "SOMA1"):
-            assert not bp.fear_domains_mask[d_idx], f"{lbl} (d={d_idx}) must NOT be in v11 fear_domains_mask!"
-        if lbl in ("CORE1_L", "CORE1_R", "CORE2_L", "CORE2_R", "CORE3_L", "CORE3_R", "HYPOTHALAMUS"):
-            assert bp.fear_domains_mask[d_idx], f"{lbl} (d={d_idx}) MUST remain in v11 fear_domains_mask!"
-    print("  ✅ v11 BLA->CeA serial gating, bilateral CEA_L/R spikes, BLA ambient_gaba inhibition & GEN3/SOMA1 exclusion verified.")
+        if lbl in ("GEN3_L", "GEN3_R", "SOMA1", "CORE1_L", "CORE1_R", "CORE2_L", "CORE2_R", "CORE3_L", "CORE3_R"):
+            assert not bp.fear_domains_mask[d_idx], f"{lbl} (d={d_idx}) must NOT be in v12 fear_domains_mask!"
+        if lbl == "HYPOTHALAMUS":
+            assert bp.fear_domains_mask[d_idx], f"{lbl} (d={d_idx}) MUST remain in v12 fear_domains_mask!"
+    print("  ✅ v12 BLA->CeA serial gating, bilateral CEA_L/R spikes, BLA ambient_gaba inhibition & cognitive/GEN3/SOMA1 exclusion verified.")
 
 
 if __name__ == "__main__":

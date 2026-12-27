@@ -23,7 +23,7 @@ from core.physiology_engine import brain_step, syncytium_step
 from systems.simulator import WormEnvironment
 from systems.state_manager import _upgrade_physio_tail_if_compatible
 
-V11_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
+V11_PATH = os.path.join(os.path.dirname(__file__), "species_org_v12.json")
 
 
 def _make_v11_env(tier=0, seed=42):
@@ -122,10 +122,10 @@ def _step_brain(env, frames_lived, sun_intensity=-1.0):
 def test_1_38_gene_schema_and_3000f_solar_cycle():
     bp = OrganismBlueprint(V11_PATH, seed=42)
     env_bp = EnvironmentBlueprint()
-    assert len(bp.physio_start) == 38
-    assert len(bp.physio_min) == 38 and len(bp.physio_max) == 38
-    assert len(bp.get_physio_labels()) == 38
-    assert len(PHYSIO_GENE_UNLOCK_TIER) == 38
+    assert len(bp.physio_start) == 42
+    assert len(bp.physio_min) == 42 and len(bp.physio_max) == 42
+    assert len(bp.get_physio_labels()) == 42
+    assert len(PHYSIO_GENE_UNLOCK_TIER) == 42
     assert np.isclose(bp.physio_start[36], 2275.0)
     assert np.isclose(bp.physio_start[37], 0.12)
     assert np.isclose(bp.physio_min[36], 1500.0) and np.isclose(bp.physio_max[36], 3300.0)
@@ -135,11 +135,12 @@ def test_1_38_gene_schema_and_3000f_solar_cycle():
     day_len = (2.0 * math.pi) / float(env_bp.env_params[4])
     assert np.isclose(day_len, 3000.0, rtol=1e-6), f"Expected 3000f solar day, got {day_len}"
 
-    # Legacy 36-gene champion auto-upgrade
+    # Legacy 36-gene & 38-gene champion auto-upgrade to 42 genes
     dna_36 = np.concatenate([np.zeros(bp.synapse_count), bp.physio_start[:36].copy()])
     up = _upgrade_physio_tail_if_compatible(dna_36, bp, bp.dna_length)
     assert len(up) == bp.dna_length
-    assert np.allclose(up[-2:], [2275.0, 0.12])
+    assert np.allclose(up[-6:-4], [2275.0, 0.12])
+    assert np.allclose(up[-4:], bp.physio_start[38:42])
 
 
 def test_2_domain_size_invariance_and_locked_domain_isolation():

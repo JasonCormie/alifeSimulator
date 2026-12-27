@@ -13,7 +13,7 @@ from core.curriculum import Curriculum
 # ==========================================================
 parser = argparse.ArgumentParser(description="DNA Forensics & Microservice Lab")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to inspect.")
-parser.add_argument('--species', type=str, default="species_org_v11.json", help="Path to species JSON blueprint.")
+parser.add_argument('--species', type=str, default="species_org_v12.json", help="Path to species JSON blueprint.")
 parser.add_argument('--file', type=str, default="", help="Optional explicit path to .npz champion file.")
 parser.add_argument('--seed', type=int, default=None, help="Optional lineage seed override.")
 args = parser.parse_args()

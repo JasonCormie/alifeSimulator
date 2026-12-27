@@ -18,7 +18,7 @@ from core.curriculum import Curriculum
 from core.physiology_engine import brain_step
 from systems.simulator import WormEnvironment
 
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v12.json")
 
 
 def _make_hemispheric_blueprint(overrides=None):

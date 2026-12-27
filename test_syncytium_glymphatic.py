@@ -201,7 +201,7 @@ def test_glymphatic_clearance_and_infraslow_oscillations():
     print("=================================================================")
     print("🧪 4. GLYMPHATIC CLEARANCE FORMULA & INFRASLOW NORADRENERGIC WAVES")
     print("=================================================================")
-    blueprint = OrganismBlueprint(json_path="species_org_v11.json")
+    blueprint = OrganismBlueprint(json_path="species_org_v12.json")
     curriculum = Curriculum(blueprint=blueprint, base_mutation_rate=0.1)
     env = WormEnvironment(dna=np.zeros(blueprint.dna_length, dtype=np.float64), blueprint=blueprint, curriculum=curriculum)
 

@@ -115,7 +115,7 @@ def test_target_deprivation_and_axon_retraction():
     print("=" * 65)
     print("🧪 1. TARGET DEPRIVATION & ACTIVE AXONAL RETRACTION")
     print("=" * 65)
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     b = make_test_buffers(blueprint)
     num_neurons = blueprint.num_neurons
 
@@ -147,7 +147,7 @@ def test_target_functional_rescue():
     print("\n" + "=" * 65)
     print("🧪 2. TARGET FUNCTIONAL RESCUE (CORRELATED RETROGRADE SURVIVAL)")
     print("=" * 65)
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     b = make_test_buffers(blueprint)
     num_neurons = blueprint.num_neurons
 
@@ -185,7 +185,7 @@ def test_multi_afferent_convergence_competition():
     print("\n" + "=" * 65)
     print("🧪 3. MULTI-AFFERENT CONVERGENCE COMPETITION")
     print("=" * 65)
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     b = make_test_buffers(blueprint)
     num_neurons = blueprint.num_neurons
 
@@ -232,7 +232,7 @@ def test_somatic_retrograde_apoptosis_vs_survival():
     print("\n" + "=" * 65)
     print("🧪 4. SOMATIC RETROGRADE APOPTOSIS VS. SURVIVAL")
     print("=" * 65)
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     b = make_test_buffers(blueprint)
     num_neurons = blueprint.num_neurons
 
@@ -280,7 +280,7 @@ def test_embryonic_grace_period():
     print("\n" + "=" * 65)
     print("🧪 5. EMBRYONIC GRACE PERIOD & IMMUNITY")
     print("=" * 65)
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     b = make_test_buffers(blueprint)
     num_neurons = blueprint.num_neurons
 

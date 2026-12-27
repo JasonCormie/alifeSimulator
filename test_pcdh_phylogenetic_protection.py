@@ -75,7 +75,7 @@ def test_apply_pcdh_culling_phylogenetic_protection_isolated():
 
 def test_worm_environment_tier_phylogenetic_masks():
     """Verify that WormEnvironment constructs and applies phylogenetic_mask correctly across Tiers 0..2 on 1088-neuron v10."""
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     curriculum = Curriculum(blueprint=blueprint)
     env_bp = EnvironmentBlueprint(width=900.0, height=800.0)
 
@@ -130,9 +130,13 @@ def test_champion_tier0_to_tier1_synapse_survival():
             t_dna = t_data['weights'] if 'weights' in t_data else t_data['dna']
             ckpt_seed = int(t_data['seed']) if 'seed' in t_data else 42
 
-        species_path = "species_org_v11.json" if len(t_dna) >= (1168 * 1168) else "species_org_v11.json"
+        species_path = "species_org_v12.json"
         blueprint = OrganismBlueprint(species_path, seed=ckpt_seed)
         curriculum = Curriculum(blueprint=blueprint, seed=ckpt_seed)
+        if len(t_dna) < blueprint.synapse_count:
+            from core.genetics import generate_dna
+            print(f"  [INFO] {ckpt_path} is pre-v12 ({len(t_dna)} < {blueprint.synapse_count}); using synthetic v12 Tier {src_tier} genome.")
+            t_dna = generate_dna(blueprint, curriculum, target_tier=src_tier, seed=ckpt_seed)
         t_dna = _upgrade_physio_tail_if_compatible(t_dna, blueprint, blueprint.dna_length)
         assert len(t_dna) == blueprint.dna_length, f"{ckpt_path} DNA length mismatch: {len(t_dna)} != {blueprint.dna_length}"
 

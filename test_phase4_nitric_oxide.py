@@ -32,8 +32,8 @@ from models.environment import EnvironmentBlueprint
 from systems.simulator import WormEnvironment
 
 def build_test_blueprint():
-    """Builds a test blueprint using species_org_v11.json with configured SC profiles."""
-    bp_v8 = OrganismBlueprint("species_org_v11.json")
+    """Builds a test blueprint using species_org_v12.json with configured SC profiles."""
+    bp_v8 = OrganismBlueprint("species_org_v12.json")
     spec = copy.deepcopy(bp_v8.raw_json)
 
     # Ensure we have SC_WFV_LOOMING (Type 6) and LIF (Type 0) nodes available

@@ -17,6 +17,8 @@ from bench_cognition import (
     make_arena_blueprint,
     run_assay_2_occlusion,
     run_assay_4_threat_recovery,
+    run_assay_5_delayed_visceral_cta,
+    run_assay_6_cerebellar_homeostasis_and_grip,
 )
 from core.curriculum import Curriculum
 from core.genetics import generate_dna
@@ -25,7 +27,7 @@ from systems.simulator import WormEnvironment
 
 
 def _make_subject():
-    bp = OrganismBlueprint("species_org_v11.json", seed=42)
+    bp = OrganismBlueprint("species_org_v12.json", seed=42)
     curr = Curriculum(blueprint=bp, seed=42)
     dna = generate_dna(bp, curr, target_tier=6, seed=42)
     return {
@@ -120,9 +122,30 @@ def test_4_conditioned_aversion_and_nrem_shy():
     )
 
 
+def test_5_cta_and_cb_grip_assays():
+    print("--- Test 5: 20s Delayed CTA & CARD_CB/MesV Grip Assays ---")
+    sub = _make_subject()
+    a5 = run_assay_5_delayed_visceral_cta(sub)
+    for k, v in a5.items():
+        assert math.isfinite(v), f"Non-finite assay_5.{k}={v}"
+    assert a5["novel_delta_w_l1"] > a5["familiar_delta_w_l1"], (
+        f"Expected novel CTA > familiar CTA ({a5['novel_delta_w_l1']} vs {a5['familiar_delta_w_l1']})"
+    )
+    a6 = run_assay_6_cerebellar_homeostasis_and_grip(sub)
+    for k, v in a6.items():
+        assert math.isfinite(v), f"Non-finite assay_6.{k}={v}"
+    assert a6["mean_dcn_rate"] > 0.05, f"Expected non-collapsed DCN baseline (>0.05), got {a6['mean_dcn_rate']}"
+    assert a6["grip_after_zone3_drop"] < 0.05, f"Expected Zone 3 emergency drop, got {a6['grip_after_zone3_drop']}"
+    print(
+        f"  ✅ Assay 5 (novel={a5['novel_delta_w_l1']:.3f}, fam={a5['familiar_delta_w_l1']:.3f}) "
+        f"& Assay 6 (DCN={a6['mean_dcn_rate']:.3f}, drop={a6['grip_after_zone3_drop']:.3f}) passed."
+    )
+
+
 if __name__ == "__main__":
     test_1_evaluator_bit_parity()
     test_2_iso_metabolic_lesion_integrity()
     test_3_occlusion_and_threat_recovery()
     test_4_conditioned_aversion_and_nrem_shy()
-    print("\n🎉 ALL PRIORITY 2 COGNITION ASSAY TESTS PASSED 100%!")
+    test_5_cta_and_cb_grip_assays()
+    print("\n🎉 ALL PRIORITY 3 COGNITION ASSAY TESTS PASSED 100%!")

@@ -26,7 +26,7 @@ from systems.ipc_shm import OrganismSharedMemory, RING_BUFFER_DEPTH
 
 def test_domain_ei_ratios_and_excitotoxicity():
     print("🔬 [Test 1] Testing Domain E/I Ratios & Excitotoxicity Alerting...")
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     curriculum = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint(width=900.0, height=1000.0)
     dna = generate_dna(bp, curriculum, 0)
@@ -56,7 +56,7 @@ def test_domain_ei_ratios_and_excitotoxicity():
 
 def test_weight_delta_gradients_and_corruption():
     print("🔬 [Test 2] Testing Weight Delta Gradients (ΔW) & NaN/Exploding Detection...")
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     curriculum = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint(width=900.0, height=1000.0)
     dna = generate_dna(bp, curriculum, 0)
@@ -89,7 +89,7 @@ def test_weight_delta_gradients_and_corruption():
 
 def test_localized_atp_burn_and_astrocyte_capitalism():
     print("🔬 [Test 3] Testing Localized ATP Depletion & Astrocyte Capitalism...")
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     curriculum = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint(width=900.0, height=1000.0)
     dna = generate_dna(bp, curriculum, 0)
@@ -112,7 +112,7 @@ def test_three_panel_display_rendering():
     import pygame
     from runners.headed import draw_three_panel_anatomical_display
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     curriculum = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint(width=900.0, height=1000.0)
     dna = generate_dna(bp, curriculum, 0)

@@ -20,7 +20,7 @@ from systems.simulator import WormEnvironment
 from partitions.hemisphere_worker import HemisphereWorker
 from partitions.midline_hub import MidlineHubWorker
 
-V11_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
+V11_PATH = os.path.join(os.path.dirname(__file__), "species_org_v12.json")
 
 
 def _unique_shm_id():

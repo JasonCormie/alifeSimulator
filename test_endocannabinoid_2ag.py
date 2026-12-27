@@ -174,7 +174,7 @@ def test_1_on_demand_synthesis_and_magl_decay():
     print("🧪 1. ON-DEMAND SYNTHESIS (DAGLα, Gene 20) & MAGL CLEARANCE (Gene 21)")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     b = make_test_buffers(bp)
     physio_dna = bp.physio_start.copy()
 
@@ -219,7 +219,7 @@ def test_2_dsi_vs_dse_divergence():
     print("🧪 2. DSI (GABA ~85% SUPPRESSION) VS. DSE (GLUTAMATE ~30% SUPPRESSION)")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     physio_dna = bp.physio_start.copy()
 
     target_node = 520
@@ -274,7 +274,7 @@ def test_3_transient_disinhibition_pattern_completion():
     print("🧪 3. TRANSIENT DISINHIBITION IN DENTATE GYRUS PATTERN COMPLETION")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     physio_dna = bp.physio_start.copy()
     p_act_thresh = physio_dna[10]
 
@@ -322,7 +322,7 @@ def test_4_ecb_ltd_synaptic_depression():
     print("🧪 4. eCB-LTD: LONG-TERM SYNAPTIC DEPRESSION VIA RIM1α DEPHOSPHORYLATION")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     physio_dna = bp.physio_start.copy()
     physio_dna[0] = 0.05 # Learning rate
 
@@ -410,7 +410,7 @@ def test_5_astrocytic_ip3_and_anls_lactate():
     print("🧪 5. ASTROCYTIC IP3 & ANLS LACTATE METABOLIC COUPLING")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     physio_dna = bp.physio_start.copy()
 
     b = make_test_buffers(bp)
@@ -436,7 +436,7 @@ def test_6_simulator_integration_and_backward_compatibility():
     print("🧪 6. SIMULATOR LIFECYCLE & BACKWARDS COMPATIBILITY VERIFICATION")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     curriculum = Curriculum(blueprint=bp)
     env = EnvironmentBlueprint()
     

@@ -942,7 +942,7 @@ def test_headless_vs_gui_oviposition_and_leptin_parity():
     """
     print("\n--- Test 9: Headless vs GUI Oviposition & Leptin Parity ---")
     from models.environment import EnvironmentBlueprint
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     curr = Curriculum(blueprint=bp, seed=256087)
     env_bp = EnvironmentBlueprint(width=900.0, height=800.0, num_foods=0, num_birds=0)
     dna = np.concatenate([np.zeros(bp.synapse_count, dtype=np.float64), bp.physio_start.copy()])

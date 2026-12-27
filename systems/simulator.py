@@ -17,7 +17,8 @@ from core.physiology_engine import (
     syncytium_step, 
     compile_sparse_matrices_numba, 
     apply_pcdh_culling,
-    apply_the_harrowing
+    apply_the_harrowing,
+    init_p_struct_pnn
 )
 from core.genetics import mutate_dna
 
@@ -222,7 +223,10 @@ def fast_physics_step(
     scratch_nb=None,
     scratch_df=None,
     scratch_di=None,
-    scratch_db=None
+    scratch_db=None,
+    brain_rng_state=None,
+    p_struct=None,
+    cog_state=None
 ):
     if active_mask_buf is not None:
         active_mask = active_mask_buf
@@ -317,8 +321,14 @@ def fast_physics_step(
         if pain_l or pain_r:
             m_prop = max(0.0, m_prop - 0.30)
 
-        spe_l = max(0.0, (motor_l * 1.5) - (v_real * 0.5)) + (0.5 if pain_l else 0.0)
-        spe_r = max(0.0, (motor_r * 1.5) - (v_real * 0.5)) + (0.5 if pain_r else 0.0)
+        err_lin = max(0.0, v_cmd - v_real) * 0.45
+        omega_err = omega_cmd - omega_real
+        err_yaw_l = max(0.0, omega_err) * 3.5
+        err_yaw_r = max(0.0, -omega_err) * 3.5
+        no_shunt_l = 0.45 * cb_state[12] if len(cb_state) >= 14 else 0.0
+        no_shunt_r = 0.45 * cb_state[13] if len(cb_state) >= 14 else 0.0
+        spe_l = max(0.0, err_lin + err_yaw_l - no_shunt_l) + (0.65 if pain_l else 0.0)
+        spe_r = max(0.0, err_lin + err_yaw_r - no_shunt_r) + (0.65 if pain_r else 0.0)
 
         cb_state[7] = m_prop
         cb_state[8] = spe_l
@@ -326,17 +336,34 @@ def fast_physics_step(
         cb_state[11] = v_real
 
         # Drive primary vestibular / proprioceptive afferents (VESTIB_PROPRIO_L/R)
+        # combining realized motion with steering corollary discharge so UBC/GrC/DCN stay active on turns
         if 0 <= idx_vestib_proprio_l < num_neurons and 0 <= idx_vestib_proprio_r < num_neurons:
             d_cb = node_to_domain[idx_vestib_proprio_l]
             g_evs = 0.50 + 0.50 * min(1.0, acetylcholine[d_cb])
-            inputs[idx_vestib_proprio_l] = max(inputs[idx_vestib_proprio_l], max(0.0, min(1.0, (v_real * 0.50 - omega_real * 1.50) * g_evs)))
-            inputs[idx_vestib_proprio_r] = max(inputs[idx_vestib_proprio_r], max(0.0, min(1.0, (v_real * 0.50 + omega_real * 1.50) * g_evs)))
+            vest_l = max(0.0, min(1.0, (0.28 + (v_real * 0.45) - (omega_real * 1.25) + (0.15 * motor_l)) * g_evs))
+            vest_r = max(0.0, min(1.0, (0.28 + (v_real * 0.45) + (omega_real * 1.25) + (0.15 * motor_r)) * g_evs))
+            inputs[idx_vestib_proprio_l] = max(inputs[idx_vestib_proprio_l], vest_l)
+            inputs[idx_vestib_proprio_r] = max(inputs[idx_vestib_proprio_r], vest_r)
 
         # Drive Inferior Olive climbing fibres (IO_CLIMBING_L/R) with kinematic prediction error
         if 0 <= idx_io_climbing_l < num_neurons:
             inputs[idx_io_climbing_l] = max(inputs[idx_io_climbing_l], max(0.0, min(1.5, spe_l)))
         if 0 <= idx_io_climbing_r < num_neurons:
             inputs[idx_io_climbing_r] = max(inputs[idx_io_climbing_r], max(0.0, min(1.5, spe_r)))
+
+        # Anchor PoS_HD (14) cosine heading ring & MEC_GRID (15) speed-modulated torus from realized kinematics
+        if v_real > 0.01 or abs(omega_real) > 0.005:
+            hd_phase = worm_angle[0]
+            spd_drive = min(1.0, v_real * 0.28)
+            for i_h in range(num_neurons):
+                bt_h = node_biophysics_type[i_h]
+                if bt_h == 14 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
+                    pref = (float(i_h % 6) / 6.0) * (2.0 * math.pi)
+                    c_val = math.cos(hd_phase - pref)
+                    if c_val > 0.35:
+                        inputs[i_h] = max(inputs[i_h], 0.35 + (0.45 * c_val))
+                elif bt_h == 15 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
+                    inputs[i_h] = max(inputs[i_h], spd_drive)
 
     #inputs[idx_eye_l] = eye_l_activation
     #inputs[idx_eye_r] = eye_r_activation
@@ -508,6 +535,7 @@ def fast_physics_step(
         desperation_multiplier = 1.0 + (orexin_level * 2.0)
         dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
 
+    eff_brain_rng = rng_state if brain_rng_state is None else brain_rng_state
     brain_dead = brain_step(
         frames_lived,
         activations, weights, inputs, neuron_health,
@@ -587,7 +615,7 @@ def fast_physics_step(
         idx_lhb_lateral_r,
         idx_lhb_medial_r,
         spinal_domain_mask,
-        rng_state,
+        eff_brain_rng,
         node_metab_weight,
         node_synaptic_maturity,
         connectome_ratio_u,
@@ -599,7 +627,9 @@ def fast_physics_step(
         scratch_nb,
         scratch_df,
         scratch_di,
-        scratch_db
+        scratch_db,
+        p_struct,
+        cog_state
     )
 
     if vlpo_state[0] == 1:
@@ -853,7 +883,10 @@ def run_amortized_headless_kernel(
     scratch_nb=None,
     scratch_df=None,
     scratch_di=None,
-    scratch_db=None
+    scratch_db=None,
+    brain_rng_state=None,
+    p_struct=None,
+    cog_state=None
 ):
     steps_executed = 0
     is_dead = False
@@ -985,7 +1018,10 @@ def run_amortized_headless_kernel(
             scratch_nb,
             scratch_df,
             scratch_di,
-            scratch_db
+            scratch_db,
+            brain_rng_state,
+            p_struct,
+            cog_state
         )
 
         step_gain = food_yield if meal_triggered else 0.0
@@ -1179,13 +1215,15 @@ class WormEnvironment:
         self.brain_damage_threshold = 0.20
         self.neuron_fatigue = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.synaptic_tags = np.zeros(self.blueprint.num_neurons * self.blueprint.num_neurons, dtype=np.float64)
+        self.p_struct = np.zeros(self.blueprint.num_neurons * self.blueprint.num_neurons, dtype=np.float32)
+        self.cog_state = np.zeros((6, self.blueprint.num_neurons), dtype=np.float64)
         self.vesicular_zinc = np.ones(self.blueprint.num_neurons, dtype=np.float64)
         self.sac_ach = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.sac_gaba = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.nitric_oxide = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.ecb_2ag = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
-        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
         self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
@@ -1291,6 +1329,7 @@ class WormEnvironment:
             dtype=np.float64
         )
         self.rng_state = np.array([random.getrandbits(63) | 1, random.getrandbits(63) | 1], dtype=np.uint64)
+        self.brain_rng_state = np.array([random.getrandbits(63) | 1, random.getrandbits(63) | 1], dtype=np.uint64)
 
         num_b = self.env.num_birds
         self.birds_active = np.zeros(num_b, dtype=np.bool_)
@@ -1422,7 +1461,7 @@ class WormEnvironment:
         self.active_mask_one = np.ones(1, dtype=np.bool_)
         self.dom_active_sync = np.zeros(nd, dtype=np.bool_)
         self.combined_tier_anatomy_mask = np.zeros(max_synapses, dtype=np.float64)
-        self.brain_scratch_nf = np.zeros((7, blueprint.num_neurons), dtype=np.float64)
+        self.brain_scratch_nf = np.zeros((12, blueprint.num_neurons), dtype=np.float64)
         self.brain_scratch_nb = np.zeros((1, blueprint.num_neurons), dtype=np.bool_)
         self.brain_scratch_df = np.zeros((18, nd), dtype=np.float64)
         self.brain_scratch_di = np.zeros((5, nd), dtype=np.int32)
@@ -1451,6 +1490,7 @@ class WormEnvironment:
         )
 
         self.compile_sparse_matrices()
+        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
         refresh_synaptic_maturity_numba(
             self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
             self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
@@ -1559,6 +1599,7 @@ class WormEnvironment:
 
         # 2. Recompile sparse matrices
         self.compile_sparse_matrices()
+        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
         refresh_synaptic_maturity_numba(
             self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
             self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
@@ -1587,6 +1628,8 @@ class WormEnvironment:
         self.metabolic_waste.fill(0.0)
         self.neuron_fatigue.fill(0.0)
         self.synaptic_tags.fill(0.0)
+        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
+        self.cog_state.fill(0.0)
         self.vesicles.fill(self.max_vesicle_pool)
         self.vesicular_zinc.fill(1.0)
         self.sac_ach.fill(0.0)
@@ -1594,7 +1637,7 @@ class WormEnvironment:
         self.nitric_oxide.fill(0.0)
         self.ecb_2ag.fill(0.0)
         self.lhb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0]
-        self.cb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+        self.cb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         self.resurrected_nodes.fill(False)
         self.resurrected_domains.fill(0)
         det_rng = np.random.Generator(np.random.PCG64(int(life_seed))) if life_seed is not None else None
@@ -1602,10 +1645,14 @@ class WormEnvironment:
             self.refractory_timers[:] = det_rng.integers(0, 5, size=self.blueprint.num_neurons)
             self.rng_state[0] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
             self.rng_state[1] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
+            self.brain_rng_state[0] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
+            self.brain_rng_state[1] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
         else:
             self.refractory_timers[:] = np.random.randint(0, 5, size=self.blueprint.num_neurons)
             self.rng_state[0] = np.uint64(random.getrandbits(63) | 1)
             self.rng_state[1] = np.uint64(random.getrandbits(63) | 1)
+            self.brain_rng_state[0] = np.uint64(random.getrandbits(63) | 1)
+            self.brain_rng_state[1] = np.uint64(random.getrandbits(63) | 1)
 
         # Biochemical Astrocyte Domains
         self.astrocyte_gaba.fill(self.max_astrocyte_gaba)
@@ -1891,7 +1938,10 @@ class WormEnvironment:
                 self.brain_scratch_nb,
                 self.brain_scratch_df,
                 self.brain_scratch_di,
-                self.brain_scratch_db
+                self.brain_scratch_db,
+                self.brain_rng_state,
+                self.p_struct,
+                self.cog_state
             )
 
             self.frames_lived += steps_done
@@ -2107,7 +2157,10 @@ class WormEnvironment:
             self.brain_scratch_nb,
             self.brain_scratch_df,
             self.brain_scratch_di,
-            self.brain_scratch_db
+            self.brain_scratch_db,
+            self.brain_rng_state,
+            self.p_struct,
+            self.cog_state
         )
 
         step_gain = self.food_yield if meal_triggered else 0.0

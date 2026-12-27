@@ -6,7 +6,7 @@ import math
 import json
 
 # =====================================================================
-# 38-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
+# 42-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
 # =====================================================================
 # All physiological, metabolic, and ontogenetic parameters are packed into
 # a 1D float64 array (self.physio_dna) appended to the synaptic weights in DNA.
@@ -52,6 +52,10 @@ import json
 #    35   | Renshaw Feedback Gain    | Ipsilateral locomotor Renshaw recurrent inhibition & 5-HT/NE switch gain
 #    36   | Homeostatic tau_i        | Borbely Process S waking buildup time constant (1500..3300f @ 125 f/h; default 2275f = 18.2h)
 #    37   | Circadian Amplitude      | Daan 5-harmonic Process C threshold amplitude (0.06..0.16; default 0.12)
+#    38   | BTSP & M4 Retrieval Gain | CA1 BTSP plasticity & Hasselmo M4 cholinergic retrieval switch gain
+#    39   | SWR & p_struct Gain      | NREM SO-spindle-SWR consolidation & structural spine scaffold rate
+#    40   | mPFC-MD GluN2B WM Gain   | Prefrontal-thalamic GluN2B/alpha2A working-memory persistence gain
+#    41   | Aversion & CTA Gain      | Opponent BLA/D2/TS aversive readout & delayed PBN-CGRP visceral CTA gain
 # =====================================================================
 
 PROFILE_MAP = {
@@ -68,8 +72,41 @@ PROFILE_MAP = {
     "UBC_GRANULE_BASIS": 10,
     "PURKINJE_DUAL_SPIKE": 11,
     "DCN_VESTIBULAR_COMPARATOR": 12,
-    "RENSHAW_INTERNEURON": 13
+    "RENSHAW_INTERNEURON": 13,
+    "POS_HEAD_DIRECTION": 14,
+    "MEC_GRID_TORUS": 15,
+    "CA3_AUTOASSOC": 16,
+    "CA1_COMPARATOR": 17,
+    "SUBICULUM_READOUT": 18,
+    "MPFC_PERSISTENT": 19,
+    "MD_THALAMIC_RELAY": 20,
+    "STRIATAL_D1_MSN": 21,
+    "STRIATAL_D2_MSN": 22,
+    "STRIATAL_TS_MSN": 23,
+    "BG_PALLIDONIGRAL": 24,
+    "INSULA_PBN_CTA": 25,
+    "TRIGEMINAL_GRIP_SERVO": 26
 }
+
+SUBTYPE_NONE = 0
+SUBTYPE_BLA_RSPO2 = 1
+SUBTYPE_BLA_PPP1R1B = 2
+SUBTYPE_BLA_VIP = 3
+SUBTYPE_ITCDM = 4
+SUBTYPE_ITCVM = 5
+SUBTYPE_SOX14_NO = 6
+SUBTYPE_MPFC_PL = 7
+SUBTYPE_MPFC_IL = 8
+SUBTYPE_SNR_MD = 9
+SUBTYPE_SNR_LSC_ORO = 10
+SUBTYPE_VP_VGLUT2 = 11
+SUBTYPE_STN = 12
+SUBTYPE_AIC_GUST = 13
+SUBTYPE_ELPBN_CGRP = 14
+SUBTYPE_MESV = 15
+SUBTYPE_SU5 = 16
+SUBTYPE_SUP5_PHOX2B = 17
+SUBTYPE_ZIM_TAC1 = 18
 
 # Neurons 0..LEGACY_BASE_NEURONS-1 are the original 4-card brain. Topology RNG draws for this
 # block are always performed first so that adding daughtercards above it (e.g. CARD_CB 1024..1087)
@@ -78,7 +115,7 @@ LEGACY_BASE_NEURONS = 1024
 
 class OrganismBlueprint:
     """Base blueprint for an Artificial Life entity."""
-    def __init__(self, json_path="species_org_v11.json", seed=None):
+    def __init__(self, json_path="species_org_v12.json", seed=None):
         # Support dict, raw JSON string, or file path
         if isinstance(json_path, dict):
             species_data = json_path
@@ -620,10 +657,16 @@ class OrganismBlueprint:
             # Exclude pure peripheral sensory receptor domains
             if any(n in sensory_set for n in d_nodes):
                 continue
-            # Exclude dedicated Amygdala, Habenula, Visual Cortex, and Cerebellar domains from fear GABA autoinhibition
+            # Exclude dedicated Amygdala, Habenula, Visual Cortex, Cerebellar, and v12 Hippocampal/PFC/BG/LS/Insula/Trigeminal domains
+            # from CeA global fear GABA wipe (Zone 2 freezing clamps motor output strictly downstream via LPGi & Motor-STN -> SNr_LSC_ORO)
             d_label = self.domain_labels[d] if d < len(self.domain_labels) else ""
             d_up = d_label.upper()
-            if any(tag in d_up for tag in ("AMYGDALA", "HABENULA", "VISUAL", "CB_")):
+            if any(tag in d_up for tag in (
+                "AMYGDALA", "HABENULA", "VISUAL", "CB_",
+                "CORE1", "CORE2", "CORE3", "POS_HD", "MEC_GRID", "CA3", "CA1", "SUBICULUM",
+                "MPFC", "MD_THALAMUS", "LATERAL_SEPTUM", "STRIATUM", "BG_GATING",
+                "INSULA_PBN", "TRIGEMINAL_GRIP",
+            )):
                 continue
             # If microservice partitions exist, must belong to cognitive core (when defined)
             if cog_bounds is not None:
@@ -855,12 +898,20 @@ class OrganismBlueprint:
                 for k_p, n in enumerate(wm_p):
                     self.node_signs[n] = -1.0 if k_p < max(1, int(round(len(wm_p) * 0.25))) else 1.0
 
-        # Bilateral Genetic Mirroring (Rule 3): When enabled on hemispheric blueprints (v11+),
-        # mirror neuron_type and Dale's polarity across exact L <-> R homologous node pairs so
-        # organisms are born ambidextrous with zero "White Matter Deserts".
+        # Bilateral Genetic Mirroring (Rule 3): When enabled on hemispheric blueprints (v11+/v12),
+        # assign deterministic microcircuit subtypes on Left hemisphere first, then mirror neuron_type,
+        # Dale's polarity, Renshaw profile, and subtype role IDs across exact L <-> R homologous pairs.
+        self.node_subtype_id = np.zeros(self.num_neurons, dtype=np.int16)
+        self._assign_v12_microcircuit_subtypes(special_nodes)
         self.mirror_partner = self._build_bilateral_mirror_map()
         if self.bilateral_mirror:
             self._apply_bilateral_mirroring(special_nodes)
+        self.bla_rspo2_mask = (self.node_subtype_id == SUBTYPE_BLA_RSPO2)
+        self.bla_ppp1r1b_mask = (self.node_subtype_id == SUBTYPE_BLA_PPP1R1B)
+        self.bla_vip_mask = (self.node_subtype_id == SUBTYPE_BLA_VIP)
+        self.itcdm_mask = (self.node_subtype_id == SUBTYPE_ITCDM)
+        self.itcvm_mask = (self.node_subtype_id == SUBTYPE_ITCVM)
+        self.sox14_no_mask = (self.node_subtype_id == SUBTYPE_SOX14_NO)
 
         self.flat_anatomy_mask = self._generate_blood_brain_barrier()
         self.syncytium_adjacency = self._build_syncytium_matrix()
@@ -910,12 +961,13 @@ class OrganismBlueprint:
         # 0.75: Default (sensory, thalamic, basal, cortical relay)
         self.node_metab_weight = np.full(self.num_neurons, 0.75, dtype=np.float64)
         assoc_prefixes = (
-            "CORE1", "CORE2", "CORE3", "GEN1", "GEN4",
-            "SOMA1", "SOMA2", "VISUAL_CORTEX", "AMYGDALA", "HABENULA",
+            "CORE1", "CORE2", "CORE3", "POS_HD", "MEC_GRID", "CA3", "CA1", "SUBICULUM",
+            "MPFC", "MD_THALAMUS", "LATERAL_SEPTUM", "STRIATUM", "BG_GATING", "INSULA_PBN",
+            "GEN1", "GEN4", "SOMA1", "SOMA2", "VISUAL_CORTEX", "AMYGDALA", "HABENULA",
         )
         granule_prefixes = ("CB_GRANULAR", "CB_VERMIS_GRANULAR")
         motor_prefixes = (
-            "OUT_", "PULSE", "CORE4", "SPINAL_REFLEX",
+            "OUT_", "PULSE", "CORE4", "SPINAL_REFLEX", "TRIGEMINAL_GRIP",
             "CB_NUCLEI", "CB_VERMIS_NUCLEI", "CB_PURKINJE",
             "CB_VERMIS_PLCB4", "CB_VERMIS_ALDOC",
         )
@@ -976,8 +1028,8 @@ class OrganismBlueprint:
 
     def _build_genome_bounds(self):
         """
-        Defines the 38-gene Unified Genome boundaries.
-        Indices 0..37:
+        Defines the 42-gene Unified Genome boundaries.
+        Indices 0..41:
           0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
           5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
          10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
@@ -986,10 +1038,11 @@ class OrganismBlueprint:
          25: 5-HT2A Gain    26: Serine Shuttle 27: DAAO/GlyT1 Gate 28: CB Fwd Gain   29: CF LTD/EAAT4
          30: LC Phasic Gain 31: Alpha2A-GIRK   32: OCT3 CORT Sens 33: Cx43 Ser365    34: iSTDP Target rho_0
          35: Renshaw Gain   36: Homeostatic tau_i  37: Circadian Amp
+         38: BTSP & M4 Gain 39: SWR & p_struct Gain 40: mPFC-MD GluN2B WM Gain 41: Aversion & CTA Gain
         """
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.40, 0.30, 0.20, 0.30, 0.12, 0.30, 1500.0, 0.06], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 0.45, 2.50, 3300.0, 0.16], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 0.25, 1.00, 2275.0, 0.12], dtype=np.float64)
+        self.physio_min = np.array([0.001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.45, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.40, 0.30, 0.20, 0.30, 0.12, 0.30, 1500.0, 0.06, 0.25, 0.25, 0.30, 0.30], dtype=np.float64)
+        self.physio_max = np.array([0.050, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.85, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 0.45, 2.50, 3300.0, 0.16, 2.50, 2.50, 2.50, 2.50], dtype=np.float64)
+        self.physio_start = np.array([0.008, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.62, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 0.25, 1.00, 2275.0, 0.12, 1.00, 1.00, 1.00, 1.00], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -1171,7 +1224,7 @@ class OrganismBlueprint:
             daughtercards = ["CARD_VIS_L", "CARD_VIS_R", "CARD_COG_DG", "CARD_CB"]
             for c_name, c_info in getattr(self, 'daughterboards', {}).items():
                 edge_str = str(c_info.get("slot_bus", {}).get("edge", "")).upper()
-                if edge_str == "VENTRAL":
+                if edge_str in ("VENTRAL", "DORSAL"):
                     continue
                 if str(c_name).startswith("CARD_") and c_name not in daughtercards:
                     daughtercards.append(c_name)
@@ -1270,7 +1323,10 @@ class OrganismBlueprint:
             for io_n, is_left in ((self.idx_io_climbing_l, True), (self.idx_io_climbing_r, False)):
                 if not (0 <= io_n < self.num_neurons):
                     continue
-                if is_left:
+                if hasattr(self, 'node_hemisphere') and len(self.node_hemisphere) == self.num_neurons:
+                    hemi_want = -1 if is_left else 1
+                    ipsi = olivary_targets[self.node_hemisphere[olivary_targets] == hemi_want] if len(olivary_targets) > 0 else olivary_targets
+                elif is_left:
                     ipsi = olivary_targets[x_col[olivary_targets] < 8.0] if len(olivary_targets) > 0 else olivary_targets
                 else:
                     ipsi = olivary_targets[x_col[olivary_targets] >= 8.0] if len(olivary_targets) > 0 else olivary_targets
@@ -1280,6 +1336,44 @@ class OrganismBlueprint:
                     mask[io_n, ipsi] = saved
                 if len(self.motor_nodes) > 0:
                     mask[self.motor_nodes, io_n] = 0.0
+
+            # Rule 13b: VESTIB_PROPRIO_L/R primary mossy-fiber restriction & Sox14+ NO -> IO feedback
+            id_pos_hd = PROFILE_MAP.get("POS_HEAD_DIRECTION", 14)
+            pos_hd_nodes = np.where(self.node_biophysics_type == id_pos_hd)[0]
+            vestib_targets = np.unique(np.concatenate([ubc_nodes, dcn_nodes, pos_hd_nodes])).astype(np.int64)
+            for v_n in (self.idx_vestib_proprio_l, self.idx_vestib_proprio_r):
+                if 0 <= v_n < self.num_neurons and len(vestib_targets) > 0:
+                    saved_v = mask[v_n, vestib_targets].copy()
+                    mask[v_n, :] = 0.0
+                    mask[v_n, vestib_targets] = saved_v
+                    if len(ubc_nodes) > 0:
+                        mask[v_n, ubc_nodes] = 1.0
+                    if len(dcn_nodes) > 0:
+                        mask[v_n, dcn_nodes] = 1.0
+                    if len(pos_hd_nodes) > 0:
+                        mask[v_n, pos_hd_nodes] = 1.0
+
+            # Sox14+ GABAergic nucleo-olivary neurons -> strictly ipsilateral IO_CLIMBING
+            if hasattr(self, 'node_subtype_id'):
+                no_nodes = np.where(self.node_subtype_id == SUBTYPE_SOX14_NO)[0]
+                for no_n in no_nodes:
+                    hemi_n = int(self.node_hemisphere[no_n]) if hasattr(self, 'node_hemisphere') else -1
+                    io_tgt = self.idx_io_climbing_l if hemi_n <= 0 else self.idx_io_climbing_r
+                    if 0 <= io_tgt < self.num_neurons:
+                        mask[no_n, :] = 0.0
+                        mask[no_n, io_tgt] = 1.0
+
+            # Efference copy & MesV trigeminal jaw-load mossy fibers -> UBC/GrC & glutamatergic DCN
+            dcn_exc = dcn_nodes[self.node_signs[dcn_nodes] > 0] if len(dcn_nodes) > 0 else dcn_nodes
+            mf_src_list = list(self.named_domains.get("GEN3_L", [])) + list(self.named_domains.get("GEN3_R", []))
+            if hasattr(self, 'node_subtype_id'):
+                mf_src_list.extend(np.where(self.node_subtype_id == SUBTYPE_MESV)[0].tolist())
+            if mf_src_list and (len(ubc_nodes) > 0 or len(dcn_exc) > 0):
+                mf_src_arr = np.array(sorted(set(mf_src_list)), dtype=np.int64)
+                if len(ubc_nodes) > 0:
+                    mask[np.ix_(mf_src_arr, ubc_nodes)] = 1.0
+                if len(dcn_exc) > 0:
+                    mask[np.ix_(mf_src_arr, dcn_exc)] = 1.0
 
             if len(dcn_nodes) > 0 and len(self.motor_nodes) > 0:
                 mask[np.ix_(dcn_nodes, self.motor_nodes)] = 0.0
@@ -1611,6 +1705,195 @@ class OrganismBlueprint:
                 if 0 <= bot_s < self.num_neurons:
                     mask[bot_s, pvn_n] = 1.0
 
+        # 16-22. v12 Hippocampal Spatial Loop, Prefrontal Working Memory, Striatal Valence & Trigeminal Grip BBB Rules
+        id_pos_hd = PROFILE_MAP.get("POS_HEAD_DIRECTION", 14)
+        id_mec = PROFILE_MAP.get("MEC_GRID_TORUS", 15)
+        id_ca3 = PROFILE_MAP.get("CA3_AUTOASSOC", 16)
+        id_ca1 = PROFILE_MAP.get("CA1_COMPARATOR", 17)
+        id_sub = PROFILE_MAP.get("SUBICULUM_READOUT", 18)
+        id_mpfc = PROFILE_MAP.get("MPFC_PERSISTENT", 19)
+        id_md = PROFILE_MAP.get("MD_THALAMIC_RELAY", 20)
+        id_d1 = PROFILE_MAP.get("STRIATAL_D1_MSN", 21)
+        id_d2 = PROFILE_MAP.get("STRIATAL_D2_MSN", 22)
+        id_ts = PROFILE_MAP.get("STRIATAL_TS_MSN", 23)
+        id_bg = PROFILE_MAP.get("BG_PALLIDONIGRAL", 24)
+        id_ic = PROFILE_MAP.get("INSULA_PBN_CTA", 25)
+        id_tg = PROFILE_MAP.get("TRIGEMINAL_GRIP_SERVO", 26)
+
+        hipp_ext_nodes = np.where(np.isin(self.node_biophysics_type, [id_dg, id_hilar, id_pos_hd, id_mec, id_ca3, id_ca1, id_sub]))[0]
+        if len(hipp_ext_nodes) > 0:
+            ls_nodes = np.array(self.named_domains.get("LATERAL_SEPTUM_L", []) + self.named_domains.get("LATERAL_SEPTUM_R", []), dtype=np.int64)
+            mpfc_nodes = np.where(self.node_biophysics_type == id_mpfc)[0]
+            md_nodes = np.where(self.node_biophysics_type == id_md)[0]
+            d1_nodes = np.where(self.node_biophysics_type == id_d1)[0]
+            d2_nodes = np.where(self.node_biophysics_type == id_d2)[0]
+            ts_nodes = np.where(self.node_biophysics_type == id_ts)[0]
+            bg_nodes = np.where(self.node_biophysics_type == id_bg)[0]
+            ic_nodes = np.where(self.node_biophysics_type == id_ic)[0]
+            tg_nodes = np.where(self.node_biophysics_type == id_tg)[0]
+            pos_hd_nodes = np.where(self.node_biophysics_type == id_pos_hd)[0]
+            mec_nodes = np.where(self.node_biophysics_type == id_mec)[0]
+            ca3_nodes = np.where(self.node_biophysics_type == id_ca3)[0]
+            ca1_nodes = np.where(self.node_biophysics_type == id_ca1)[0]
+            sub_nodes = np.where(self.node_biophysics_type == id_sub)[0]
+            dcn_all = np.where(self.node_biophysics_type == PROFILE_MAP.get("DCN_VESTIBULAR_COMPARATOR", 12))[0]
+
+            # Rule 15 (Sherrington Cortico-Hippocampal Motor Shield): zero direct cortex/hipp/BG -> OUT_*
+            sherrington_blocked = np.unique(np.concatenate([
+                hipp_ext_nodes, mpfc_nodes, md_nodes, ls_nodes, d1_nodes, d2_nodes, ts_nodes, ic_nodes
+            ])).astype(np.int64)
+            if len(sherrington_blocked) > 0 and len(self.motor_nodes) > 0:
+                mask[np.ix_(sherrington_blocked, self.motor_nodes)] = 0.0
+            if len(sherrington_blocked) > 0 and 0 <= self.idx_bite < self.num_neurons:
+                mask[sherrington_blocked, self.idx_bite] = 0.0
+
+            # Rule 16 (Caudal Motor / Spinal / CPG Noise Shield into Hippocampus & mPFC)
+            caudal_noise = []
+            for d_n in ("SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R", "PULSE"):
+                caudal_noise.extend(self.named_domains.get(d_n, []))
+            caudal_noise.extend(self.motor_nodes)
+            caudal_noise = sorted(set(caudal_noise))
+            if caudal_noise:
+                shield_dst = np.unique(np.concatenate([hipp_ext_nodes, mpfc_nodes])).astype(np.int64)
+                mask[np.ix_(caudal_noise, shield_dst)] = 0.0
+
+            # Rule 17 (Couey E-I MEC_GRID Torus: no direct E -> E within MEC_GRID)
+            mec_exc = mec_nodes[self.node_signs[mec_nodes] > 0] if len(mec_nodes) > 0 else mec_nodes
+            if len(mec_exc) > 0:
+                mask[np.ix_(mec_exc, mec_exc)] = 0.0
+
+            # Rule 18 (Unidirectional Trisynaptic Flow inside CARD_COG_DG)
+            if len(ca1_nodes) > 0 and len(ca3_nodes) > 0:
+                mask[np.ix_(ca1_nodes, ca3_nodes)] = 0.0
+            if len(sub_nodes) > 0 and len(ca1_nodes) > 0:
+                mask[np.ix_(sub_nodes, ca1_nodes)] = 0.0
+            if len(sub_nodes) > 0 and len(ca3_nodes) > 0:
+                mask[np.ix_(sub_nodes, ca3_nodes)] = 0.0
+
+            # Rule 19 (Fornix, Cingulum & Cerebello-Thalamic WM Fascicles — open past Rule 10 air-gap!)
+            dg_nodes_v12 = np.where(self.node_biophysics_type == id_dg)[0]
+            if len(mec_nodes) > 0:
+                mec_wm_e = mec_nodes[(self.neuron_type[mec_nodes] == 1) & (self.node_signs[mec_nodes] > 0)]
+                if len(mec_wm_e) > 0:
+                    for tgt in (dg_nodes_v12, ca3_nodes, ca1_nodes):
+                        if len(tgt) > 0:
+                            mask[np.ix_(mec_wm_e, tgt)] = 1.0
+            if len(dg_nodes_v12) > 0 and len(ca3_nodes) > 0:
+                for n_dg in dg_nodes_v12:
+                    h_dg = int(self.node_hemisphere[n_dg])
+                    ca3_ipsi = ca3_nodes[self.node_hemisphere[ca3_nodes] == h_dg]
+                    if len(ca3_ipsi) > 0:
+                        mask[n_dg, ca3_ipsi] = 1.0
+            if len(ca3_nodes) > 0:
+                ca3_wm_e = ca3_nodes[(self.neuron_type[ca3_nodes] == 1) & (self.node_signs[ca3_nodes] > 0)]
+                if len(ca3_wm_e) > 0:
+                    if len(ca1_nodes) > 0:
+                        mask[np.ix_(ca3_wm_e, ca1_nodes)] = 1.0
+                    if len(ls_nodes) > 0:
+                        mask[np.ix_(ca3_wm_e, ls_nodes)] = 1.0
+            for src_h in (ca1_nodes, sub_nodes):
+                wm_h = src_h[(self.neuron_type[src_h] == 1) & (self.node_signs[src_h] > 0)] if len(src_h) > 0 else np.array([], dtype=np.int64)
+                for n_h in wm_h:
+                    hemi_h = int(self.node_hemisphere[n_h])
+                    side_tag = "L" if hemi_h < 0 else "R"
+                    for d_tgt in (f"LATERAL_SEPTUM_{side_tag}", f"MPFC_{side_tag}", f"STRIATUM_D1_{side_tag}", f"STRIATUM_D2_{side_tag}", f"AMYGDALA_{side_tag}", "HYPOTHALAMUS"):
+                        t_list = self.named_domains.get(d_tgt, [])
+                        if t_list:
+                            mask[n_h, t_list] = 1.0
+                    if src_h is sub_nodes:
+                        for d_tgt in (f"POS_HD_{side_tag}", f"MEC_GRID_{side_tag}"):
+                            t_list = self.named_domains.get(d_tgt, [])
+                            if t_list:
+                                mask[n_h, t_list] = 1.0
+            # DCN -> POS_HD & MD_THALAMUS fascicle (head-direction & thalamocortical forward model)
+            if len(dcn_all) > 0:
+                dcn_wm_e = dcn_all[(self.neuron_type[dcn_all] == 1) & (self.node_signs[dcn_all] > 0)]
+                for n_dcn in dcn_wm_e:
+                    h_d = int(self.node_hemisphere[n_dcn])
+                    if h_d != 0:
+                        st = "L" if h_d < 0 else "R"
+                        for d_tgt in (f"POS_HD_{st}", f"MD_THALAMUS_{st}"):
+                            tl = self.named_domains.get(d_tgt, [])
+                            if tl:
+                                mask[n_dcn, tl] = 1.0
+
+            # Rule 20 (Lateral Septum -> LHb / Hypothalamus / Amygdala CTA veto)
+            for side_tag in ("L", "R"):
+                ls_s = self.named_domains.get(f"LATERAL_SEPTUM_{side_tag}", [])
+                if ls_s:
+                    for d_tgt in (f"HABENULA_{side_tag}", "HYPOTHALAMUS", f"AMYGDALA_{side_tag}"):
+                        tl = self.named_domains.get(d_tgt, [])
+                        if tl:
+                            mask[np.ix_(ls_s, tl)] = 1.0
+
+            # Rule 21 (Segregated Basal Ganglia Associative SNr_MD vs Motor/Orofacial SNr_LSC_ORO & VP_VGLUT2)
+            if hasattr(self, 'node_subtype_id') and len(bg_nodes) > 0:
+                for side_tag, h_val in (("L", -1), ("R", 1)):
+                    gen3_s = self.named_domains.get(f"GEN3_{side_tag}", [])
+                    hl_g = len(gen3_s) // 2
+                    msc_pm_s, lsc_pm_s = gen3_s[:hl_g], gen3_s[hl_g:]
+                    md_s = self.named_domains.get(f"MD_THALAMUS_{side_tag}", [])
+                    mpfc_s = self.named_domains.get(f"MPFC_{side_tag}", [])
+                    d1_s = self.named_domains.get(f"STRIATUM_D1_{side_tag}", [])
+                    d2_s = self.named_domains.get(f"STRIATUM_D2_{side_tag}", [])
+                    ts_s = self.named_domains.get(f"STRIATUM_TS_{side_tag}", [])
+                    bg_s = self.named_domains.get(f"BG_GATING_{side_tag}", [])
+                    tg_s = self.named_domains.get(f"TRIGEMINAL_GRIP_{side_tag}", [])
+
+                    snr_md_s = [n for n in bg_s if self.node_subtype_id[n] == SUBTYPE_SNR_MD]
+                    snr_lsc_s = [n for n in bg_s if self.node_subtype_id[n] == SUBTYPE_SNR_LSC_ORO]
+                    vp_vglut_s = [n for n in bg_s if self.node_subtype_id[n] == SUBTYPE_VP_VGLUT2]
+                    stn_s = [n for n in bg_s if self.node_subtype_id[n] == SUBTYPE_STN]
+                    sup5_s = [n for n in tg_s if self.node_subtype_id[n] == SUBTYPE_SUP5_PHOX2B]
+
+                    if snr_md_s and md_s:
+                        mask[np.ix_(snr_md_s, md_s)] = 1.0
+                    if snr_lsc_s:
+                        if md_s:
+                            mask[np.ix_(snr_lsc_s, md_s)] = 0.0
+                        if lsc_pm_s:
+                            mask[np.ix_(snr_lsc_s, lsc_pm_s)] = 1.0
+                        if 0 <= self.idx_bite < self.num_neurons:
+                            mask[snr_lsc_s, self.idx_bite] = 1.0
+                        if sup5_s:
+                            mask[np.ix_(snr_lsc_s, sup5_s)] = 1.0
+                    if vp_vglut_s and msc_pm_s:
+                        mask[np.ix_(vp_vglut_s, msc_pm_s)] = 1.0
+                    if ts_s and msc_pm_s:
+                        mask[np.ix_(ts_s, msc_pm_s)] = 1.0
+                    if d1_s and lsc_pm_s:
+                        mask[np.ix_(d1_s, lsc_pm_s)] = 0.0
+                    if d2_s and snr_lsc_s:
+                        mask[np.ix_(d2_s, snr_lsc_s)] = 1.0
+                    if mpfc_s and md_s:
+                        mask[np.ix_(mpfc_s, md_s)] = 1.0
+                        mask[np.ix_(md_s, mpfc_s)] = 1.0
+                    if stn_s and snr_lsc_s:
+                        mask[np.ix_(stn_s, snr_lsc_s)] = 1.0
+                    if sup5_s and 0 <= self.idx_bite < self.num_neurons:
+                        mask[sup5_s, self.idx_bite] = 1.0
+
+            # Rule 22 (Trigeminal Grip: Su5 inhibits Sup5Phox2b & OUT_BITE; ZIm_TAC1 drives grab relay)
+            if hasattr(self, 'node_subtype_id') and len(tg_nodes) > 0:
+                su5_nodes = np.where(self.node_subtype_id == SUBTYPE_SU5)[0]
+                if len(su5_nodes) > 0 and 0 <= self.idx_bite < self.num_neurons:
+                    mask[su5_nodes, self.idx_bite] = 1.0
+
+        # Re-assert core sensory input & efferent motor isolation invariants
+        # (preserving strictly ipsilateral motor_l/r -> Renshaw recurrent collaterals from Rule 14d)
+        mask[:, peripheral_sensory_nodes] = 0.0
+        if len(self.motor_nodes) > 0:
+            renshaw_keep_l = []
+            renshaw_keep_r = []
+            if getattr(self, "spinal_inhibition_architecture", False):
+                id_rc_keep = PROFILE_MAP.get("RENSHAW_INTERNEURON", 13)
+                renshaw_keep_l = [n for n in self.named_domains.get("OUT_L", []) if self.node_biophysics_type[n] == id_rc_keep]
+                renshaw_keep_r = [n for n in self.named_domains.get("OUT_R", []) if self.node_biophysics_type[n] == id_rc_keep]
+            mask[self.motor_nodes, :] = 0.0
+            if len(self.motor_l) > 0 and renshaw_keep_l:
+                mask[np.ix_(self.motor_l, renshaw_keep_l)] = 1.0
+            if len(self.motor_r) > 0 and renshaw_keep_r:
+                mask[np.ix_(self.motor_r, renshaw_keep_r)] = 1.0
         np.fill_diagonal(mask, 0.0)
 
         return mask.flatten()
@@ -1692,8 +1975,8 @@ class OrganismBlueprint:
                                     elif edge == "SOUTH":
                                         self.node_coords_3d[n] = [c + x_offset, float(pins - 1) + y_offset, z_layer]
                                         self.node_slot_coords[n] = [c + x_offset, float(pins - 1)]
-                                    elif edge == "VENTRAL":
-                                        # Horizontal sub-motherboard plate (e.g. CARD_MIDLINE at Z = -1.0)
+                                    elif edge in ("VENTRAL", "DORSAL"):
+                                        # Horizontal sub-motherboard plate (CARD_MIDLINE Z=-1.0 / CARD_PFC_BG Z=+1.0)
                                         # with direct vertical through-board vias at (x, y)
                                         vx = c + x_offset
                                         vy = r + y_offset
@@ -1883,8 +2166,150 @@ class OrganismBlueprint:
 
         return mirror
 
+    def _assign_v12_microcircuit_subtypes(self, special_nodes):
+        """Assigns deterministic vertebrate cellular subtypes & polarities on Left hemisphere (mirrored to Right)."""
+        if not hasattr(self, "node_subtype_id"):
+            return
+        # 1. Sox14+ GABAergic nucleo-olivary neurons inside CB_NUCLEI_L (k=4, mirrored to R)
+        cb_nl = sorted(n for n in self.named_domains.get("CB_NUCLEI_L", []) if n not in special_nodes)
+        if len(cb_nl) >= 5:
+            no_l = cb_nl[4]
+            self.node_subtype_id[no_l] = SUBTYPE_SOX14_NO
+            self.neuron_type[no_l] = 1
+            self.node_signs[no_l] = -1.0
+
+        # 2. Amygdala BLA Rspo2+/Ppp1r1b+/VIP+, ITCdm/ITCvm, and CeA local output cells (Left side)
+        if 0 <= self.idx_amygdala_bla_l < self.num_neurons:
+            self.node_subtype_id[self.idx_amygdala_bla_l] = SUBTYPE_BLA_RSPO2
+            self.neuron_type[self.idx_amygdala_bla_l] = 1
+            self.node_signs[self.idx_amygdala_bla_l] = 1.0
+        if 0 <= self.idx_amygdala_bla_r < self.num_neurons:
+            self.node_subtype_id[self.idx_amygdala_bla_r] = SUBTYPE_BLA_RSPO2
+            self.neuron_type[self.idx_amygdala_bla_r] = 1
+            self.node_signs[self.idx_amygdala_bla_r] = 1.0
+        if 0 <= self.idx_amygdala_cea_l < self.num_neurons:
+            self.neuron_type[self.idx_amygdala_cea_l] = 1
+            self.node_signs[self.idx_amygdala_cea_l] = -1.0
+        if 0 <= self.idx_amygdala_cea_r < self.num_neurons:
+            self.neuron_type[self.idx_amygdala_cea_r] = 1
+            self.node_signs[self.idx_amygdala_cea_r] = -1.0
+
+        amy_l_hid = sorted(n for n in self.named_domains.get("AMYGDALA_L", []) if n not in special_nodes)
+        if len(amy_l_hid) >= 10:
+            role_plan = (
+                (SUBTYPE_BLA_RSPO2, 1, 1.0),
+                (SUBTYPE_BLA_RSPO2, 1, 1.0),
+                (SUBTYPE_BLA_PPP1R1B, 1, 1.0),
+                (SUBTYPE_BLA_PPP1R1B, 1, 1.0),
+                (SUBTYPE_BLA_PPP1R1B, 1, 1.0),
+                (SUBTYPE_BLA_VIP, 0, -1.0),
+                (SUBTYPE_ITCDM, 0, -1.0),
+                (SUBTYPE_ITCVM, 0, -1.0),
+                (SUBTYPE_NONE, 1, -1.0),
+                (SUBTYPE_NONE, 1, -1.0),
+            )
+            for n, (st, nt, sg) in zip(amy_l_hid[:10], role_plan):
+                self.node_subtype_id[n] = st
+                self.neuron_type[n] = nt
+                self.node_signs[n] = sg
+
+        # 3. Hippocampal Loop & PFC/BG/LS/Insula/Trigeminal E:I stoichiometry (Left side; mirrored to R)
+        ei_specs = [
+            ("POS_HD_L", 6, 4),
+            ("MEC_GRID_L", 12, 8),
+            ("CA3_L", 12, 8),
+            ("CA1_L", 12, 8),
+            ("SUBICULUM_L", 6, 6),
+        ]
+        for dom_l, n_exc, n_wm_e in ei_specs:
+            nodes_l = sorted(self.named_domains.get(dom_l, []))
+            for k, n in enumerate(nodes_l):
+                if k < n_exc:
+                    self.node_signs[n] = 1.0
+                    self.neuron_type[n] = 1 if k < n_wm_e else 0
+                else:
+                    self.node_signs[n] = -1.0
+                    self.neuron_type[n] = 0
+
+        mpfc_l = sorted(self.named_domains.get("MPFC_L", []))
+        for k, n in enumerate(mpfc_l):
+            if k < 6:
+                self.node_subtype_id[n] = SUBTYPE_MPFC_PL
+                self.node_signs[n] = 1.0
+                self.neuron_type[n] = 1 if k < 4 else 0
+            elif k < 12:
+                self.node_subtype_id[n] = SUBTYPE_MPFC_IL
+                self.node_signs[n] = 1.0
+                self.neuron_type[n] = 1 if k < 10 else 0
+            else:
+                self.node_signs[n] = -1.0
+                self.neuron_type[n] = 0
+
+        md_l = sorted(self.named_domains.get("MD_THALAMUS_L", []))
+        for k, n in enumerate(md_l):
+            self.node_signs[n] = 1.0 if k < 6 else -1.0
+            self.neuron_type[n] = 1 if k < 6 else 0
+
+        for inh_dom in ("LATERAL_SEPTUM_L", "STRIATUM_D1_L", "STRIATUM_D2_L", "STRIATUM_TS_L"):
+            nodes_i = sorted(self.named_domains.get(inh_dom, []))
+            half_i = len(nodes_i) // 2
+            for k, n in enumerate(nodes_i):
+                self.node_signs[n] = -1.0
+                self.neuron_type[n] = 1 if k < half_i else 0
+
+        bg_l = sorted(self.named_domains.get("BG_GATING_L", []))
+        if len(bg_l) >= 8:
+            bg_plan = (
+                (SUBTYPE_SNR_MD, 1, -1.0),
+                (SUBTYPE_SNR_MD, 1, -1.0),
+                (SUBTYPE_SNR_LSC_ORO, 1, -1.0),
+                (SUBTYPE_SNR_LSC_ORO, 1, -1.0),
+                (SUBTYPE_VP_VGLUT2, 1, 1.0),
+                (SUBTYPE_VP_VGLUT2, 1, 1.0),
+                (SUBTYPE_STN, 1, 1.0),
+                (SUBTYPE_STN, 0, 1.0),
+            )
+            for n, (st, nt, sg) in zip(bg_l[:8], bg_plan):
+                self.node_subtype_id[n] = st
+                self.neuron_type[n] = nt
+                self.node_signs[n] = sg
+
+        ic_l = sorted(self.named_domains.get("INSULA_PBN_L", []))
+        if len(ic_l) >= 8:
+            ic_plan = (
+                (SUBTYPE_AIC_GUST, 1, 1.0),
+                (SUBTYPE_AIC_GUST, 1, 1.0),
+                (SUBTYPE_AIC_GUST, 0, 1.0),
+                (SUBTYPE_AIC_GUST, 0, 1.0),
+                (SUBTYPE_ELPBN_CGRP, 1, 1.0),
+                (SUBTYPE_ELPBN_CGRP, 1, 1.0),
+                (SUBTYPE_NONE, 0, -1.0),
+                (SUBTYPE_NONE, 0, -1.0),
+            )
+            for n, (st, nt, sg) in zip(ic_l[:8], ic_plan):
+                self.node_subtype_id[n] = st
+                self.neuron_type[n] = nt
+                self.node_signs[n] = sg
+
+        tg_l = sorted(self.named_domains.get("TRIGEMINAL_GRIP_L", []))
+        if len(tg_l) >= 8:
+            tg_plan = (
+                (SUBTYPE_MESV, 1, 1.0),
+                (SUBTYPE_MESV, 0, 1.0),
+                (SUBTYPE_SU5, 1, -1.0),
+                (SUBTYPE_SU5, 0, -1.0),
+                (SUBTYPE_SUP5_PHOX2B, 1, 1.0),
+                (SUBTYPE_SUP5_PHOX2B, 0, 1.0),
+                (SUBTYPE_ZIM_TAC1, 1, -1.0),
+                (SUBTYPE_ZIM_TAC1, 0, -1.0),
+            )
+            for n, (st, nt, sg) in zip(tg_l[:8], tg_plan):
+                self.node_subtype_id[n] = st
+                self.neuron_type[n] = nt
+                self.node_signs[n] = sg
+
     def _apply_bilateral_mirroring(self, special_nodes):
-        """Copies neuron_type, node_signs, and Renshaw profile from Left hemisphere onto Right mirror partners."""
+        """Copies neuron_type, node_signs, node_subtype_id, and Renshaw profile from Left hemisphere onto Right mirror partners."""
         id_purkinje = PROFILE_MAP.get("PURKINJE_DUAL_SPIKE", 11)
         id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
         id_lhb = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
@@ -1906,6 +2331,8 @@ class OrganismBlueprint:
                 self.node_signs[p] = self.node_signs[n]
             if self.node_biophysics_type[n] == id_renshaw:
                 self.node_biophysics_type[p] = id_renshaw
+            if hasattr(self, "node_subtype_id"):
+                self.node_subtype_id[p] = self.node_subtype_id[n]
 
     def get_node_coords_3d(self, node_idx):
         """Returns (x, y, z) 3D coordinate for a given neuron node index."""
@@ -1947,17 +2374,25 @@ class OrganismBlueprint:
 
         cb_mask = getattr(self, 'cerebellar_domains_mask', None)
 
+        hipp_types = (
+            id_dg, id_hilar,
+            PROFILE_MAP.get("POS_HEAD_DIRECTION", 14),
+            PROFILE_MAP.get("MEC_GRID_TORUS", 15),
+            PROFILE_MAP.get("CA3_AUTOASSOC", 16),
+            PROFILE_MAP.get("CA1_COMPARATOR", 17),
+            PROFILE_MAP.get("SUBICULUM_READOUT", 18),
+        )
         for d1 in range(self.num_domains):
             nodes1 = self.astrocyte_domains[d1] if d1 < len(self.astrocyte_domains) else []
             is_retina1 = any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in nodes1) if len(nodes1) > 0 else False
-            is_hippo1 = any(self.node_biophysics_type[n] in (id_dg, id_hilar) for n in nodes1) if len(nodes1) > 0 else False
+            is_hippo1 = any(self.node_biophysics_type[n] in hipp_types for n in nodes1) if len(nodes1) > 0 else False
             is_cpg1 = any(self.node_biophysics_type[n] == id_cpg for n in nodes1) if len(nodes1) > 0 else False
             is_cb1 = bool(cb_mask[d1]) if cb_mask is not None and d1 < len(cb_mask) else False
 
             for d2 in range(d1 + 1, self.num_domains):
                 nodes2 = self.astrocyte_domains[d2] if d2 < len(self.astrocyte_domains) else []
                 is_retina2 = any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in nodes2) if len(nodes2) > 0 else False
-                is_hippo2 = any(self.node_biophysics_type[n] in (id_dg, id_hilar) for n in nodes2) if len(nodes2) > 0 else False
+                is_hippo2 = any(self.node_biophysics_type[n] in hipp_types for n in nodes2) if len(nodes2) > 0 else False
                 is_cpg2 = any(self.node_biophysics_type[n] == id_cpg for n in nodes2) if len(nodes2) > 0 else False
                 is_cb2 = bool(cb_mask[d2]) if cb_mask is not None and d2 < len(cb_mask) else False
 
@@ -2001,8 +2436,8 @@ class OrganismBlueprint:
                                 if (dx + dy + dz) <= 1.05:
                                     connected = True
                                     break
-                            elif (card1 == "MOTHERBOARD" and card2 == "CARD_MIDLINE") or (card2 == "MOTHERBOARD" and card1 == "CARD_MIDLINE"):
-                                # Vertical through-board glial coupling across Z=0 <-> Z=-1 central vias
+                            elif (card1 == "MOTHERBOARD" and card2 in ("CARD_MIDLINE", "CARD_PFC_BG")) or (card2 == "MOTHERBOARD" and card1 in ("CARD_MIDLINE", "CARD_PFC_BG")):
+                                # Vertical through-board glial coupling across Z=0 <-> Z=-1 / Z=+1 central vias
                                 dx = abs(self.node_coords_3d[n1, 0] - self.node_coords_3d[n2, 0])
                                 dy = abs(self.node_coords_3d[n1, 1] - self.node_coords_3d[n2, 1])
                                 dz = abs(self.node_coords_3d[n1, 2] - self.node_coords_3d[n2, 2])
@@ -2035,6 +2470,14 @@ class OrganismBlueprint:
                 ("SSC_R", "GEN3_R"),
                 ("VISUAL_CORTEX_R", "OLFACTORY_R"),
                 ("PULSE", "OUT_M"),
+                ("CORE3_L", "CA3_L"),
+                ("CORE3_R", "CA3_R"),
+                ("CA3_L", "CA1_L"),
+                ("CA3_R", "CA1_R"),
+                ("CA1_L", "SUBICULUM_L"),
+                ("CA1_R", "SUBICULUM_R"),
+                ("POS_HD_L", "MEC_GRID_L"),
+                ("POS_HD_R", "MEC_GRID_R"),
             )
             for name_a, name_b in ipsi_vis_bridges:
                 da = self.domain_name_to_idx.get(name_a, -1)
@@ -2047,7 +2490,9 @@ class OrganismBlueprint:
                 ("VISUAL_CORTEX_L", "VISUAL_CORTEX_R"),
                 ("OLFACTORY_L", "OLFACTORY_R"),
                 ("CORE3_L", "CORE3_R"),
+                ("CA3_L", "CA3_R"),
                 ("AMYGDALA_L", "AMYGDALA_R"),
+                ("MPFC_L", "MPFC_R"),
             )
             for name_a, name_b in fibrous_bridges:
                 da = self.domain_name_to_idx.get(name_a, -1)
@@ -2116,6 +2561,10 @@ class OrganismBlueprint:
             "iSTDP Target Rate (rho_0)",
             "Renshaw Feedback Gain",
             "Homeostatic Buildup (tau_i)",
-            "Circadian Process C Amplitude"
+            "Circadian Process C Amplitude",
+            "BTSP & M4 Retrieval Gain",
+            "NREM SWR & p_struct Gain",
+            "mPFC-MD GluN2B WM Gain",
+            "Aversion & Visceral CTA Gain"
         ]
         return gene_names

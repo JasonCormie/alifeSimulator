@@ -18,7 +18,7 @@ from core.curriculum import Curriculum
 from core.genetics import generate_dna
 from core.physiology_engine import brain_step, compile_sparse_matrices_numba
 
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v12.json")
 
 
 def test_collicular_mediolateral_partition():

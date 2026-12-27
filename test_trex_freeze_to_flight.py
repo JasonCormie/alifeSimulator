@@ -98,7 +98,7 @@ def _call_step(frame, bp, b):
 
 
 def test_lpgi_freeze_breaks_bird_chase_and_dpag_overrides():
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     N = bp.num_neurons
     b = _make_brain_buffers(bp, N)
 

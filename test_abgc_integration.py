@@ -159,7 +159,7 @@ def test_abgc_hyper_excitability():
     print("🧪 1. IMMATURE abGC HYPER-EXCITABILITY & NOVEL PATTERN ENCODING")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     physio_dna = get_physio_dna(bp)
     p_act_thresh = physio_dna[10]
 
@@ -213,7 +213,7 @@ def test_plasticity_and_catastrophic_forgetting_protection():
     print("🧪 2. 2.2x ENHANCED PLASTICITY & CATASTROPHIC FORGETTING PROTECTION")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     physio_dna = get_physio_dna(bp)
     physio_dna[0] = 0.05 # Standard Hebbian learning rate to exercise STC plasticity
     num_neurons = bp.num_neurons
@@ -304,7 +304,7 @@ def test_developmental_maturation_trajectory():
     print("🧪 3. DEVELOPMENTAL MATURATION TRAJECTORY (150 -> 300 FRAMES)")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     physio_dna = get_physio_dna(bp)
     p_act_thresh = physio_dna[10]
 
@@ -345,7 +345,7 @@ def test_dynamic_adult_neurogenesis_resurrection():
     print("🧪 4. DYNAMIC ADULT NEUROGENESIS & DG CELL RESURRECTION")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     physio_dna = get_physio_dna(bp)
     p_act_thresh = physio_dna[10]
 
@@ -426,9 +426,13 @@ def test_live_champions_tier0_to_tier2_abgc():
         with np.load(path) as data:
             dna = data['weights'] if 'weights' in data else data['dna']
             ckpt_seed = int(data['seed']) if 'seed' in data else 42
-        species_path = "species_org_v11.json" if len(dna) >= (1168 * 1168) else "species_org_v11.json"
+        species_path = "species_org_v12.json"
         bp = OrganismBlueprint(species_path, seed=ckpt_seed)
         cm = Curriculum(blueprint=bp, seed=ckpt_seed)
+        if len(dna) < bp.synapse_count:
+            from core.genetics import generate_dna
+            print(f"  [INFO] {path} is pre-v12 ({len(dna)} < {bp.synapse_count}); using synthetic v12 Tier {tier_id} genome.")
+            dna = generate_dna(bp, cm, target_tier=tier_id, seed=ckpt_seed)
         dna = _upgrade_physio_tail_if_compatible(dna, bp, bp.dna_length)
         assert len(dna) == bp.dna_length, f"{path} length mismatch: {len(dna)} != {bp.dna_length}"
         env = WormEnvironment(dna, bp, cm, 1000.0, env_bp, curriculum_tier=tier_id)

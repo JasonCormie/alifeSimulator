@@ -44,6 +44,10 @@ PHYSIO_GENE_UNLOCK_TIER = np.array([
     0,  # 35: Renshaw Feedback Gain (ipsilateral thruster Renshaw loop active Tier 0)
     0,  # 36: Homeostatic Buildup tau_i (Borbely Process S waking buildup constant active Tier 0)
     0,  # 37: Circadian Process C Amplitude (Daan 5-harmonic alerting amplitude active Tier 0)
+    1,  # 38: BTSP & M4 Retrieval Gain (HIPP_LOOP unlocks Tier 1)
+    1,  # 39: NREM SWR & p_struct Consolidation Gain (HIPP_LOOP unlocks Tier 1)
+    3,  # 40: mPFC-MD GluN2B Working-Memory Gain (PFC_BG unlocks Tier 3)
+    4,  # 41: Aversive Readout & Visceral CTA Gain (INSULA_PBN unlocks Tier 4)
 ], dtype=np.int32)
 
 # =====================================================================
@@ -214,6 +218,189 @@ def seed_limbic_predator_tracts(
                 if rng.rand() < p_conn:
                     brain_matrix[s, d] = rng.uniform(w_min, w_max) * my_sign
 
+    return brain_matrix
+
+
+def seed_cerebellar_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=None, nodes_subset=None):
+    """
+    Developmental scaffold for CARD_CB: wires VESTIB_PROPRIO / GEN3 mossy fibers -> UBC/GrC -> Purkinje -> DCN,
+    plus Sox14+ GABAergic nucleo-olivary feedback -> IO_CLIMBING.
+    """
+    if rng is None:
+        rng = np.random
+    if not getattr(blueprint, "has_cerebellum", False):
+        return brain_matrix
+    N = blueprint.num_neurons
+    allowed_set = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
+    subset_set = set(nodes_subset) if nodes_subset is not None else None
+    signs = blueprint.node_signs
+    btypes = blueprint.node_biophysics_type
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+    subtypes = getattr(blueprint, "node_subtype_id", None)
+
+    ubc = [n for n in np.where(btypes == 10)[0] if n in allowed_set]
+    pc = [n for n in np.where(btypes == 11)[0] if n in allowed_set]
+    dcn = [n for n in np.where(btypes == 12)[0] if n in allowed_set]
+    vestib = [n for n in (blueprint.idx_vestib_proprio_l, blueprint.idx_vestib_proprio_r) if 0 <= n < N and n in allowed_set]
+    no_cells = [n for n in dcn if subtypes is not None and subtypes[n] == 6]
+    dcn_exc = [n for n in dcn if signs[n] > 0]
+
+    def _wire(srcs, dsts, p, w_lo, w_hi):
+        for s in srcs:
+            sg = signs[s]
+            for d in dsts:
+                if s == d or anatomy_2d[s, d] <= 0.0:
+                    continue
+                if blueprint.neuron_type[s] == 0 and dist_2d[s, d] > blueprint.r_max:
+                    continue
+                if subset_set is not None and (s not in subset_set and d not in subset_set):
+                    continue
+                if rng.rand() < p:
+                    brain_matrix[s, d] = rng.uniform(w_lo, w_hi) * sg
+
+    _wire(vestib, ubc, 0.75, 0.25, 0.45)
+    _wire(vestib, dcn_exc, 0.65, 0.20, 0.38)
+    _wire(ubc, pc, 0.55, 0.14, 0.28)
+    _wire(pc, dcn, 0.65, 0.18, 0.32)
+    for no_n in no_cells:
+        io_tgt = blueprint.idx_io_climbing_l if blueprint.node_hemisphere[no_n] <= 0 else blueprint.idx_io_climbing_r
+        if 0 <= io_tgt < N and io_tgt in allowed_set:
+            _wire([no_n], [io_tgt], 1.0, 0.22, 0.35)
+    return brain_matrix
+
+
+def seed_hippocampal_spatial_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=None, nodes_subset=None):
+    """
+    Developmental scaffold for CARD_COG_DG v12 spatial memory loop:
+    PoS_HD -> MEC_GRID -> DG / CA3 -> CA3(rec) -> CA1 -> SUBICULUM -> LATERAL_SEPTUM / STRIATUM_D1 / MPFC.
+    """
+    if rng is None:
+        rng = np.random
+    nd = blueprint.named_domains
+    if "CA3_L" not in nd or "CA1_L" not in nd:
+        return brain_matrix
+    N = blueprint.num_neurons
+    allowed_set = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
+    subset_set = set(nodes_subset) if nodes_subset is not None else None
+    signs = blueprint.node_signs
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+
+    def _wire(srcs, dsts, p, w_lo, w_hi):
+        for s in srcs:
+            if s not in allowed_set:
+                continue
+            sg = signs[s]
+            for d in dsts:
+                if d not in allowed_set or s == d or anatomy_2d[s, d] <= 0.0:
+                    continue
+                if blueprint.neuron_type[s] == 0 and dist_2d[s, d] > blueprint.r_max:
+                    continue
+                if subset_set is not None and (s not in subset_set and d not in subset_set):
+                    continue
+                if rng.rand() < p:
+                    brain_matrix[s, d] = rng.uniform(w_lo, w_hi) * sg
+
+    for st in ("L", "R"):
+        pos = nd.get(f"POS_HD_{st}", [])
+        mec = nd.get(f"MEC_GRID_{st}", [])
+        c1 = nd.get(f"CORE1_{st}", [])
+        c2 = nd.get(f"CORE2_{st}", [])
+        ca3 = nd.get(f"CA3_{st}", [])
+        ca1 = nd.get(f"CA1_{st}", [])
+        sub = nd.get(f"SUBICULUM_{st}", [])
+        ls = nd.get(f"LATERAL_SEPTUM_{st}", [])
+        mpfc = nd.get(f"MPFC_{st}", [])
+        d1 = nd.get(f"STRIATUM_D1_{st}", [])
+        _wire(pos, mec, 0.55, 0.22, 0.38)
+        _wire(mec, c1 + c2, 0.35, 0.16, 0.28)
+        _wire(mec, ca3, 0.45, 0.20, 0.34)
+        _wire(mec, ca1, 0.40, 0.18, 0.30)
+        _wire(c1 + c2, ca3, 0.30, 0.22, 0.38)
+        _wire(ca3, ca3, 0.45, 0.18, 0.32)
+        _wire(ca3, ca1, 0.50, 0.22, 0.36)
+        _wire(ca1, sub, 0.55, 0.24, 0.38)
+        _wire(sub, ls, 0.45, 0.20, 0.32)
+        _wire(sub, d1, 0.45, 0.22, 0.36)
+        _wire(sub, mpfc, 0.45, 0.20, 0.34)
+        _wire(ca1, mpfc, 0.35, 0.18, 0.30)
+    return brain_matrix
+
+
+def seed_pfc_bg_valence_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=None, nodes_subset=None):
+    """
+    Developmental scaffold for CARD_PFC_BG v12 working-memory & opponent valence readout:
+    MPFC <-> MD_THALAMUS, BLA/STRIATUM_D2 -> SNr_LSC_ORO -> lSC/OUT_BITE, VP_VGLUT2/TS -> mSC_pm,
+    and TRIGEMINAL_GRIP Sup5Phox2b/Su5 -> OUT_BITE.
+    """
+    if rng is None:
+        rng = np.random
+    nd = blueprint.named_domains
+    if "MPFC_L" not in nd or "BG_GATING_L" not in nd:
+        return brain_matrix
+    N = blueprint.num_neurons
+    allowed_set = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
+    subset_set = set(nodes_subset) if nodes_subset is not None else None
+    signs = blueprint.node_signs
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+    subtypes = getattr(blueprint, "node_subtype_id", None)
+
+    def _wire(srcs, dsts, p, w_lo, w_hi):
+        for s in srcs:
+            if s not in allowed_set:
+                continue
+            sg = signs[s]
+            for d in dsts:
+                if d not in allowed_set or s == d or anatomy_2d[s, d] <= 0.0:
+                    continue
+                if blueprint.neuron_type[s] == 0 and dist_2d[s, d] > blueprint.r_max:
+                    continue
+                if subset_set is not None and (s not in subset_set and d not in subset_set):
+                    continue
+                if rng.rand() < p:
+                    brain_matrix[s, d] = rng.uniform(w_lo, w_hi) * sg
+
+    for st in ("L", "R"):
+        mpfc = nd.get(f"MPFC_{st}", [])
+        md = nd.get(f"MD_THALAMUS_{st}", [])
+        d1 = nd.get(f"STRIATUM_D1_{st}", [])
+        d2 = nd.get(f"STRIATUM_D2_{st}", [])
+        ts = nd.get(f"STRIATUM_TS_{st}", [])
+        bg = nd.get(f"BG_GATING_{st}", [])
+        tg = nd.get(f"TRIGEMINAL_GRIP_{st}", [])
+        gen3 = nd.get(f"GEN3_{st}", [])
+        hl = len(gen3) // 2
+        msc_pm, lsc_pm = gen3[:hl], gen3[hl:]
+        amy = nd.get(f"AMYGDALA_{st}", [])
+        bla_r = [n for n in amy if subtypes is not None and subtypes[n] == 1]
+        bla_p = [n for n in amy if subtypes is not None and subtypes[n] == 2]
+        itcvm = [n for n in amy if subtypes is not None and subtypes[n] == 5]
+
+        snr_md = [n for n in bg if subtypes is not None and subtypes[n] == 9]
+        snr_lsc = [n for n in bg if subtypes is not None and subtypes[n] == 10]
+        vp_v = [n for n in bg if subtypes is not None and subtypes[n] == 11]
+        sup5 = [n for n in tg if subtypes is not None and subtypes[n] == 17]
+        su5 = [n for n in tg if subtypes is not None and subtypes[n] == 16]
+
+        _wire(mpfc, md, 0.55, 0.24, 0.38)
+        _wire(md, mpfc, 0.55, 0.24, 0.38)
+        _wire(mpfc, lsc_pm, 0.35, 0.16, 0.28)
+        _wire(d1, snr_lsc, 0.45, 0.20, 0.34)
+        _wire(d2, snr_lsc, 0.35, 0.18, 0.30)
+        _wire(snr_md, md, 0.50, 0.22, 0.36)
+        _wire(snr_lsc, lsc_pm, 0.55, 0.26, 0.42)
+        if 0 <= blueprint.idx_bite < N:
+            _wire(snr_lsc, [blueprint.idx_bite], 0.65, 0.30, 0.48)
+            _wire(sup5, [blueprint.idx_bite], 0.65, 0.22, 0.36)
+            _wire(su5, [blueprint.idx_bite], 0.65, 0.28, 0.44)
+        _wire(bla_r, vp_v, 0.60, 0.24, 0.38)
+        _wire(vp_v, msc_pm, 0.60, 0.28, 0.44)
+        _wire(ts, msc_pm, 0.45, 0.22, 0.36)
+        _wire(bla_p, itcvm, 0.60, 0.24, 0.38)
+        if 0 <= getattr(blueprint, f"idx_amygdala_cea_{st.lower()}", -1) < N:
+            _wire(itcvm, [getattr(blueprint, f"idx_amygdala_cea_{st.lower()}")], 0.80, 0.28, 0.44)
     return brain_matrix
 
 
@@ -391,6 +578,10 @@ def generate_dna(blueprint, curriculum, target_tier=0, seed=None):
     seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
     # Apply innate predator-detection limbic scaffold (SMELL_BIRD/mSC -> BLA -> CeA) when unlocked
     seed_limbic_predator_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
+    # Apply v12 cerebellar, hippocampal spatial loop, and PFC/BG/valence scaffolds when unlocked
+    seed_cerebellar_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
+    seed_hippocampal_spatial_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
+    seed_pfc_bg_valence_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
     brain_matrix *= anatomy_2d
     if hasattr(blueprint, 'idx_eye_l'):
         brain_matrix[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
@@ -483,6 +674,16 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
     )
     # 2c. Apply innate predator-detection limbic scaffold for newly awakened Tier 5+ hubs
     seed_limbic_predator_tracts(
+        brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
+    )
+    # 2d. Apply v12 cerebellar, hippocampal spatial, and PFC/BG developmental scaffolds
+    seed_cerebellar_tracts(
+        brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
+    )
+    seed_hippocampal_spatial_tracts(
+        brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
+    )
+    seed_pfc_bg_valence_tracts(
         brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
     )
 

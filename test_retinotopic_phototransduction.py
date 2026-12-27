@@ -145,7 +145,7 @@ def test_photoreceptor_tonic_dark_current():
     print("🧪 1. PHOTORECEPTOR TONIC DARK CURRENT & RIBBON SUSTAINABILITY")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     b = make_test_buffers(blueprint)
     pr_node = 0  # Retina L photoreceptor (b_type == 1)
     assert blueprint.node_biophysics_type[pr_node] == 1, "Node 0 must be ANALOG_PHOTORECEPTOR"
@@ -185,7 +185,7 @@ def test_graded_photic_hyperpolarization():
     print("🧪 2. GRADED PHOTIC HYPERPOLARIZATION & EAAT5 CLAMP")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     pr_node = 0
 
     # Test 3 distinct photic regimes: Dark (0.0), Medium (0.40), and Saturated Bright (0.87+)
@@ -239,7 +239,7 @@ def test_on_off_bipolar_sign_harmony():
     print("🧪 3. ON vs. OFF BIPOLAR POLARITY HARMONY (mGluR6 vs. AMPA/KA)")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     num_neurons = blueprint.num_neurons
     pr_node = 0  # Photoreceptor
 
@@ -314,7 +314,7 @@ def test_retinal_gaba_c_presynaptic_shunting():
     print("🧪 4. RETINAL GABA_C (ρ SUBUNIT) NON-DESENSITIZING PRE-SYNAPTIC SHUNT")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     num_neurons = blueprint.num_neurons
     pr_node = 0
     on_node = 65
@@ -372,7 +372,7 @@ def test_sac_contrast_edge_sensitivity():
     print("🧪 5. STARBURST AMACRINE CELL (SAC) MOTION CONTRAST SENSITIVITY")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     b = make_test_buffers(blueprint)
 
     # Find a Starburst Amacrine Cell in Visual Cortex (Domain 1, b_type == 2)

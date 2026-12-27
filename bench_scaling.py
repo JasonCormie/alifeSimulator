@@ -31,7 +31,7 @@ def run_triathlon(dna, blueprint, curriculum, tier_id):
 def audit_scaling():
     parser = argparse.ArgumentParser(description="Multi-Core Saturation & Amdahl Scaling Auditor")
     parser.add_argument("--tier", type=int, default=6, help="Curriculum Tier to test (0-6).")
-    parser.add_argument("--species", type=str, default="species_org_v11.json", help="Path to species JSON.")
+    parser.add_argument("--species", type=str, default="species_org_v12.json", help="Path to species JSON.")
     parser.add_argument("--evals", type=int, default=16, help="Number of candidate genomes per worker test.")
     args = parser.parse_args()
 

@@ -23,7 +23,7 @@ def test_guard_seeds_disjoint_from_validation():
 
 
 def test_non_contracting_domain_block_and_plastic_only_graft():
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     cur = Curriculum(bp, seed=256087)
     N = bp.num_neurons
     S = N * N

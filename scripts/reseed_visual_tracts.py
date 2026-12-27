@@ -5,7 +5,7 @@ to an existing Tier 3+ champion's CARD_VIS visual tracts while preserving 100% o
 ancestral Motherboard synapses bit-for-bit.
 
 Usage:
-    python3 scripts/reseed_visual_tracts.py [--tier 3] [--species species_org_v11.json] [--force]
+    python3 scripts/reseed_visual_tracts.py [--tier 3] [--species species_org_v12.json] [--force]
 """
 import argparse
 import fcntl
@@ -107,7 +107,7 @@ def upgrade_dna_visual_tracts(dna, blueprint, curriculum, target_tier, seed=None
 def main():
     parser = argparse.ArgumentParser(description="Upgrade existing Tier 3+ champion visual tracts.")
     parser.add_argument("--tier", type=int, default=3, help="Curriculum tier to upgrade (default: 3)")
-    parser.add_argument("--species", type=str, default="species_org_v11.json", help="Species blueprint JSON")
+    parser.add_argument("--species", type=str, default="species_org_v12.json", help="Species blueprint JSON")
     parser.add_argument("--force", action="store_true", help="Proceed even if headless.lock is held")
     args = parser.parse_args()
 

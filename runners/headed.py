@@ -76,7 +76,7 @@ CHEM_MAXES = [5.0, 5.0, 1.0, 1.0]
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
     parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-6).")
-    parser.add_argument('--species', type=str, default="species_org_v11.json", help="Path to species JSON blueprint.")
+    parser.add_argument('--species', type=str, default="species_org_v12.json", help="Path to species JSON blueprint.")
     parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
     parser.add_argument('--three-panel', action='store_true', help="Start in Three-Panel Anatomical Display mode.")
     parser.add_argument('--shm-monitor', type=int, default=None, help="Organism ID to attach to as a zero-copy shared memory monitor.")
@@ -787,7 +787,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                 (max_x + pad, y_edge, max_z + pad),
                 (min_x - pad, y_edge, max_z + pad)
             ]
-        elif card_edge == "VENTRAL" or card in ("CARD_MIDLINE", "MIDLINE", "CARD_VENTRAL"):
+        elif card_edge in ("VENTRAL", "DORSAL") or card in ("CARD_MIDLINE", "MIDLINE", "CARD_VENTRAL", "CARD_PFC_BG"):
             pts = [
                 (min_x - pad, min_y - pad, cz_d),
                 (max_x + pad, min_y - pad, cz_d),
@@ -1430,6 +1430,12 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             m_sx = 25.0
             m_ox = (bw - 4 * m_sx) / 2.0
             node_screen_pos[n] = (int(bx + m_ox + lc * m_sx), int(by + off_y + lr * step_y))
+            continue
+        elif card == "CARD_PFC_BG":
+            off = n - 1168
+            lc = off % 16
+            lr = off // 16
+            node_screen_pos[n] = (int(bx + 20 + lc * 22.0), int(by + off_y + lr * 14.0))
             continue
         else:
             off = n - 768

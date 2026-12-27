@@ -37,7 +37,7 @@ def main():
     parser = argparse.ArgumentParser(description="Autonomous MMO Biological Client")
     parser.add_argument('--id', type=int, default=1, help="Client entity ID.")
     parser.add_argument('--dna', type=str, default="champions/tier_0_best.npz", help="Path to champion DNA npz.")
-    parser.add_argument('--schema', type=str, default="species_org_v11.json", help="Path to species JSON schema.")
+    parser.add_argument('--schema', type=str, default="species_org_v12.json", help="Path to species JSON schema.")
     parser.add_argument('--server', type=str, default=SERVER_IP, help="Server IP address.")
     parser.add_argument('--port', type=int, default=SERVER_PORT, help="Server UDP port.")
     parser.add_argument('--tier', type=int, default=0, help="Curriculum Tier.")
@@ -91,7 +91,7 @@ def main():
     oxt_metabolite = np.zeros(num_domains, dtype=np.float64)
     ecb_2ag = np.zeros(num_neurons, dtype=np.float64)
     lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
-    cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
     iprgc_melanopsin = np.zeros(2, dtype=np.float64)
     lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
     cx43_state = np.zeros((num_domains, 4), dtype=np.float64)
@@ -112,6 +112,8 @@ def main():
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
     synaptic_tags = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+    p_struct = np.zeros(num_neurons * num_neurons, dtype=np.float32)
+    cog_state = np.zeros((6, num_neurons), dtype=np.float64)
     vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
@@ -123,7 +125,7 @@ def main():
     satiety_leptin = np.full(1, 0.5, dtype=np.float64)
     satiety_ghrelin = np.zeros(1, dtype=np.float64)
     a1_receptors = np.zeros(num_domains, dtype=np.float64)
-    brain_scratch_nf = np.zeros((7, num_neurons), dtype=np.float64)
+    brain_scratch_nf = np.zeros((12, num_neurons), dtype=np.float64)
     brain_scratch_nb = np.zeros((1, num_neurons), dtype=np.bool_)
     brain_scratch_df = np.zeros((18, num_domains), dtype=np.float64)
     brain_scratch_di = np.zeros((5, num_domains), dtype=np.int32)
@@ -518,7 +520,8 @@ def main():
                                 getattr(blueprint, 'spinal_domain_mask', None),
                                 scratch_nf=brain_scratch_nf, scratch_nb=brain_scratch_nb,
                                 scratch_df=brain_scratch_df, scratch_di=brain_scratch_di,
-                                scratch_db=brain_scratch_db
+                                scratch_db=brain_scratch_db,
+                                p_struct=p_struct, cog_state=cog_state
                             )
 
                             # Accumulate neuromuscular Ca2+ twitch-tetanus contractile tension for each motor node (thrusters and OUT_BITE)

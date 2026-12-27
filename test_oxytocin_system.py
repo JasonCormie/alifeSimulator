@@ -22,7 +22,7 @@ Verifies:
    - IRAP / PREP cleaves parent oxytocin into bioactive fragment MIF-1 (oxt_metabolite).
    - MIF-1 positively allosterically modulates dopamine D2/D4 receptors, boosting synaptic LTP.
 5. End-to-End Simulation Stability:
-   - 30 live environment steps with full physics & brain_step on species_org_v11.json.
+   - 30 live environment steps with full physics & brain_step on species_org_v12.json.
 """
 
 import os
@@ -40,7 +40,7 @@ from core.curriculum import Curriculum
 from core.genetics import generate_dna
 from core.physiology_engine import brain_step
 
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v12.json")
 
 
 def _build_test_env():

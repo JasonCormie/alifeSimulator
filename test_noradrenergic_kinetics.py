@@ -12,7 +12,7 @@ from core.physiology_engine import brain_step, syncytium_step
 from systems.simulator import WormEnvironment
 
 
-def _make_env(species_file="species_org_v11.json", tier_idx=5):
+def _make_env(species_file="species_org_v12.json", tier_idx=5):
     bp = OrganismBlueprint(species_file)
     cm = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint()
@@ -473,39 +473,47 @@ def test_6_beta2_lactate_consolidation_and_biphasic_cx43_switch():
 
 
 def test_7_34_gene_bounds_and_checkpoint_upgrade():
-    print("\n--- Test 7: 38-Gene Genome Bounds (Genes 30-37) & Champion Checkpoint Compatibility ---")
+    print("\n--- Test 7: 42-Gene Genome Bounds (Genes 30-41) & Champion Checkpoint Compatibility ---")
     import os
     from systems.state_manager import _upgrade_physio_tail_if_compatible
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     labels = bp.get_physio_labels()
-    assert len(bp.physio_start) == 38, f"Expected 38 physio genes, got {len(bp.physio_start)}"
-    assert len(bp.physio_min) == 38 and len(bp.physio_max) == 38
-    assert len(labels) == 38, f"Expected 38 labels, got {len(labels)}"
+    assert len(bp.physio_start) == 42, f"Expected 42 physio genes, got {len(bp.physio_start)}"
+    assert len(bp.physio_min) == 42 and len(bp.physio_max) == 42
+    assert len(labels) == 42, f"Expected 42 labels, got {len(labels)}"
     for g in range(30, 34):
         assert np.isclose(bp.physio_start[g], 1.00), f"Gene {g} default must be 1.00"
     assert np.isclose(bp.physio_start[34], 0.25), "Gene 34 (iSTDP rho_0) default must be 0.25"
     assert np.isclose(bp.physio_start[35], 1.00), "Gene 35 (Renshaw Feedback Gain) default must be 1.00"
     assert np.isclose(bp.physio_start[36], 2275.0), "Gene 36 (Homeostatic tau_i) default must be 2275.0"
     assert np.isclose(bp.physio_start[37], 0.12), "Gene 37 (Circadian Amp) default must be 0.12"
+    for g in range(38, 42):
+        assert np.isclose(bp.physio_start[g], 1.00), f"Gene {g} default must be 1.00"
 
-    # Synthetic 30-gene -> 38-gene, 34-gene -> 38-gene, and 36-gene -> 38-gene upgrade checks
+    # Synthetic 30/34/36/38-gene -> 42-gene upgrade checks
     dna_30 = np.concatenate([np.zeros(bp.synapse_count), bp.physio_start[:30].copy()])
     upgraded_30 = _upgrade_physio_tail_if_compatible(dna_30, bp, bp.dna_length)
     assert len(upgraded_30) == bp.dna_length
-    assert np.allclose(upgraded_30[-8:-4], 1.00)
-    assert np.allclose(upgraded_30[-4:], [0.25, 1.00, 2275.0, 0.12])
+    assert np.allclose(upgraded_30[-12:-8], 1.00)
+    assert np.allclose(upgraded_30[-8:-4], [0.25, 1.00, 2275.0, 0.12])
+    assert np.allclose(upgraded_30[-4:], 1.00)
 
     dna_34 = np.concatenate([np.zeros(bp.synapse_count), bp.physio_start[:34].copy()])
     upgraded_34 = _upgrade_physio_tail_if_compatible(dna_34, bp, bp.dna_length)
     assert len(upgraded_34) == bp.dna_length
-    assert np.allclose(upgraded_34[-4:], [0.25, 1.00, 2275.0, 0.12])
+    assert np.allclose(upgraded_34[-8:], [0.25, 1.00, 2275.0, 0.12, 1.00, 1.00, 1.00, 1.00])
 
     dna_36 = np.concatenate([np.zeros(bp.synapse_count), bp.physio_start[:36].copy()])
     upgraded_36 = _upgrade_physio_tail_if_compatible(dna_36, bp, bp.dna_length)
     assert len(upgraded_36) == bp.dna_length
-    assert np.allclose(upgraded_36[-2:], [2275.0, 0.12])
+    assert np.allclose(upgraded_36[-6:], [2275.0, 0.12, 1.00, 1.00, 1.00, 1.00])
 
-    bp_v11 = OrganismBlueprint("species_org_v11.json")
+    dna_38 = np.concatenate([np.zeros(bp.synapse_count), bp.physio_start[:38].copy()])
+    upgraded_38 = _upgrade_physio_tail_if_compatible(dna_38, bp, bp.dna_length)
+    assert len(upgraded_38) == bp.dna_length
+    assert np.allclose(upgraded_38[-4:], [1.00, 1.00, 1.00, 1.00])
+
+    bp_v12 = OrganismBlueprint("species_org_v12.json")
     for ckpt in [
         "champions/tier_0_best.npz",
         "champions/tier_1_best.npz",
@@ -517,17 +525,14 @@ def test_7_34_gene_bounds_and_checkpoint_upgrade():
         if os.path.exists(ckpt):
             with np.load(ckpt, allow_pickle=False) as d:
                 raw_dna = d["weights"] if "weights" in d else d["dna"]
-            target_bp = bp_v11 if len(raw_dna) >= bp_v11.synapse_count else bp
-            up = _upgrade_physio_tail_if_compatible(raw_dna, target_bp, target_bp.dna_length)
-            assert len(up) == target_bp.dna_length, f"{ckpt} upgrade failed: {len(up)} != {target_bp.dna_length}"
-            if len(raw_dna) < target_bp.dna_length:
-                assert np.allclose(up[-2:], [2275.0, 0.12]), f"{ckpt} upgraded Genes 36..37 must default to [2275.0, 0.12]"
-                print(f"  ✅ {ckpt} ({len(raw_dna)}) cleanly upgraded to 38-gene genome ({len(up)})")
-            else:
-                assert np.allclose(up, raw_dna), f"{ckpt} native 38-gene DNA mutated during upgrade check"
-                phys = up[target_bp.synapse_count:]
-                assert np.all((phys >= target_bp.physio_min) & (phys <= target_bp.physio_max)), f"{ckpt} physio genes out of bounds"
-                print(f"  ✅ {ckpt} ({len(raw_dna)}) validated as native 38-gene genome ({len(up)})")
+            if len(raw_dna) < bp_v12.synapse_count:
+                print(f"  [INFO] skipping pre-v12 topology checkpoint {ckpt} (len={len(raw_dna)} < {bp_v12.synapse_count})")
+                continue
+            up = _upgrade_physio_tail_if_compatible(raw_dna, bp_v12, bp_v12.dna_length)
+            assert len(up) == bp_v12.dna_length, f"{ckpt} upgrade failed: {len(up)} != {bp_v12.dna_length}"
+            phys = up[bp_v12.synapse_count:]
+            assert np.all((phys >= bp_v12.physio_min) & (phys <= bp_v12.physio_max)), f"{ckpt} physio genes out of bounds"
+            print(f"  ✅ {ckpt} ({len(raw_dna)}) validated as v12 genome ({len(up)})")
 
 
 if __name__ == "__main__":

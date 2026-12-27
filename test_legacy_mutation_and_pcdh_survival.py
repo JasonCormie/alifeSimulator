@@ -17,7 +17,7 @@ from systems.simulator import WormEnvironment
 
 
 def test_pcdh_tiered_survival_and_no_domain_extinction():
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     cur = Curriculum(bp, seed=42)
     node_to_dom = {
         int(idx): dom
@@ -71,7 +71,7 @@ def test_pcdh_tiered_survival_and_no_domain_extinction():
 
 
 def test_mutate_dna_prior_tier_impact_attenuation():
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     cur = Curriculum(bp, seed=42)
     N = bp.num_neurons
     ns = bp.synapse_count
@@ -167,7 +167,7 @@ def test_tier_gated_physiology_and_homeostatic_start_anchor():
     3. Homeostatic pull anchors neutral drift toward physio_start rather than (min + max)/2.
     4. Tier 0 spawn_radius is widened (225) to prevent tight-circle density exploits.
     """
-    bp = OrganismBlueprint("species_org_v11.json", seed=42)
+    bp = OrganismBlueprint("species_org_v12.json", seed=42)
     cur = Curriculum(bp, seed=42)
     assert cur.get_tier(0).spawn_radius == 225, f"Expected Tier 0 spawn_radius=225, got {cur.get_tier(0).spawn_radius}"
 

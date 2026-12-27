@@ -27,7 +27,7 @@ from systems.mmo_protocol import (
 def run_gateway():
     parser = argparse.ArgumentParser(description="ALife Client Master Gateway")
     parser.add_argument('--id', type=int, default=1, help="Client organism ID.")
-    parser.add_argument('--schema', type=str, default="species_org_v11.json", help="Blueprint JSON path.")
+    parser.add_argument('--schema', type=str, default="species_org_v12.json", help="Blueprint JSON path.")
     parser.add_argument('--server', type=str, default=SERVER_IP, help="Server IP address.")
     parser.add_argument('--port', type=int, default=SERVER_PORT, help="Server UDP port.")
     args = parser.parse_args()

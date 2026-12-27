@@ -18,7 +18,7 @@ from core.genetics import generate_dna, randomize_new_tier_nodes, mutate_dna, PH
 
 
 def test_v11_dynamic_scaling_bounds_and_monotonicity():
-    bp = OrganismBlueprint("species_org_v11.json", seed=148047)
+    bp = OrganismBlueprint("species_org_v12.json", seed=148047)
     cur = Curriculum(bp, seed=148047)
 
     t0 = cur.get_tier(0)
@@ -63,7 +63,7 @@ def test_v11_dynamic_scaling_bounds_and_monotonicity():
 
 
 def test_blueprint_portability_v11_and_synthetic():
-    bp = OrganismBlueprint("species_org_v11.json", seed=42)
+    bp = OrganismBlueprint("species_org_v12.json", seed=42)
     cur = Curriculum(bp, seed=42)
     for t_id in range(7):
         tier = cur.get_tier(t_id)
@@ -94,7 +94,7 @@ def test_blueprint_portability_v11_and_synthetic():
 
 
 def test_manual_overrides_and_yolk_squeeze():
-    bp = OrganismBlueprint("species_org_v11.json", seed=148047)
+    bp = OrganismBlueprint("species_org_v12.json", seed=148047)
     cur_norm = Curriculum(bp, seed=148047, yolk_squeeze=1.0)
     cur_tight = Curriculum(bp, seed=148047, yolk_squeeze=0.75)
 
@@ -122,7 +122,7 @@ def test_manual_overrides_and_yolk_squeeze():
 
 
 def test_decoupled_physio_gene_mutation_rate_at_high_tiers():
-    bp = OrganismBlueprint("species_org_v11.json", seed=42)
+    bp = OrganismBlueprint("species_org_v12.json", seed=42)
     cur = Curriculum(bp, seed=42)
     ns = bp.synapse_count
 

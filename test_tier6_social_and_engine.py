@@ -25,7 +25,7 @@ from core.physics_engine import calculate_tactile_signals, step_predators
 from systems.simulator import WormEnvironment
 from systems.evolution_engine import UniversalEvolutionEngine
 
-V11_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
+V11_PATH = os.path.join(os.path.dirname(__file__), "species_org_v12.json")
 
 
 def test_1_transient_input_unlatching_and_epigenetic_silencing():

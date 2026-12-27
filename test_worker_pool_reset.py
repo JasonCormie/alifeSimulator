@@ -17,7 +17,7 @@ def test_worm_environment_full_reset():
     print("🧪 1. TESTING WORKER ENVIRONMENT PURITY & DECONTAMINATION")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     curriculum = Curriculum(blueprint=blueprint)
     env_bp = EnvironmentBlueprint(width=900.0, height=800.0, num_foods=25, num_birds=3)
 
@@ -98,7 +98,7 @@ def test_headless_evaluate_wrapper():
     print("🧪 2. TESTING HEADLESS EVALUATE_WRAPPER REUSE")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     dna1 = np.random.uniform(-0.5, 0.5, blueprint.dna_length).astype(np.float64)
     dna2 = np.random.uniform(-0.5, 0.5, blueprint.dna_length).astype(np.float64)
 

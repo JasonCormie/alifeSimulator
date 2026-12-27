@@ -165,7 +165,7 @@ def test_depolarizing_gaba_switch():
     print("🧪 1. DEPOLARIZING GABA SWITCH (NKCC1 > KCC2 TRAJECTORY)")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     
     # Test Frame 0 (Embryonic start): GABA should be strongly depolarizing (dV > 0)
     b0_gaba = create_test_buffers(blueprint)
@@ -230,7 +230,7 @@ def test_the_harrowing_continuous_pruning():
     print("🧪 2. THE HARROWING (CONTINUOUS EMBRYONIC ASTROCYTE PRUNING)")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     b = create_test_buffers(blueprint)
     
     # Create two pairs of neurons:
@@ -292,7 +292,7 @@ def test_the_harrowing_audit():
     print("🧪 3. THE HARROWING (SYSTEMATIC ASTROCYTE AUDIT)")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v11.json")
+    blueprint = OrganismBlueprint("species_org_v12.json")
     num_neurons = blueprint.num_neurons
     
     # Instantiate dense embryonic connectome with static initial weights (-0.25 to 0.25)
@@ -331,18 +331,20 @@ def test_simulator_stage_transition():
 
     env = EnvironmentBlueprint()
     ckpt = next((p for p in ("champions/tier_2_best.npz", "champions/tier_1_best.npz", "champions/tier_0_best.npz") if os.path.exists(p)), None)
+    loaded_ckpt = False
     if ckpt is not None:
         with np.load(ckpt) as data:
             dna = data['weights'] if 'weights' in data else data['dna']
             ckpt_seed = int(data['seed']) if 'seed' in data else 42
-        blueprint = OrganismBlueprint("species_org_v11.json", seed=ckpt_seed)
+        blueprint = OrganismBlueprint("species_org_v12.json", seed=ckpt_seed)
         curriculum = Curriculum(blueprint=blueprint, seed=ckpt_seed)
-    else:
-        blueprint = OrganismBlueprint("species_org_v11.json")
-        curriculum = Curriculum(blueprint=blueprint)
-        physio_dna = get_physio_dna(blueprint)
-        weights = np.random.uniform(-0.1, 0.1, blueprint.synapse_count)
-        dna = np.concatenate([weights, physio_dna])
+        if len(dna) >= blueprint.synapse_count:
+            loaded_ckpt = True
+    if not loaded_ckpt:
+        from core.genetics import generate_dna
+        blueprint = OrganismBlueprint("species_org_v12.json", seed=42)
+        curriculum = Curriculum(blueprint=blueprint, seed=42)
+        dna = generate_dna(blueprint, curriculum, target_tier=0, seed=42)
     sim = WormEnvironment(dna, blueprint, curriculum, 1000.0, env, curriculum_tier=0)
     
     # Verify initial state
@@ -372,7 +374,7 @@ def test_heterochronous_deferred_harrowing_and_cd47():
     print("=" * 65)
     print("🧪 5. HETEROCHRONOUS STAGE 1/2 HARROWING & CD47 PROTECTION")
     print("=" * 65)
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     N = bp.num_neurons
     deferred = bp.deferred_harrowing_mask
     phylo = np.ones(N, dtype=np.bool_)  # Simulate Tier >= 1 evolutionary regime

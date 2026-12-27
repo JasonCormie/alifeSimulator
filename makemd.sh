@@ -13,7 +13,7 @@ FILES=(
     "spectator.py"
     "plot_evolution.py"
     "inspect_dna.py"
-    "species_org_v11.json"
+    "species_org_v12.json"
     "core/curriculum.py"
     "core/genetics.py"
     "core/physics_engine.py"

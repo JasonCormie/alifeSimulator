@@ -22,7 +22,7 @@ from systems.evolution_engine import UniversalEvolutionEngine
 
 
 def _make_bp_and_curr(seed=256087):
-    bp = OrganismBlueprint("species_org_v11.json")
+    bp = OrganismBlueprint("species_org_v12.json")
     curr = Curriculum(bp, seed=seed)
     return bp, curr
 

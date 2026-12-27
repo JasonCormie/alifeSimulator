@@ -6,7 +6,7 @@ from systems.simulator import WormEnvironment
 from core.physiology_engine import brain_step
 
 
-def _make_env(species_file="species_org_v11.json", tier_idx=5):
+def _make_env(species_file="species_org_v12.json", tier_idx=5):
     bp = OrganismBlueprint(species_file)
     cm = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint()
@@ -73,7 +73,7 @@ def test_1_anatomy_bbb_curriculum_and_genes():
     print("=================================================================")
     print("🧪 1. ANATOMY, TYPE 9 BIOPHYSICS, BBB ISOLATION & CURRICULUM TIERS")
     print("=================================================================")
-    for sp_file in ["species_org_v11.json", "species_org_v11.json", "species_org_v11.json", "species_org_v11.json"]:
+    for sp_file in ["species_org_v12.json", "species_org_v12.json", "species_org_v12.json", "species_org_v12.json"]:
         bp = OrganismBlueprint(sp_file)
         assert bp.idx_lhb_lateral >= 0, f"{sp_file} missing LHB_LATERAL"
         assert bp.idx_lhb_medial >= 0, f"{sp_file} missing LHB_MEDIAL"
@@ -95,7 +95,7 @@ def test_1_anatomy_bbb_curriculum_and_genes():
             assert anat_2d[m, bp.idx_lhb_lateral] == 0.0
             assert anat_2d[m, bp.idx_lhb_medial] == 0.0
 
-    bp10 = OrganismBlueprint("species_org_v11.json")
+    bp10 = OrganismBlueprint("species_org_v12.json")
     assert len(bp10.physio_start) >= 24, f"Expected >= 24 physio genes, got {len(bp10.physio_start)}"
     assert np.isclose(bp10.physio_start[22], 0.75), "Gene 22 (LHb Omission Gain) start should be 0.75"
     assert np.isclose(bp10.physio_start[23], 1.00), "Gene 23 (RMTg GABA Brake) start should be 1.00"
@@ -118,7 +118,7 @@ def test_2_tvscc_rebound_bursting_and_kir41_potassium_coupling():
     print("\n=================================================================")
     print("🧪 2. TYPE 9 T-VSCC + NMDAR REBOUND BURSTING & KIR4.1 [K+]o COUPLING")
     print("=================================================================")
-    bp, cm, worm = _make_env("species_org_v11.json", tier_idx=5)
+    bp, cm, worm = _make_env("species_org_v12.json", tier_idx=5)
     lat = bp.idx_lhb_lateral
     d_lat = worm.node_to_domain[lat]
 
@@ -172,7 +172,7 @@ def test_3_omission_learning_rmtg_dopamine_pause_and_ecb_ltd():
     print("\n=================================================================")
     print("🧪 3. ACTIVE OMISSION RPE -> RMTg DOPAMINE PAUSE -> SECTION 4 eCB-LTD")
     print("=================================================================")
-    bp, cm, worm = _make_env("species_org_v11.json", tier_idx=5)
+    bp, cm, worm = _make_env("species_org_v12.json", tier_idx=5)
     lat = bp.idx_lhb_lateral
 
     # Set up a tagged active synapse (i -> j) with elevated 2-AG and high initial dopamine (0.65)
@@ -215,7 +215,7 @@ def test_4_vta_reward_suppression_and_avoidance_relief():
     print("\n=================================================================")
     print("🧪 4. VTA -> LHb REWARD SUPPRESSION & ACTIVE AVOIDANCE RELIEF PULSE")
     print("=================================================================")
-    bp, cm, worm = _make_env("species_org_v11.json", tier_idx=5)
+    bp, cm, worm = _make_env("species_org_v12.json", tier_idx=5)
     lat = bp.idx_lhb_lateral
     med = bp.idx_lhb_medial
 
@@ -254,8 +254,8 @@ def test_5_stressor_controllability_drn_serotonin_and_chronic_clamp():
     print("🧪 5. STRESSOR CONTROLLABILITY (LHbM -> DRN 5-HT) & CHRONIC CLAMP")
     print("=================================================================")
     # Compare Controllable/Escapable Stress (agency = 0.95) vs Inescapable Stress (agency = 0.0)
-    _, _, worm_ctrl = _make_env("species_org_v11.json", tier_idx=5)
-    _, _, worm_inesc = _make_env("species_org_v11.json", tier_idx=5)
+    _, _, worm_ctrl = _make_env("species_org_v12.json", tier_idx=5)
+    _, _, worm_inesc = _make_env("species_org_v12.json", tier_idx=5)
 
     med = worm_ctrl.blueprint.idx_lhb_medial
     d_med = worm_ctrl.node_to_domain[med]
@@ -294,7 +294,7 @@ def test_6_retinohabenular_light_suppression_and_full_simulation():
     print("\n=================================================================")
     print("🧪 6. RETINOHABENULAR PHOTIC RESILIENCE & FULL SIMULATOR INTEGRATION")
     print("=================================================================")
-    bp, cm, worm = _make_env("species_org_v11.json", tier_idx=5)
+    bp, cm, worm = _make_env("species_org_v12.json", tier_idx=5)
     worm.lhb_state[3] = 1.0  # Start with high chronic LHb load
 
     # Bright daylight (circadian_phase = pi/2 -> current_light = 1.0)
@@ -322,7 +322,7 @@ def test_7_no_post_meal_or_relief_rebound_and_bilateral_v11_parity():
     print("\n=================================================================")
     print("🧪 7. NO POST-MEAL/RELIEF REBOUND BURST & BILATERAL V11 PARITY")
     print("=================================================================")
-    bp, cm, worm = _make_env("species_org_v11.json", tier_idx=5)
+    bp, cm, worm = _make_env("species_org_v12.json", tier_idx=5)
     lat_l = bp.idx_lhb_lateral
     lat_r = bp.idx_lhb_lateral_r
     med_l = bp.idx_lhb_medial
@@ -471,7 +471,7 @@ def test_8_avoidance_relief_requires_threat_subsidence():
     print("\n=================================================================")
     print("🧪 8. AVOIDANCE RELIEF SUBSIDENCE GATE (lhb_state[6] threat cue)")
     print("=================================================================")
-    bp = OrganismBlueprint("species_org_v11.json", seed=256087)
+    bp = OrganismBlueprint("species_org_v12.json", seed=256087)
     cur = Curriculum(bp, seed=256087)
     dna = generate_dna(bp, cur, target_tier=5, seed=7)
     worm = WormEnvironment(dna, bp, cur, starting_yolk=1500.0, curriculum_tier=5)

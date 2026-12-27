@@ -2,13 +2,15 @@
 """
 Priority 2: Cognitive & Memory Diagnostic Assay Suite (bench_cognition.py)
 ==========================================================================
-Non-invasive, strictly read-only benchmark probing whether evolved v11
+Non-invasive, strictly read-only benchmark probing whether evolved v12
 connectomes rely on:
   1. Long-term intra-life plasticity (STDP / STC / synaptic_tags)
-  2. Hippocampal (CORE1/2/3) & Cerebellar (CARD_CB) causal circuitry
+  2. Hippocampal (CARD_COG_DG 16 domains) & Cerebellar (CARD_CB) causal circuitry
   3. Short-term working traces (node_traces / calcium) across occlusions
   4. One-shot delay conditioned aversion (+1,000f wake & +300f NREM SHY)
   5. Post-freeze threat-interruption goal recovery (4A occluded vs 4B cue-on)
+  6. 20s delayed visceral CTA & familiarity veto (PBN-CGRP -> BLA/CeA/D2/TS)
+  7. CARD_CB zero-turn-error, non-collapsed DCN baseline & MesV grip-load servo
 
 Strictly read-only with respect to champions/* and history/*.
 Matches runners/headless.py arena geometry (900x800, 25 foods, tier.num_birds).
@@ -27,6 +29,7 @@ import time
 import numpy as np
 
 from core.curriculum import Curriculum
+from core.genetics import generate_dna
 from models.environment import EnvironmentBlueprint
 from models.organism import OrganismBlueprint
 from systems.simulator import WormEnvironment, run_amortized_headless_kernel
@@ -41,7 +44,7 @@ from systems.state_manager import (
 # ---------------------------------------------------------------------------
 _SNAPSHOT_ARRAY_ATTRS = (
     "activations", "weights", "inputs", "neuron_health", "calcium", "vesicles",
-    "node_traces", "metabolic_waste", "neuron_fatigue", "synaptic_tags",
+    "node_traces", "metabolic_waste", "neuron_fatigue", "synaptic_tags", "p_struct", "cog_state",
     "vesicular_zinc", "sac_ach", "sac_gaba", "nitric_oxide", "ecb_2ag",
     "lhb_state", "cb_state", "circadian_phase",
     "astrocyte_gaba", "ambient_gaba", "adenosine_pool", "dopamine",
@@ -53,7 +56,7 @@ _SNAPSHOT_ARRAY_ATTRS = (
     "satiety_ghrelin", "a1_receptors", "lc_state", "cx43_state", "dopegal",
     "signal_history", "gaba_b_clamp", "syncytium_weights", "domain_activity",
     "domain_metab_state", "raw_bird_odor", "bird_odor_state", "metab_ema_state",
-    "resurrected_nodes", "resurrected_domains", "refractory_timers", "rng_state",
+    "resurrected_nodes", "resurrected_domains", "refractory_timers", "rng_state", "brain_rng_state",
     "csr_indices", "csr_indptr", "csc_indices", "csc_indptr",
     "node_synaptic_maturity",
     "worm_x", "worm_y", "last_worm_x", "last_worm_y", "worm_angle",
@@ -72,7 +75,11 @@ _SNAPSHOT_SCALAR_ATTRS = (
     "sun_x", "sun_y", "sun_intensity",
 )
 
-HIPP_DOMAIN_NAMES = ("CORE1_L", "CORE1_R", "CORE2_L", "CORE2_R", "CORE3_L", "CORE3_R")
+HIPP_DOMAIN_NAMES = (
+    "CORE1_L", "CORE1_R", "CORE2_L", "CORE2_R", "CORE3_L", "CORE3_R",
+    "POS_HD_L", "POS_HD_R", "MEC_GRID_L", "MEC_GRID_R",
+    "CA3_L", "CA3_R", "CA1_L", "CA1_R", "SUBICULUM_L", "SUBICULUM_R",
+)
 CB_NUCLEI_DOMAIN_NAMES = ("CB_NUCLEI_L", "CB_NUCLEI_R", "CB_VERMIS_NUCLEI")
 CARDINAL_HEADINGS = (0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi)
 TARGET_BEARINGS_DEG = (-55.0, -40.0, -25.0, 25.0, 40.0, 55.0)
@@ -116,7 +123,7 @@ def make_arena_blueprint(active_tier):
     )
 
 
-def load_subject_genome(tier=6, species="species_org_v11.json", npz_path=None, island_id=None):
+def load_subject_genome(tier=6, species="species_org_v12.json", npz_path=None, island_id=None):
     """Strictly read-only genome + blueprint loader."""
     lineage_seed = resolve_lineage_seed(tier, species_path=species)
     bp = OrganismBlueprint(json_path=species, seed=lineage_seed)
@@ -144,11 +151,25 @@ def load_subject_genome(tier=6, species="species_org_v11.json", npz_path=None, i
         label = f"tier_{tier}_I{island_id}_{isl.get('role', '')}"
     else:
         default_npz = os.path.join("champions", f"tier_{tier}_best.npz")
-        with np.load(default_npz, allow_pickle=False) as d:
-            raw_dna = (d["weights"] if "weights" in d else d["dna"]).copy()
-            if "time" in d:
-                recorded_score = int(d["time"])
-        label = f"tier_{tier}_best.npz"
+        if os.path.exists(default_npz):
+            with np.load(default_npz, allow_pickle=False) as d:
+                raw_dna = (d["weights"] if "weights" in d else d["dna"]).copy()
+                if "time" in d:
+                    recorded_score = int(d["time"])
+            label = f"tier_{tier}_best.npz"
+        else:
+            raw_dna = np.empty(0, dtype=np.float64)
+            label = f"synthetic_v12_t{tier}_seed42"
+
+    if len(raw_dna) < bp.synapse_count:
+        lineage_seed = 42
+        bp = OrganismBlueprint(json_path=species, seed=lineage_seed)
+        curr = Curriculum(blueprint=bp, seed=lineage_seed)
+        expected_len = getattr(bp, "dna_length", bp.synapse_count + len(bp.physio_start))
+        raw_dna = generate_dna(bp, curr, target_tier=int(tier), seed=lineage_seed)
+        label = f"synthetic_v12_t{tier}_seed42 (no v12 checkpoint)"
+        recorded_score = 0
+        print(f"  [INFO] No compatible v12 checkpoint found (syn={bp.synapse_count}); evaluating synthetic v12 baseline genome ({label}).")
 
     dna = _upgrade_physio_tail_if_compatible(raw_dna, bp, expected_len)
     return {
@@ -393,6 +414,9 @@ def evaluate_life_configurable(
             env.brain_scratch_df,
             env.brain_scratch_di,
             env.brain_scratch_db,
+            env.brain_rng_state,
+            env.p_struct,
+            env.cog_state,
         )
 
         env.frames_lived += steps_done
@@ -1150,6 +1174,154 @@ def run_assay_4_threat_recovery(subject, workers=8):
 
 
 # ---------------------------------------------------------------------------
+# Assay 5: 20s Delayed Visceral CTA & Familiarity Veto
+# ---------------------------------------------------------------------------
+def run_assay_5_delayed_visceral_cta(subject):
+    """Compares novel ingestive flavor -> 1,200f gap -> STOMACH_CRAMP against familiar/unpaired controls."""
+    t0 = time.perf_counter()
+    bp, curr, dna, tier = subject["bp"], subject["curr"], subject["dna"], subject["tier"]
+    active_tier = curr.get_tier(tier)
+    env_bp = make_arena_blueprint(active_tier)
+    N = bp.num_neurons
+
+    flavor_nodes = [int(bp.idx_smell_food_l_1), int(bp.idx_smell_food_r_1)]
+    cta_dst = sorted(set(
+        [int(bp.idx_amygdala_bla_l), int(bp.idx_amygdala_bla_r),
+         int(bp.idx_amygdala_cea_l), int(bp.idx_amygdala_cea_r)]
+        + [int(n) for n in range(N) if bp.node_biophysics_type[n] in (22, 23)]
+    ))
+    dst_arr = np.asarray(cta_dst, dtype=np.int32)
+    src_arr = np.asarray(flavor_nodes, dtype=np.int32)
+
+    def _run_cta_branch(tag_novel, induce_cramp):
+        env = WormEnvironment(dna, bp, curr, starting_yolk=active_tier.starting_yolk, env_blueprint=env_bp, curriculum_tier=tier)
+        env.reset(dna=dna, starting_yolk=active_tier.starting_yolk, curriculum_tier=tier, life_seed=5150)
+        env.frames_lived = int(env.physio_dna[18] + env.physio_dna[19]) + 20
+        env.neuron_health[:] = 1.0
+        env.allowed_node_mask[:] = True
+        env.vlpo_state[:] = 0
+        env.stomach[0] = env.max_stomach
+        env.worm_health[0] = 100.0
+        w2 = env.weights.reshape((N, N))
+        for s in flavor_nodes:
+            for d_n in cta_dst[:4]:
+                if bp.flat_anatomy_mask[s * N + d_n] > 0.0 and (bp.neuron_type[s] == 1 or bp.distance_buffer[s * N + d_n] <= bp.r_max):
+                    if w2[s, d_n] == 0.0:
+                        w2[s, d_n] = 0.08
+        env.compile_sparse_matrices()
+        # Ingestive bout at t=0: novel food evokes high ACh novelty stamping; familiar food is habituated (low ACh)
+        for _ in range(12):
+            env.inputs.fill(0.0)
+            if 0 <= bp.idx_bite < N:
+                env.inputs[bp.idx_bite] = 0.90
+            for s in flavor_nodes:
+                env.inputs[s] = 0.95
+            env.acetylcholine[:] = 0.90 if tag_novel else 0.02
+            env.step(fast_mode=False)
+        # 20s (1,200f) delay gap (quiet wake)
+        env.inputs.fill(0.0)
+        w_pre = env.weights.reshape((N, N))[np.ix_(src_arr, dst_arr)].copy()
+        for _ in range(1200):
+            env.stomach[0] = env.max_stomach
+            env.worm_health[0] = 100.0
+            env.vlpo_state[:] = 0
+            env.adenosine_pool[:] = 5.0
+            env.step(fast_mode=False)
+        tag_post_gap = float(np.mean(env.cog_state[5, src_arr]))
+        # Delayed visceral malaise (genuine STOMACH_CRAMP via low stomach ratio -> PBN-CGRP reactivation)
+        if induce_cramp and 0 <= bp.idx_stomach_cramp < N:
+            for _ in range(20):
+                env.inputs.fill(0.0)
+                env.inputs[bp.idx_stomach_cramp] = 0.95
+                env.stomach[0] = 0.01 * env.max_stomach
+                env.worm_health[0] = 100.0
+                env.vlpo_state[:] = 0
+                env.step(fast_mode=False)
+        w_post = env.weights.reshape((N, N))[np.ix_(src_arr, dst_arr)].copy()
+        return w_post - w_pre, tag_post_gap
+
+    dw_novel, tag_novel = _run_cta_branch(tag_novel=True, induce_cramp=True)
+    dw_fam, tag_fam = _run_cta_branch(tag_novel=False, induce_cramp=True)
+    dw_ctrl, _ = _run_cta_branch(tag_novel=True, induce_cramp=False)
+
+    l1_novel = float(np.sum(np.abs(dw_novel - dw_ctrl)))
+    l1_fam = float(np.sum(np.abs(dw_fam - dw_ctrl)))
+    fam_ratio = (l1_fam / l1_novel) if l1_novel > 1e-9 else 0.0
+    return {
+        "novel_delta_w_l1": l1_novel,
+        "familiar_delta_w_l1": l1_fam,
+        "familiarity_ratio": float(fam_ratio),
+        "novel_tag_after_1200f": tag_novel,
+        "familiar_tag_after_1200f": tag_fam,
+        "elapsed_s": time.perf_counter() - t0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Assay 6: CARD_CB Zero-Turn-Error, DCN Baseline & MesV Grip-Load Servo
+# ---------------------------------------------------------------------------
+def run_assay_6_cerebellar_homeostasis_and_grip(subject):
+    """Checks straight-cruise SPE_turn, DCN baseline tonic firing, and MesV grip latch + Zone 3 drop."""
+    t0 = time.perf_counter()
+    bp, curr, dna, tier = subject["bp"], subject["curr"], subject["dna"], subject["tier"]
+    active_tier = curr.get_tier(tier)
+    env_bp = make_arena_blueprint(active_tier)
+    env = WormEnvironment(dna, bp, curr, starting_yolk=active_tier.starting_yolk, env_blueprint=env_bp, curriculum_tier=tier)
+    env.reset(dna=dna, starting_yolk=active_tier.starting_yolk, curriculum_tier=tier, life_seed=6060)
+    env.frames_lived = int(env.physio_dna[18] + env.physio_dna[19]) + 20
+    env.neuron_health[:] = 1.0
+    env.allowed_node_mask[:] = True
+    env.vlpo_state[:] = 0
+    env.stomach[0] = env.max_stomach
+    env.worm_health[0] = 100.0
+    env.worm_x[0] = 450.0
+    env.worm_y[0] = 400.0
+    env.worm_angle[0] = 0.0
+
+    dcn_nodes = [n for n in range(bp.num_neurons) if bp.node_biophysics_type[n] == 12]
+    dcn_arr = np.asarray(dcn_nodes, dtype=np.int32)
+    dcn_rates = []
+    spe_turns = []
+    for _ in range(40):
+        env.inputs.fill(0.0)
+        env.motor_l = 0.60
+        env.motor_r = 0.60
+        env.step(fast_mode=False)
+        spe_turns.append(abs(float(env.cb_state[9])))
+        if len(dcn_arr) > 0:
+            dcn_rates.append(float(np.mean(env.activations[dcn_arr])))
+    mean_dcn = float(np.mean(dcn_rates)) if dcn_rates else 0.0
+    max_spe_turn = float(np.max(spe_turns)) if spe_turns else 0.0
+
+    # MesV grip-load latch retention vs Zone 3 acute pain emergency drop
+    env.cb_state[14] = 0.85
+    for _ in range(10):
+        env.inputs.fill(0.0)
+        env.stomach[0] = env.max_stomach
+        env.worm_health[0] = 100.0
+        env.vlpo_state[:] = 0
+        env.step(fast_mode=False)
+    grip_retained = float(env.cb_state[14])
+
+    # Zone 3 acute pain drop
+    env.inputs.fill(0.0)
+    if 0 <= bp.idx_pain_int < bp.num_neurons:
+        env.inputs[bp.idx_pain_int] = 1.0
+    env.norepinephrine[:] = 0.85
+    env.lc_state[0] = 4.0
+    env.step(fast_mode=True)
+    grip_after_crisis = float(env.cb_state[14])
+
+    return {
+        "mean_dcn_rate": mean_dcn,
+        "max_spe_turn_straight": max_spe_turn,
+        "grip_retained": grip_retained,
+        "grip_after_zone3_drop": grip_after_crisis,
+        "elapsed_s": time.perf_counter() - t0,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Report Printer & CLI
 # ---------------------------------------------------------------------------
 def print_report(report):
@@ -1199,6 +1371,16 @@ def print_report(report):
             f"{c['mean_freeze_frames']:>5.1f} {c['speed_suppression_ratio']:>6.2f} {c['re_move_latency_f']:>6.1f} {c['peak_hipp_gaba']:>8.2f}"
         )
 
+    a5 = report.get("assay_5_cta")
+    if a5 is not None:
+        print(f"\n[5] 20s DELAYED VISCERAL CTA & FAMILIARITY VETO ({a5['elapsed_s']:.2f}s)")
+        print(f"    Novel ||ΔW_CTA||1={a5['novel_delta_w_l1']:.3f} (tag@1200f={a5['novel_tag_after_1200f']:.3f}) | Familiar ||ΔW_CTA||1={a5['familiar_delta_w_l1']:.3f} (ratio={a5['familiarity_ratio']:.2f})")
+
+    a6 = report.get("assay_6_cb_grip")
+    if a6 is not None:
+        print(f"\n[6] CARD_CB HOMEOSTASIS & MesV GRIP-LOAD SERVO ({a6['elapsed_s']:.2f}s)")
+        print(f"    Mean DCN={a6['mean_dcn_rate']:.3f} | Max |SPE_turn| (straight)={a6['max_spe_turn_straight']:.6f} | Grip latch={a6['grip_retained']:.3f} -> Zone3 drop={a6['grip_after_zone3_drop']:.3f}")
+
     print("\n📌 DIAGNOSTIC SUMMARY FOR PRIORITY 3:")
     c_int = a1["conditions"]["INTACT"]
     c_lr0 = a1["conditions"]["FREEZE_STDP_LR0"]
@@ -1217,7 +1399,7 @@ def print_report(report):
     print("=" * 72)
 
 
-def run_suite(tier=6, species="species_org_v11.json", npz_path=None, island_id=None, seeds_count=60, max_frames=3600, workers=None):
+def run_suite(tier=6, species="species_org_v12.json", npz_path=None, island_id=None, seeds_count=60, max_frames=3600, workers=None):
     if workers is None:
         workers = os.cpu_count() or 8
     t_total = time.perf_counter()
@@ -1231,6 +1413,8 @@ def run_suite(tier=6, species="species_org_v11.json", npz_path=None, island_id=N
     a2 = run_assay_2_occlusion(subject, workers=workers)
     a3 = run_assay_3_aversion(subject, workers=workers)
     a4 = run_assay_4_threat_recovery(subject, workers=workers)
+    a5 = run_assay_5_delayed_visceral_cta(subject)
+    a6 = run_assay_6_cerebellar_homeostasis_and_grip(subject)
 
     return {
         "subject": {
@@ -1247,13 +1431,15 @@ def run_suite(tier=6, species="species_org_v11.json", npz_path=None, island_id=N
         "assay_2_occlusion": a2,
         "assay_3_aversion": a3,
         "assay_4_threat_recovery": a4,
+        "assay_5_cta": a5,
+        "assay_6_cb_grip": a6,
     }
 
 
 def main():
     parser = argparse.ArgumentParser(description="Priority 2 Cognitive & Memory Diagnostic Assay Suite")
     parser.add_argument("--tier", type=int, default=6)
-    parser.add_argument("--species", type=str, default="species_org_v11.json")
+    parser.add_argument("--species", type=str, default="species_org_v12.json")
     parser.add_argument("--npz", type=str, default=None)
     parser.add_argument("--island", type=int, default=None)
     parser.add_argument("--seeds", type=int, default=60)

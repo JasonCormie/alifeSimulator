@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Performance & bottleneck profiler for species_org_v11.json."""
+"""Performance & bottleneck profiler for species_org_v12.json."""
 import argparse
 import time
 import numpy as np
@@ -13,7 +13,7 @@ from core.physiology_engine import compile_sparse_matrices_numba
 from systems.ipc_shm import RING_BUFFER_DEPTH, MAX_HEMI_NODES
 
 
-def benchmark_subsystems(tier=6, iterations=3000, species="species_org_v11.json"):
+def benchmark_subsystems(tier=6, iterations=3000, species="species_org_v12.json"):
     print("=" * 65)
     print("🔬 ALIFE ENGINE PERFORMANCE & BOTTLENECK PROFILER (v11)")
     print("=" * 65)
@@ -105,6 +105,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="ALife v11 Performance Profiler")
     parser.add_argument("--tier", type=int, default=6, help="Curriculum tier (0-6).")
     parser.add_argument("--iterations", type=int, default=3000, help="Frames to benchmark.")
-    parser.add_argument("--species", type=str, default="species_org_v11.json", help="Species JSON path.")
+    parser.add_argument("--species", type=str, default="species_org_v12.json", help="Species JSON path.")
     args = parser.parse_args()
     benchmark_subsystems(tier=args.tier, iterations=args.iterations, species=args.species)

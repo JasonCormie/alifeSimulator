@@ -57,7 +57,7 @@ class HemisphereWorker:
         self,
         shm_ctx: OrganismSharedMemory,
         side: str = "L",
-        schema_path: str = "species_org_v11.json",
+        schema_path: str = "species_org_v12.json",
         dna=None,
         tier: int = 6,
         tau_callosum: int = None,
@@ -129,6 +129,8 @@ class HemisphereWorker:
         self.metabolic_waste = np.zeros(N, dtype=np.float64)
         self.neuron_fatigue = np.zeros(N, dtype=np.float64)
         self.synaptic_tags = np.zeros(bp.synapse_count, dtype=np.float64)
+        self.p_struct = np.zeros(bp.synapse_count, dtype=np.float32)
+        self.cog_state = np.zeros((6, N), dtype=np.float64)
         self.vesicular_zinc = np.ones(N, dtype=np.float64)
         self.sac_ach = np.zeros(N, dtype=np.float64)
         self.sac_gaba = np.zeros(N, dtype=np.float64)
@@ -147,7 +149,7 @@ class HemisphereWorker:
         self.domain_potassium = np.full(D, 4.0, dtype=np.float64)
         self.domain_d_serine = np.full(D, 0.35, dtype=np.float64)
         self.domain_glycine = np.full(D, 0.20, dtype=np.float64)
-        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.oxytocin = np.zeros(D, dtype=np.float64)
         self.oxt_metabolite = np.zeros(D, dtype=np.float64)
         self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
@@ -158,7 +160,7 @@ class HemisphereWorker:
         self.signal_history = np.zeros((4, N), dtype=np.float64)
         self.gaba_b_clamp = np.zeros(N, dtype=np.float64)
         self._midline_in_buf = np.zeros(N, dtype=np.float64)
-        self.brain_scratch_nf = np.zeros((7, N), dtype=np.float64)
+        self.brain_scratch_nf = np.zeros((12, N), dtype=np.float64)
         self.brain_scratch_nb = np.zeros((1, N), dtype=np.bool_)
         self.brain_scratch_df = np.zeros((18, D), dtype=np.float64)
         self.brain_scratch_di = np.zeros((5, D), dtype=np.int32)
@@ -400,6 +402,8 @@ class HemisphereWorker:
             scratch_df=self.brain_scratch_df,
             scratch_di=self.brain_scratch_di,
             scratch_db=self.brain_scratch_db,
+            p_struct=self.p_struct,
+            cog_state=self.cog_state,
         )
 
         # Zero non-local activations so this hemisphere stays strictly partitioned
@@ -440,7 +444,7 @@ def run_hemisphere_worker():
     parser = argparse.ArgumentParser(description="Hemispheric Split Microservice Worker (Core 1 = L, Core 2 = R)")
     parser.add_argument("--id", type=int, default=1)
     parser.add_argument("--side", type=str, required=True, choices=["L", "R"])
-    parser.add_argument("--schema", type=str, default="species_org_v11.json")
+    parser.add_argument("--schema", type=str, default="species_org_v12.json")
     parser.add_argument("--dna", type=str, default="")
     parser.add_argument("--tier", type=int, default=6)
     parser.add_argument("--tau-callosum", type=int, default=None)

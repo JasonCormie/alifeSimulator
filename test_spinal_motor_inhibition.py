@@ -33,8 +33,8 @@ from core.physiology_engine import brain_step, compile_sparse_matrices_numba
 from systems.simulator import WormEnvironment
 from systems.state_manager import audit_tier0_seed
 
-V11_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
+V11_PATH = os.path.join(os.path.dirname(__file__), "species_org_v12.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v12.json")
 
 
 def _call_brain_step(env, frames_lived=2000):
@@ -154,10 +154,10 @@ def test_1_ventral_horn_stoichiometry_and_50_seed_zero_desert():
     bp = OrganismBlueprint(V11_PATH, seed=42)
     assert bp.spinal_inhibition_architecture is True
     assert PROFILE_MAP["RENSHAW_INTERNEURON"] == 13
-    assert len(bp.physio_start) == 38
-    assert len(bp.physio_min) == 38 and len(bp.physio_max) == 38
-    assert len(bp.get_physio_labels()) == 38
-    assert len(PHYSIO_GENE_UNLOCK_TIER) == 38
+    assert len(bp.physio_start) == 42
+    assert len(bp.physio_min) == 42 and len(bp.physio_max) == 42
+    assert len(bp.get_physio_labels()) == 42
+    assert len(PHYSIO_GENE_UNLOCK_TIER) == 42
 
     N = bp.num_neurons
     dist = bp.distance_buffer.reshape((N, N))

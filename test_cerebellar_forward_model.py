@@ -25,18 +25,18 @@ from systems.simulator import WormEnvironment, EnvironmentBlueprint
 from core.curriculum import Curriculum
 from systems.state_manager import _upgrade_physio_tail_if_compatible
 
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v12.json")
 
 
 def test_phase1_blueprint_topology_and_genome():
-    """Verify 1088-neuron 5-card slot mapping, 30-gene bounds, Dale's signs, and BBB Rule 13."""
+    """Verify 1360-neuron 7-card slot mapping, 42-gene bounds, Dale's signs, and BBB Rule 13."""
     print("\n" + "=" * 70)
-    print("🧠 PHASE 1: BLUEPRINT, 5-CARD TOPOLOGY & 30-GENE GENOME INTEGRATION")
+    print("🧠 PHASE 1: BLUEPRINT, 7-CARD TOPOLOGY & 42-GENE GENOME INTEGRATION")
     print("=" * 70)
 
     bp = OrganismBlueprint(V10_PATH)
-    assert bp.num_neurons == 1168, f"Expected 1168 neurons, got {bp.num_neurons}"
-    assert bp.num_domains == 47, f"Expected 47 astrocyte domains, got {bp.num_domains}"
+    assert bp.num_neurons == 1360, f"Expected 1360 neurons, got {bp.num_neurons}"
+    assert bp.num_domains == 75, f"Expected 75 astrocyte domains, got {bp.num_domains}"
 
     # 1. Microservice partition accounting (v11 bilateral hemispheres + midline vermis)
     partitions = bp.raw_json.get("microservice_partitions", {})
@@ -78,9 +78,13 @@ def test_phase1_blueprint_topology_and_genome():
         assert bp.node_biophysics_type[n] == id_pc, f"Node {n} must be PURKINJE_DUAL_SPIKE"
         assert bp.node_signs[n] == -1.0, f"Purkinje node {n} must be strictly GABAergic (-1.0)"
 
+    from models.organism import SUBTYPE_SOX14_NO
     for n in list(range(1024, 1029)) + list(range(1035, 1040)):
         assert bp.node_biophysics_type[n] == id_dcn, f"Node {n} must be DCN_VESTIBULAR_COMPARATOR"
-        assert bp.node_signs[n] == 1.0, f"DCN node {n} must be glutamatergic (+1.0)"
+        if bp.node_subtype_id[n] == SUBTYPE_SOX14_NO:
+            assert bp.node_signs[n] == -1.0, f"Sox14+ NO DCN node {n} must be GABAergic (-1.0)"
+        else:
+            assert bp.node_signs[n] == 1.0, f"DCN node {n} must be glutamatergic (+1.0)"
 
     for n in (1029, 1030, 1033, 1034):
         assert bp.node_biophysics_type[n] == 0, f"Interoceptor transducer {n} must be canonical LIF"
@@ -127,11 +131,11 @@ def test_phase1_blueprint_topology_and_genome():
         "Bergmann Glia: cerebellar syncytium must remain 100% isolated from non-cerebellar domains!"
     )
 
-    print("  ✅ 1168-neuron 6-card slot mapping & South 16-pin bus verified.")
+    print("  ✅ 1360-neuron 7-card slot mapping & South 16-pin bus verified.")
     print("  ✅ 12 Laminar bilateral+vermis domains, biophysics profiles (10, 11, 12), and Dale's polarities verified.")
-    print("  ✅ 38-Gene Genome bounds and default values confirmed (Gene 28 = 1.00, Gene 29 = 1.00).")
+    print("  ✅ 42-Gene Genome bounds and default values confirmed (Gene 28 = 1.00, Gene 29 = 1.00).")
     print("  ✅ BBB Rule 13 (DCN-motor isolation & IO ipsilateral mono-innervation) verified.")
-    print("  ✅ Bergmann Glia syncytium isolation barrier verified across all 47 domains.")
+    print("  ✅ Bergmann Glia syncytium isolation barrier verified across all 75 domains.")
 
 
 def test_phase2_proprioceptive_match_and_forward_cancellation():
@@ -148,7 +152,7 @@ def test_phase2_proprioceptive_match_and_forward_cancellation():
     dna[bp.synapse_count:] = bp.physio_start.copy()
 
     env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curr, env_blueprint=env_bp)
-    assert env.cb_state.shape == (12,), "cb_state buffer shape mismatch!"
+    assert env.cb_state.shape == (16,), "cb_state buffer shape mismatch!"
 
     # 1. Free Locomotion: Commanded motors produce matching realized displacement
     # Pre-load DCN prediction buffers in cb_state[4] and cb_state[5]
@@ -454,10 +458,15 @@ def test_phase6_champion_compatibility_and_live_simulation():
         raw_dna = data["dna"] if "dna" in data else data["weights"]
         score = float(data.get("score", 0.0))
         ckpt_seed = int(data["seed"]) if "seed" in data else 42
-        species_path = "species_org_v11.json" if len(raw_dna) >= (1168 * 1168) else V10_PATH
-        bp = OrganismBlueprint(species_path, seed=ckpt_seed)
+        bp = OrganismBlueprint(V10_PATH, seed=ckpt_seed)
         curr = Curriculum(blueprint=bp, seed=ckpt_seed)
-        print(f"\n  Checking champion: {champ_file} ({species_path}, Score: {score:.1f}, Raw length: {len(raw_dna)})...")
+        if len(raw_dna) < bp.synapse_count:
+            from core.genetics import generate_dna
+            print(f"\n  [INFO] {champ_file} is pre-v12 ({len(raw_dna)} < {bp.synapse_count}); verifying synthetic v12 genome instead.")
+            tier_id = int(champ_file.split("_")[1]) if "_" in champ_file else 0
+            raw_dna = generate_dna(bp, curr, target_tier=tier_id, seed=ckpt_seed)
+        else:
+            print(f"\n  Checking champion: {champ_file} ({V10_PATH}, Score: {score:.1f}, Raw length: {len(raw_dna)})...")
 
         upgraded_dna = _upgrade_physio_tail_if_compatible(raw_dna, bp, bp.dna_length)
         assert len(upgraded_dna) == bp.dna_length, f"Upgraded DNA length mismatch: {len(upgraded_dna)} != {bp.dna_length}"
@@ -466,7 +475,7 @@ def test_phase6_champion_compatibility_and_live_simulation():
         env = WormEnvironment(dna=upgraded_dna, blueprint=bp, curriculum=curr, env_blueprint=env_bp)
         assert env.weights.shape == (bp.num_neurons * bp.num_neurons,)
         assert env.activations.shape == (bp.num_neurons,)
-        assert env.cb_state.shape == (12,)
+        assert env.cb_state.shape == (16,)
 
         for frame in range(30):
             is_dead, death_reason, meal_trig, bird_att = env.step(fast_mode=False)
