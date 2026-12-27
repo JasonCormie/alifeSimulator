@@ -184,12 +184,22 @@ def test_inhibitory_synaptic_potentiation():
     blueprint = OrganismBlueprint("species_org_v11.json")
     physio_dna = get_physio_dna(blueprint)
 
-    # Select an inhibitory interneuron and a postsynaptic target
-    # Configure source as inhibitory node (node_signs = -1)
-    inh_src = 500
-    target_node = 501
-    blueprint.node_signs[inh_src] = -1.0
-    blueprint.node_signs[target_node] = 1.0
+    # Select a canonical LIF inhibitory interneuron and postsynaptic target in THERMAL_L
+    th_dom = blueprint.domain_name_to_idx["THERMAL_L"]
+    th_nodes = [
+        int(n) for n in blueprint.astrocyte_domains[th_dom]
+        if blueprint.node_biophysics_type[n] == 0
+        and not blueprint.protected_nodes_mask[n]
+        and not blueprint.motor_domain_mask[th_dom]
+    ]
+    inh_src = next(n for n in th_nodes if blueprint.node_signs[n] < 0)
+    target_node = next(
+        n for n in th_nodes
+        if n != inh_src
+        and blueprint.node_signs[n] > 0
+        and blueprint.flat_anatomy_mask[inh_src * blueprint.num_neurons + n] > 0.0
+        and (blueprint.neuron_type[inh_src] == 1 or blueprint.distance_buffer[inh_src * blueprint.num_neurons + n] <= blueprint.r_max)
+    )
 
     w_idx = inh_src * blueprint.num_neurons + target_node
 
@@ -233,8 +243,14 @@ def test_fast_spiking_refractory_acceleration():
     blueprint = OrganismBlueprint("species_org_v11.json")
     physio_dna = get_physio_dna(blueprint)
 
-    inh_node = 520
-    blueprint.node_signs[inh_node] = -1.0  # Inhibitory interneuron
+    th_dom = blueprint.domain_name_to_idx["THERMAL_L"]
+    inh_node = next(
+        int(n) for n in blueprint.astrocyte_domains[th_dom]
+        if blueprint.node_biophysics_type[n] == 0
+        and not blueprint.protected_nodes_mask[n]
+        and not blueprint.motor_domain_mask[th_dom]
+        and blueprint.node_signs[n] < 0
+    )
 
     # Run spike at Frame 150 (early juvenile: THPROG = 1.0)
     b150 = create_test_buffers(blueprint)

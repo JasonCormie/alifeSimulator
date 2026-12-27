@@ -436,11 +436,30 @@ def test_6_beta2_lactate_consolidation_and_biphasic_cx43_switch():
     # Verify beta2-AR L-lactate surge amplifies tagged late-phase LTP consolidation
     _, _, w_lac_lo = _make_env(tier_idx=4)
     _, _, w_lac_hi = _make_env(tier_idx=4)
-    cog_dom = 6
-    src_n = int(bp.flat_domains[bp.domain_offsets[cog_dom]])
-    dst_n = int(bp.flat_domains[bp.domain_offsets[cog_dom] + 1])
+    cog_dom = bp.domain_name_to_idx["VISUAL_CORTEX_L"]
+    dom_nodes = [
+        int(n) for n in bp.astrocyte_domains[cog_dom]
+        if bp.node_biophysics_type[n] == 0
+        and not bp.protected_nodes_mask[n]
+        and bp.node_signs[n] > 0
+        and w_lac_lo.allowed_node_mask[n]
+        and w_lac_hi.allowed_node_mask[n]
+    ]
+    src_n = dst_n = -1
+    for s in dom_nodes:
+        for d_n in dom_nodes:
+            if s != d_n and bp.flat_anatomy_mask[s * bp.num_neurons + d_n] > 0.0 and (
+                bp.neuron_type[s] == 1 or bp.distance_buffer[s * bp.num_neurons + d_n] <= bp.r_max
+            ):
+                src_n, dst_n = s, d_n
+                break
+        if src_n >= 0:
+            break
+    assert src_n >= 0 and dst_n >= 0, "Could not find valid excitatory synapse in VISUAL_CORTEX_L"
     w_idx = src_n * bp.num_neurons + dst_n
     for w_env, lac_val in ((w_lac_lo, 1.50), (w_lac_hi, 3.20)):
+        w_env.neuron_health[src_n] = 1.0
+        w_env.neuron_health[dst_n] = 1.0
         w_env.weights.fill(0.0)
         w_env.weights[w_idx] = 0.25
         w_env.compile_sparse_matrices()

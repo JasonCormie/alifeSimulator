@@ -255,6 +255,7 @@ def test_4_amygdala_bla_5ht1b_filter_and_threat_moderation():
     _, _, worm_panic = _make_env("species_org_v11.json", tier_idx=4)
     _, _, worm_resilient = _make_env("species_org_v11.json", tier_idx=4)
     for w, s_val in ((worm_panic, 0.0), (worm_resilient, 1.50)):
+        w.stomach[0] = w.max_stomach
         w.serotonin.fill(s_val)
         w.ambient_gaba.fill(0.0)
         w.inputs.fill(0.0)

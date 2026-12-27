@@ -326,10 +326,24 @@ def test_4_ecb_ltd_synaptic_depression():
     physio_dna = bp.physio_start.copy()
     physio_dna[0] = 0.05 # Learning rate
 
-    pre_node = 514        # Active excitatory presynaptic neuron
-    inhib_pre_node = 515  # Active inhibitory GABAergic presynaptic neuron
-    silent_pre_node = 516 # Silent morning-tagged presynaptic neuron
-    post_node = 544
+    th_dom = bp.domain_name_to_idx["THERMAL_L"]
+    th_nodes = [
+        int(n) for n in bp.astrocyte_domains[th_dom]
+        if bp.node_biophysics_type[n] == 0 and not bp.protected_nodes_mask[n]
+    ]
+    post_node = th_nodes[0]
+    valid_pres = [
+        n for n in th_nodes[1:]
+        if bp.flat_anatomy_mask[n * bp.num_neurons + post_node] > 0.0
+        and (bp.neuron_type[n] == 1 or bp.distance_buffer[n * bp.num_neurons + post_node] <= bp.r_max)
+    ]
+    if len(valid_pres) < 3:
+        valid_pres = th_nodes[1:4]
+        for s in valid_pres:
+            bp.flat_anatomy_mask[s * bp.num_neurons + post_node] = 1.0
+    pre_node = valid_pres[0]        # Active excitatory presynaptic neuron
+    inhib_pre_node = valid_pres[1]  # Active inhibitory GABAergic presynaptic neuron
+    silent_pre_node = valid_pres[2] # Silent morning-tagged presynaptic neuron
 
     bp.node_signs[pre_node] = 1.0
     bp.node_signs[inhib_pre_node] = -1.0

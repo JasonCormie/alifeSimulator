@@ -261,26 +261,27 @@ def calculate_retinotopic_vision(
     vis_bot_mask = np.uint64(0)
     vis_bot_min = 64
     vis_bot_max = -1
-    bot_limit = min(num_bots, 64)
-    lz_bot = bot_radius - camera_z
-    for k in range(bot_limit):
-        if bots_active[k]:
-            bit = np.uint64(1) << np.uint64(k)
-            active_bot_mask |= bit
-            lx = bots_x[k] - worm_x
-            ly = bots_y[k] - worm_y
-            ef = (lx * fwd_x) + (ly * fwd_y)
-            er = (lx * right_x) + (ly * right_y)
-            abs_er = abs(er)
-            abs_eu = abs(lz_bot)
-            if (ef + (half_width * abs_er) + (half_height * abs_eu)) > 0.0:
-                dist = math.sqrt((lx * lx) + (ly * ly) + (lz_bot * lz_bot))
-                r_eff = bot_radius + (dist * half_pixel_tan) + 1e-4
-                if (abs_er - (half_width * ef)) <= (r_eff * hw_norm) and (abs_eu - (half_height * ef)) <= (r_eff * hh_norm):
-                    vis_bot_mask |= bit
-                    if k < vis_bot_min:
-                        vis_bot_min = k
-                    vis_bot_max = k
+    if bots_x is not None and bots_y is not None and bots_active is not None:
+        bot_limit = min(num_bots, 64)
+        lz_bot = bot_radius - camera_z
+        for k in range(bot_limit):
+            if bots_active[k]:
+                bit = np.uint64(1) << np.uint64(k)
+                active_bot_mask |= bit
+                lx = bots_x[k] - worm_x
+                ly = bots_y[k] - worm_y
+                ef = (lx * fwd_x) + (ly * fwd_y)
+                er = (lx * right_x) + (ly * right_y)
+                abs_er = abs(er)
+                abs_eu = abs(lz_bot)
+                if (ef + (half_width * abs_er) + (half_height * abs_eu)) > 0.0:
+                    dist = math.sqrt((lx * lx) + (ly * ly) + (lz_bot * lz_bot))
+                    r_eff = bot_radius + (dist * half_pixel_tan) + 1e-4
+                    if (abs_er - (half_width * ef)) <= (r_eff * hw_norm) and (abs_eu - (half_height * ef)) <= (r_eff * hh_norm):
+                        vis_bot_mask |= bit
+                        if k < vis_bot_min:
+                            vis_bot_min = k
+                        vis_bot_max = k
 
     has_food_overflow = (num_foods > 64)
     has_bird_overflow = (num_birds > 64)

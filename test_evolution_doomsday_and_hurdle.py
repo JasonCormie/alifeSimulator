@@ -1,14 +1,46 @@
 """Tests for separating earned tier peaks from inherited hurdles and Doomsday resets."""
 
+import contextlib
 import os
+from pathlib import Path
 import pickle
+import tempfile
 import numpy as np
-import pytest
 
 from core.curriculum import Curriculum
 from models.organism import OrganismBlueprint
 from systems import state_manager
 from systems.evolution_engine import UniversalEvolutionEngine
+
+
+class _ExcInfo:
+    def __init__(self):
+        self.value = None
+
+
+@contextlib.contextmanager
+def _assert_raises(exc_type):
+    info = _ExcInfo()
+    try:
+        yield info
+    except exc_type as exc:
+        info.value = exc
+    else:
+        raise AssertionError(f"Expected {exc_type.__name__} to be raised")
+
+
+class _MonkeyPatch:
+    def __init__(self):
+        self._saved = []
+
+    def setattr(self, target, name, value):
+        self._saved.append((target, name, getattr(target, name)))
+        setattr(target, name, value)
+
+    def undo(self):
+        for target, name, old_val in reversed(self._saved):
+            setattr(target, name, old_val)
+        self._saved.clear()
 
 
 class _StopSimulation(Exception):
@@ -175,7 +207,7 @@ def test_doomsday_resets_on_post_puncture_highs_and_blocks_fake_hero_exit(tmp_pa
         + [14100] * 8    # doom climbs to 8 (would have hit 24 > 20 -> HERO EXIT without reset!)
     )
 
-    with pytest.raises(_StopSimulation):
+    with _assert_raises(_StopSimulation):
         engine.run()
 
     # Check the snapshot saved right when 17254 hit
@@ -219,7 +251,7 @@ def test_hero_exit_requires_earned_score_above_threshold(tmp_path, monkeypatch):
         hero_threshold=25000,
         score_threshold=10**9,
     )
-    with pytest.raises(SystemExit) as exc:
+    with _assert_raises(SystemExit) as exc:
         engine.run()
     assert exc.value.code == 0
     assert saved[-1]["absolute_ceiling_score"] == 26000
@@ -281,7 +313,7 @@ def test_interrupt_and_resume_preserve_active_branch_and_vault_separately(tmp_pa
     engine, _ = _make_engine(state_init, interrupt_eval)
     engine.save_state_fn = save_to_disk
 
-    with pytest.raises(SystemExit):
+    with _assert_raises(SystemExit):
         engine.run()
 
     resumed = state_manager.load_or_initialize_state(
@@ -381,7 +413,7 @@ def test_initial_hurdle_calibrates_to_warmup_score():
         score_threshold=1000,
         calibrate_initial_hurdle=True,
     )
-    with pytest.raises(_StopSimulation):
+    with _assert_raises(_StopSimulation):
         engine.run()
 
     # First save is warmup with calibrated hurdle 9975, second save accepts champ_1 (10500)
@@ -436,7 +468,7 @@ def test_ceiling_confirmation_rejects_fluke_and_accepts_verified_high():
         confirm_evaluate_fn=confirm_fn,
         calibrate_initial_hurdle=True,
     )
-    with pytest.raises(SystemExit) as exc:
+    with _assert_raises(SystemExit) as exc:
         engine.run()
 
     assert exc.value.code == 0
@@ -497,7 +529,7 @@ def test_symmetric_confirmation_eliminates_ceiling_squeeze():
         confirm_evaluate_fn=confirm_fn,
         calibrate_initial_hurdle=True,
     )
-    with pytest.raises(_StopSimulation):
+    with _assert_raises(_StopSimulation):
         engine.run()
 
     assert confirm_idx["i"] == 4, "Every batch clearing local_target_score or ceiling must run confirm_fn"
@@ -578,7 +610,7 @@ def test_ancestry_stack_deduplicates_micro_steps():
         score_threshold=10**9,
         confirm_evaluate_fn=None,
     )
-    with pytest.raises(_StopSimulation):
+    with _assert_raises(_StopSimulation):
         engine.run()
 
     assert len(saved) == 3
@@ -633,7 +665,7 @@ def test_doomsday_reanchors_to_best_dna_and_recalibrates_fluke_target():
         score_threshold=10**9,
         confirm_evaluate_fn=confirm_by_dna_a,
     )
-    with pytest.raises(_StopSimulation):
+    with _assert_raises(_StopSimulation):
         engine_a.run()
 
     assert len(saved_a) == 1
@@ -668,7 +700,7 @@ def test_doomsday_reanchors_to_best_dna_and_recalibrates_fluke_target():
         score_threshold=10**9,
         confirm_evaluate_fn=confirm_by_dna_b,
     )
-    with pytest.raises(_StopSimulation):
+    with _assert_raises(_StopSimulation):
         engine_b.run()
 
     snap_b = saved_b[0]
@@ -692,7 +724,37 @@ def test_doomsday_reanchors_to_best_dna_and_recalibrates_fluke_target():
         score_threshold=10**9,
         confirm_evaluate_fn=lambda dna: 13100,
     )
-    with pytest.raises(_StopSimulation):
+    with _assert_raises(_StopSimulation):
         engine_c.run()
 
     assert saved_c[0]["local_target_score"] == int(13200 * 0.90)  # 11880
+
+
+if __name__ == "__main__":
+    tmp_tests = [
+        test_fresh_tier_hurdle_does_not_seed_absolute_ceiling,
+        test_doomsday_resets_on_post_puncture_highs_and_blocks_fake_hero_exit,
+        test_hero_exit_requires_earned_score_above_threshold,
+        test_interrupt_and_resume_preserve_active_branch_and_vault_separately,
+        test_legacy_unearned_hurdle_reconciliation,
+    ]
+    plain_tests = [
+        test_initial_hurdle_calibrates_to_warmup_score,
+        test_ceiling_confirmation_rejects_fluke_and_accepts_verified_high,
+        test_symmetric_confirmation_eliminates_ceiling_squeeze,
+        test_trimmed_mean_score_rejects_single_fluke_and_rewards_consistent_eggs,
+        test_ancestry_stack_deduplicates_micro_steps,
+        test_doomsday_reanchors_to_best_dna_and_recalibrates_fluke_target,
+    ]
+    for fn in tmp_tests:
+        mp = _MonkeyPatch()
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                fn(Path(tmpdir), mp)
+        finally:
+            mp.undo()
+        print(f"  ✅ {fn.__name__}")
+    for fn in plain_tests:
+        fn()
+        print(f"  ✅ {fn.__name__}")
+    print("🎉 ALL DOOMSDAY & HURDLE EVOLUTION ENGINE TESTS PASSED!")

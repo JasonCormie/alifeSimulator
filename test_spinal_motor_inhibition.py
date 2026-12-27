@@ -461,11 +461,22 @@ def test_4_vogels_froemke_homeostatic_istdp_and_divergent_neuromodulation():
 
 
 def test_5_v10_backwards_compatibility_and_live_v11_rollout():
-    bp10 = OrganismBlueprint(V10_PATH, seed=42)
+    import copy
+    import json
+    import tempfile
+
+    bp11 = OrganismBlueprint(V11_PATH, seed=42)
+    raw_legacy = copy.deepcopy(bp11.raw_json)
+    raw_legacy["spinal_inhibition_architecture"] = False
+    with tempfile.TemporaryDirectory() as tmpdir:
+        legacy_path = os.path.join(tmpdir, "legacy_no_spinal.json")
+        with open(legacy_path, "w") as f:
+            json.dump(raw_legacy, f)
+        bp10 = OrganismBlueprint(legacy_path, seed=42)
     assert bp10.spinal_inhibition_architecture is False
     assert int(np.sum(bp10.node_biophysics_type == 13)) == 0
     mask10 = bp10.flat_anatomy_mask.reshape((bp10.num_neurons, bp10.num_neurons))
-    assert np.all(mask10[bp10.motor_nodes, :] == 0.0), "v10 strict motor isolation must remain unchanged"
+    assert np.all(mask10[bp10.motor_nodes, :] == 0.0), "legacy opt-out strict motor isolation must remain unchanged"
 
     cur10 = Curriculum(bp10, seed=42)
     dna10 = generate_dna(bp10, cur10, target_tier=0, seed=42)
@@ -475,7 +486,6 @@ def test_5_v10_backwards_compatibility_and_live_v11_rollout():
         assert not np.isnan(env10.activations).any()
 
     # Live v11 Tier 0 simulation smoke test through fast_physics_step -> brain_step
-    bp11 = OrganismBlueprint(V11_PATH, seed=42)
     cur11 = Curriculum(bp11, seed=42)
     dna11 = generate_dna(bp11, cur11, target_tier=0, seed=42)
     env11 = WormEnvironment(dna=dna11, blueprint=bp11, curriculum=cur11, curriculum_tier=0)

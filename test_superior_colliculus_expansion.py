@@ -34,8 +34,8 @@ def test_collicular_mediolateral_partition():
 
     assert len(bp.msc_nodes) == 64, f"Expected 64 mSC nodes (32 per eye), got {len(bp.msc_nodes)}"
     assert len(bp.lsc_nodes) == 64, f"Expected 64 lSC nodes (32 per eye), got {len(bp.lsc_nodes)}"
-    assert len(bp.msc_premotor_nodes) == 36, f"Expected 36 mSC premotor nodes, got {len(bp.msc_premotor_nodes)}"
-    assert len(bp.lsc_premotor_nodes) == 36, f"Expected 36 lSC premotor nodes, got {len(bp.lsc_premotor_nodes)}"
+    assert len(bp.msc_premotor_nodes) == 48, f"Expected 48 mSC premotor nodes, got {len(bp.msc_premotor_nodes)}"
+    assert len(bp.lsc_premotor_nodes) == 48, f"Expected 48 lSC premotor nodes, got {len(bp.lsc_premotor_nodes)}"
 
     # Test differential neuromodulatory dynamics in brain_step
     curriculum = Curriculum(blueprint=bp)

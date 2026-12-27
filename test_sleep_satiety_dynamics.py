@@ -19,7 +19,30 @@ def create_mock_blueprint():
     bp.num_neurons = 10
     bp.num_domains = 2
     bp.astrocyte_domains = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]]
-    bp.domain_offsets = np.array([0, 5], dtype=np.int32)
+    bp.named_domains = {"D0": [0, 1, 2, 3, 4], "OUT_L": [5, 6, 7, 8, 9]}
+    bp.domain_labels = ["D0", "OUT_L"]
+    bp.domain_name_to_idx = {"D0": 0, "OUT_L": 1}
+    bp.sensory_and_cpg_nodes = [0, 1, 2, 3, 4]
+    bp.spinal_inhibition_architecture = False
+    bp.bilateral_mirror = False
+    bp.dg_domains_mask = np.zeros(2, dtype=np.bool_)
+    bp.fear_domains_mask = np.zeros(2, dtype=np.bool_)
+    bp.visual_domains_mask = np.zeros(2, dtype=np.bool_)
+    bp.cerebellar_domains_mask = np.zeros(2, dtype=np.bool_)
+    bp.idx_lhb_lateral = -1
+    bp.idx_lhb_medial = -1
+    bp.idx_lhb_lateral_l = -1
+    bp.idx_lhb_lateral_r = -1
+    bp.idx_lhb_medial_l = -1
+    bp.idx_lhb_medial_r = -1
+    bp.idx_ipn_midline = -1
+    bp.idx_amygdala_bla_l = -1
+    bp.idx_amygdala_bla_r = -1
+    bp.idx_amygdala_cea_l = -1
+    bp.idx_amygdala_cea_r = -1
+    bp.idx_io_climbing_l = -1
+    bp.idx_io_climbing_r = -1
+    bp.domain_offsets = np.array([0, 5, 10], dtype=np.int32)
     bp.flat_domains = np.arange(10, dtype=np.int32)
     bp.motor_nodes = [8, 9]
     bp.motor_domain_mask = np.array([False, True], dtype=np.bool_)

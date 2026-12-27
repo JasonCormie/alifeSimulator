@@ -145,24 +145,44 @@ def test_phase1_myelinated_visual_fascicle_sprouting_and_tax():
     zero_dna = np.zeros(bp.synapse_count + len(bp.physio_start), dtype=np.float64)
     zero_dna[bp.synapse_count:] = bp.physio_start.copy()
 
-    # Temporarily raise base_mutation_rate to 0.5 for fast, high-power statistical sampling
-    # across 120 mutations: old d^2 expects ~1.0 sprout; linear d expects ~16+ sprouts.
+    # Temporarily raise base_mutation_rate to 0.5 and use wasteland scale (higher NESS flux)
+    # for fast, high-power statistical sampling across 120 mutations: verify linear visual
+    # fascicle sprouting produces >=10 hits and significantly exceeds matched-distance d^2 WM.
+    gen3_l_all = sorted(vsets["gen3_l"] & t3_unlocked)
+    nonvis_pairs = [
+        (s, d)
+        for s in gen3_l_all
+        if bp.neuron_type[s] == 1
+        for d in gen3_r
+        if anat[s, d] > 0.0 and abs(float(dist_2d[s, d]) - 22.0) < 6.0
+    ]
     orig_rate = curr.base_mutation_rate
     curr.base_mutation_rate = 0.5
     np.random.seed(1234)
     sprout_hits = 0
+    nonvis_hits = 0
     try:
         for _ in range(120):
-            m = mutate_dna(zero_dna, bp, curr, target_tier=3)
+            m = mutate_dna(zero_dna, bp, curr, target_tier=3, scale="wasteland")
             mat = m[:bp.synapse_count].reshape((N, N))
             for s, d in allowed_pairs:
                 if mat[s, d] != 0.0:
                     sprout_hits += 1
+            for s, d in nonvis_pairs:
+                if mat[s, d] != 0.0:
+                    nonvis_hits += 1
     finally:
         curr.base_mutation_rate = orig_rate
 
-    print(f"   Crossed lSC_L -> GEN3_R sprouts across 120 mutations ({len(allowed_pairs)} active slots): {sprout_hits}")
+    vis_rate = sprout_hits / float(max(1, len(allowed_pairs)))
+    nonvis_rate = nonvis_hits / float(max(1, len(nonvis_pairs)))
+    print(f"   Crossed lSC_L -> GEN3_R sprouts across 120 mutations ({len(allowed_pairs)} active slots): {sprout_hits} (per-slot={vis_rate:.4f})")
+    print(f"   Matched-dist non-visual GEN3_L -> GEN3_R ({len(nonvis_pairs)} active slots): {nonvis_hits} (per-slot={nonvis_rate:.4f})")
     assert sprout_hits >= 10, f"Expected linear fascicle sprouting (>=10, vs ~1 under d^2), got {sprout_hits}"
+    if len(nonvis_pairs) > 0:
+        assert vis_rate > nonvis_rate * 3.0, (
+            f"Expected visual fascicle per-slot sprouting >3x non-visual d^2 WM, got {vis_rate:.4f} vs {nonvis_rate:.4f}"
+        )
 
     # Verify linear vs quadratic distance_tax inside brain_step
     from test_retinotopic_phototransduction import make_test_buffers, run_step
