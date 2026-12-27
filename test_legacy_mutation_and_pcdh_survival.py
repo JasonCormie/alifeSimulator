@@ -17,7 +17,7 @@ from systems.simulator import WormEnvironment
 
 
 def test_pcdh_tiered_survival_and_no_domain_extinction():
-    bp = OrganismBlueprint("species_org_v10.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     cur = Curriculum(bp, seed=42)
     node_to_dom = {
         int(idx): dom
@@ -61,7 +61,7 @@ def test_pcdh_tiered_survival_and_no_domain_extinction():
 
 
 def test_mutate_dna_prior_tier_impact_attenuation():
-    bp = OrganismBlueprint("species_org_v10.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     cur = Curriculum(bp, seed=42)
     N = bp.num_neurons
     ns = bp.synapse_count
@@ -188,9 +188,19 @@ def test_tier_gated_physiology_and_homeostatic_start_anchor():
     assert np.all(debut_t1_hits >= 2), f"Tier 1 debut genes did not receive full plasticity: {debut_t1_hits}"
 
     # 3. Verify homeostatic anchor pulls toward physio_start (NOT arithmetic midpoint)
-    # Use a compact species blueprint for fast Monte Carlo verification of G04 (start=0.01, midpoint=0.0505).
+    # Use a compact synthetic dict blueprint for fast Monte Carlo verification of G04 (start=0.01, midpoint=0.0505).
     # Starting at 0.045 (above start, below midpoint), neutral mutations must drift DOWN toward 0.01, not UP toward 0.0505.
-    bp_small = OrganismBlueprint("species_org_v1.json", seed=42)
+    mini_spec = {
+        "num_neurons": 16,
+        "max_stomach": 1000.0,
+        "anatomy": {
+            "sensory": {"SMELL_FOOD_L_1": 0, "SMELL_FOOD_R_1": 1},
+            "interoception": {"HUNGER_HYPOTHALAMUS": 2, "SATED": 3},
+            "motors": {"OUT_L_1": 4, "OUT_R_1": 5},
+        },
+        "astrocyte_domains": {"D0": list(range(16))},
+    }
+    bp_small = OrganismBlueprint(mini_spec, seed=42)
     cur_small = Curriculum(bp_small, seed=42)
     ns_s = bp_small.synapse_count
     probe_dna = generate_dna(bp_small, cur_small, target_tier=0, seed=42)

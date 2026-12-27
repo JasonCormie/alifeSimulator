@@ -28,11 +28,8 @@ FILES=(
     "systems/telemetry.py"
     "systems/state_manager.py"
     "systems/mmo_protocol.py"
-    "partitions/cognitive_core.py"
     "partitions/hemisphere_worker.py"
     "partitions/midline_hub.py"
-    "partitions/motor_hub.py"
-    "partitions/visual_partition.py"
     "systems/ipc_shm.py"
 )
 

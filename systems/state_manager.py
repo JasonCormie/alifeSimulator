@@ -302,7 +302,7 @@ def screen_candidate_seeds_report(species_path_or_dict, count=10):
     return sorted_res
 
 
-def resolve_lineage_seed(tier, explicit_seed=None, species_path="species_org_v7_3.json", default_fallback=42):
+def resolve_lineage_seed(tier, explicit_seed=None, species_path="species_org_v11.json", default_fallback=42):
     """
     Resolves the authoritative lineage seed for an organism bloodline.
     
@@ -782,17 +782,12 @@ def save_and_log_state(
 
 def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None):
     """
-    Upgrades legacy checkpoints that were saved on an older genome schema:
-    1. If connectome size matches (blueprint.synapse_count), appends newly added
-       physiological genes using blueprint.physio_start defaults.
-    2. If connectome is from an earlier smaller daughtercard architecture
-       (e.g. 1024x1024 -> 1088x1088 for CARD_CB), embeds the ancestor synaptic
-       matrix into the top-left corner of the new dimensions (new card synapses
-       start dormant at 0.0) and upgrades the physiological tail.
+    Upgrades checkpoints saved with fewer physiological tail genes on the active
+    connectome size (blueprint.synapse_count) by appending blueprint.physio_start defaults.
     """
     if not isinstance(dna, np.ndarray):
         return dna
-    N_new = getattr(blueprint, "num_neurons", 1024)
+    N_new = getattr(blueprint, "num_neurons", 1168)
     syn_new = getattr(blueprint, "synapse_count", N_new * N_new)
     physio_new = len(blueprint.physio_start) if hasattr(blueprint, "physio_start") else 0
     target_len = syn_new + physio_new if expected_len is None else expected_len
@@ -800,7 +795,7 @@ def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None)
     if len(dna) == target_len:
         return dna
 
-    # Case 1: Exact connectome match, only physio tail needs extension
+    # Exact connectome match, only physio tail needs extension
     if syn_new <= len(dna) < target_len:
         missing_start = len(dna) - syn_new
         added = target_len - len(dna)
@@ -808,25 +803,6 @@ def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None)
         if label:
             print(f"🧬 Upgraded {label} physiological genome: +{added} new gene(s) ({len(dna)} -> {len(upgraded)}) from blueprint defaults.")
         return upgraded
-
-    # Case 2: Connectome expansion (e.g. 1024 -> 1088 neurons)
-    for N_old in (1024, 256, 80, 72, 64):
-        if N_old < N_new and (N_old * N_old) <= len(dna) < (N_old * N_old + 64):
-            old_syn_count = N_old * N_old
-            old_syn = dna[:old_syn_count].reshape((N_old, N_old))
-            old_physio = dna[old_syn_count:]
-
-            new_syn = np.zeros((N_new, N_new), dtype=dna.dtype)
-            new_syn[:N_old, :N_old] = old_syn
-
-            new_physio = blueprint.physio_start.copy() if hasattr(blueprint, "physio_start") else np.zeros(0, dtype=dna.dtype)
-            k = min(len(old_physio), len(new_physio))
-            new_physio[:k] = old_physio[:k]
-
-            upgraded = np.concatenate((new_syn.flatten(), new_physio))
-            if label:
-                print(f"🧬 Upgraded {label} connectome: embedded {N_old}x{N_old} -> {N_new}x{N_new} ({len(old_physio)} -> {len(new_physio)} physio genes, {len(dna)} -> {len(upgraded)}).")
-            return upgraded
 
     return dna
 
@@ -948,11 +924,6 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             npz_time = int(data['time']) if 'time' in data else 0
             if 'seed' in data and data['seed'] is not None:
                 seed = int(data['seed'])
-
-        # --- PHASE 3: LEGACY DNA UPGRADE ---
-        if len(npz_dna) == 4099:
-            print(f"⚠️ Legacy DNA detected in Tier {tier}! Upgrading to Phase 3...")
-            npz_dna = np.concatenate((npz_dna, blueprint.physio_start[3:]))
 
         expected_dna = generate_dna_func()
         npz_dna = _upgrade_physio_tail_if_compatible(

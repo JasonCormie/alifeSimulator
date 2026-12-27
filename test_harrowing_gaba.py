@@ -165,7 +165,7 @@ def test_depolarizing_gaba_switch():
     print("🧪 1. DEPOLARIZING GABA SWITCH (NKCC1 > KCC2 TRAJECTORY)")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     
     # Test Frame 0 (Embryonic start): GABA should be strongly depolarizing (dV > 0)
     b0_gaba = create_test_buffers(blueprint)
@@ -230,7 +230,7 @@ def test_the_harrowing_continuous_pruning():
     print("🧪 2. THE HARROWING (CONTINUOUS EMBRYONIC ASTROCYTE PRUNING)")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     b = create_test_buffers(blueprint)
     
     # Create two pairs of neurons:
@@ -292,7 +292,7 @@ def test_the_harrowing_audit():
     print("🧪 3. THE HARROWING (SYSTEMATIC ASTROCYTE AUDIT)")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     num_neurons = blueprint.num_neurons
     
     # Instantiate dense embryonic connectome with static initial weights (-0.25 to 0.25)
@@ -335,10 +335,10 @@ def test_simulator_stage_transition():
         with np.load(ckpt) as data:
             dna = data['weights'] if 'weights' in data else data['dna']
             ckpt_seed = int(data['seed']) if 'seed' in data else 42
-        blueprint = OrganismBlueprint("species_org_v10.json", seed=ckpt_seed)
+        blueprint = OrganismBlueprint("species_org_v11.json", seed=ckpt_seed)
         curriculum = Curriculum(blueprint=blueprint, seed=ckpt_seed)
     else:
-        blueprint = OrganismBlueprint("species_org_v10.json")
+        blueprint = OrganismBlueprint("species_org_v11.json")
         curriculum = Curriculum(blueprint=blueprint)
         physio_dna = get_physio_dna(blueprint)
         weights = np.random.uniform(-0.1, 0.1, blueprint.synapse_count)

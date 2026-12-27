@@ -34,7 +34,7 @@ from systems.simulator import WormEnvironment
 from systems.state_manager import audit_tier0_seed
 
 V11_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v10.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
 
 
 def _call_brain_step(env, frames_lived=2000):

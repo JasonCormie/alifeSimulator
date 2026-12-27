@@ -2,6 +2,7 @@
 # Numba-Compiled 3D Retinotopic Raycaster with Albedo Shading & Solar Shadow Rays
 # Strictly uses Python # comments throughout.
 import math
+import numpy as np
 from numba import njit
 
 
@@ -13,7 +14,12 @@ def _cast_shadow_ray(
     birds_x, birds_y, birds_active, bird_rad_sq, birds_state,
     foods_x, foods_y, foods_active, food_radius, food_rad_sq,
     bots_x, bots_y, bots_active, bot_radius, bot_rad_sq,
-    ignore_type, ignore_idx
+    ignore_type, ignore_idx,
+    bird_radius=8.0,
+    active_bird_mask=np.uint64(0),
+    active_bot_mask=np.uint64(0),
+    active_food_mask=np.uint64(0),
+    use_masks=False,
 ):
     """
     Casts a shadow ray from surface hit point (hx, hy, hz) toward the 3D sun along
@@ -28,23 +34,30 @@ def _cast_shadow_ray(
     oy = hy + (ls_y * 0.05)
     oz = hz + (ls_z * 0.05)
 
+    has_lz = (ls_z > 1e-4)
+    inv_ls_z = (1.0 / ls_z) if has_lz else 0.0
+
     # 1. Check Avian Predator Shadows (Highest priority threat cue on the ground)
     num_birds = min(len(birds_x), len(birds_y), len(birds_active))
-    for b in range(num_birds):
-        if birds_active[b] and not (ignore_type == 4 and ignore_idx == b):
-            bird_z = 35.0
-            if birds_state is not None:
-                if b < len(birds_state) and birds_state[b] == 2:
-                    bird_z = 12.0
-
-            dx = birds_x[b] - ox
-            dy = birds_y[b] - oy
-            dz = bird_z - oz
-            t_ca = (dx * ls_x) + (dy * ls_y) + (dz * ls_z)
-            if 0.0 < t_ca < sun_dist:
-                d_sq = (dx * dx + dy * dy + dz * dz) - (t_ca * t_ca)
-                if d_sq <= bird_rad_sq:
-                    return 0.15
+    if (not use_masks) or active_bird_mask != np.uint64(0) or num_birds > 64:
+        max_b_top = 35.0 - oz + bird_radius
+        if (not has_lz) or max_b_top >= 0.0:
+            max_bird_reach = ((max_b_top * inv_ls_z) + bird_radius + 1e-3) if has_lz else 1e30
+            for b in range(num_birds):
+                if birds_active[b] and not (ignore_type == 4 and ignore_idx == b):
+                    dx = birds_x[b] - ox
+                    dy = birds_y[b] - oy
+                    if dx <= max_bird_reach and dx >= -max_bird_reach and dy <= max_bird_reach and dy >= -max_bird_reach:
+                        bird_z = 35.0
+                        if birds_state is not None:
+                            if b < len(birds_state) and birds_state[b] == 2:
+                                bird_z = 12.0
+                        dz = bird_z - oz
+                        t_ca = (dx * ls_x) + (dy * ls_y) + (dz * ls_z)
+                        if 0.0 < t_ca < sun_dist:
+                            d_sq = (dx * dx + dy * dy + dz * dz) - (t_ca * t_ca)
+                            if d_sq <= bird_rad_sq:
+                                return 0.15
 
     # 2. Check Boundary Wall Shadows (When sun is outside/low over the arena walls)
     if oz < wall_height:
@@ -69,29 +82,39 @@ def _cast_shadow_ray(
     # 3. Check Bot Shadows
     if bots_x is not None and bots_y is not None and bots_active is not None:
         num_bots = min(len(bots_x), len(bots_y), len(bots_active))
-        for k in range(num_bots):
-            if bots_active[k] and not (ignore_type == 5 and ignore_idx == k):
-                dx = bots_x[k] - ox
-                dy = bots_y[k] - oy
-                dz = bot_radius - oz
-                t_ca = (dx * ls_x) + (dy * ls_y) + (dz * ls_z)
-                if 0.0 < t_ca < sun_dist:
-                    d_sq = (dx * dx + dy * dy + dz * dz) - (t_ca * t_ca)
-                    if d_sq <= bot_rad_sq:
-                        return 0.35
+        if (not use_masks) or active_bot_mask != np.uint64(0) or num_bots > 64:
+            dz_bot = bot_radius - oz
+            max_k_top = dz_bot + bot_radius
+            if (not has_lz) or max_k_top >= 0.0:
+                max_bot_reach = ((max_k_top * inv_ls_z) + bot_radius + 1e-3) if has_lz else 1e30
+                for k in range(num_bots):
+                    if bots_active[k] and not (ignore_type == 5 and ignore_idx == k):
+                        dx = bots_x[k] - ox
+                        dy = bots_y[k] - oy
+                        if dx <= max_bot_reach and dx >= -max_bot_reach and dy <= max_bot_reach and dy >= -max_bot_reach:
+                            t_ca = (dx * ls_x) + (dy * ls_y) + (dz_bot * ls_z)
+                            if 0.0 < t_ca < sun_dist:
+                                d_sq = (dx * dx + dy * dy + dz_bot * dz_bot) - (t_ca * t_ca)
+                                if d_sq <= bot_rad_sq:
+                                    return 0.35
 
     # 4. Check Food Pellet Shadows
     num_foods = min(len(foods_x), len(foods_y), len(foods_active))
-    for f in range(num_foods):
-        if foods_active[f] and not (ignore_type == 3 and ignore_idx == f):
-            dx = foods_x[f] - ox
-            dy = foods_y[f] - oy
-            dz = food_radius - oz
-            t_ca = (dx * ls_x) + (dy * ls_y) + (dz * ls_z)
-            if 0.0 < t_ca < sun_dist:
-                d_sq = (dx * dx + dy * dy + dz * dz) - (t_ca * t_ca)
-                if d_sq <= food_rad_sq:
-                    return 0.35
+    if (not use_masks) or active_food_mask != np.uint64(0) or num_foods > 64:
+        dz_food = food_radius - oz
+        max_f_top = dz_food + food_radius
+        if (not has_lz) or max_f_top >= 0.0:
+            max_food_reach = ((max_f_top * inv_ls_z) + food_radius + 1e-3) if has_lz else 1e30
+            for f in range(num_foods):
+                if foods_active[f] and not (ignore_type == 3 and ignore_idx == f):
+                    dx = foods_x[f] - ox
+                    dy = foods_y[f] - oy
+                    if dx <= max_food_reach and dx >= -max_food_reach and dy <= max_food_reach and dy >= -max_food_reach:
+                        t_ca = (dx * ls_x) + (dy * ls_y) + (dz_food * ls_z)
+                        if 0.0 < t_ca < sun_dist:
+                            d_sq = (dx * dx + dy * dy + dz_food * dz_food) - (t_ca * t_ca)
+                            if d_sq <= food_rad_sq:
+                                return 0.35
 
     return 1.0
 
@@ -172,23 +195,121 @@ def calculate_retinotopic_vision(
     if bots_x is not None and bots_y is not None and bots_active is not None:
         num_bots = min(len(bots_x), len(bots_y), len(bots_active))
 
+    # 1B. Eye-Space Frustum Pre-Culling (Zero-Allocation uint64 Bitmasks)
+    # Evaluates each entity once per eye instead of res_x * res_y (64x) times per eye.
+    hw_norm = math.sqrt(1.0 + (half_width * half_width))
+    hh_norm = math.sqrt(1.0 + (half_height * half_height))
+    inv_food_rad = 1.0 / max(1e-4, food_radius)
+    inv_bird_rad = 1.0 / max(1e-4, bird_radius)
+    inv_bot_rad = 1.0 / max(1e-4, bot_radius)
+
+    active_food_mask = np.uint64(0)
+    vis_food_mask = np.uint64(0)
+    vis_food_min = 64
+    vis_food_max = -1
+    food_limit = min(num_foods, 64)
+    lz_food = food_radius - camera_z
+    for f in range(food_limit):
+        if foods_active[f]:
+            bit = np.uint64(1) << np.uint64(f)
+            active_food_mask |= bit
+            lx = foods_x[f] - worm_x
+            ly = foods_y[f] - worm_y
+            ef = (lx * fwd_x) + (ly * fwd_y)
+            er = (lx * right_x) + (ly * right_y)
+            abs_er = abs(er)
+            abs_eu = abs(lz_food)
+            if (ef + (half_width * abs_er) + (half_height * abs_eu)) > 0.0:
+                dist = math.sqrt((lx * lx) + (ly * ly) + (lz_food * lz_food))
+                r_eff = food_radius + (dist * half_pixel_tan) + 1e-4
+                if (abs_er - (half_width * ef)) <= (r_eff * hw_norm) and (abs_eu - (half_height * ef)) <= (r_eff * hh_norm):
+                    vis_food_mask |= bit
+                    if f < vis_food_min:
+                        vis_food_min = f
+                    vis_food_max = f
+
+    active_bird_mask = np.uint64(0)
+    vis_bird_mask = np.uint64(0)
+    vis_bird_min = 64
+    vis_bird_max = -1
+    bird_limit = min(num_birds, 64)
+    for b in range(bird_limit):
+        if birds_active[b]:
+            bit = np.uint64(1) << np.uint64(b)
+            active_bird_mask |= bit
+            bird_z = 35.0
+            if birds_state is not None:
+                if b < len(birds_state) and birds_state[b] == 2:
+                    bird_z = 12.0
+            lx = birds_x[b] - worm_x
+            ly = birds_y[b] - worm_y
+            lz = bird_z - camera_z
+            ef = (lx * fwd_x) + (ly * fwd_y)
+            er = (lx * right_x) + (ly * right_y)
+            abs_er = abs(er)
+            abs_eu = abs(lz)
+            if (ef + (half_width * abs_er) + (half_height * abs_eu)) > 0.0:
+                dist = math.sqrt((lx * lx) + (ly * ly) + (lz * lz))
+                r_eff = bird_radius + (dist * half_pixel_tan) + 1e-4
+                if (abs_er - (half_width * ef)) <= (r_eff * hw_norm) and (abs_eu - (half_height * ef)) <= (r_eff * hh_norm):
+                    vis_bird_mask |= bit
+                    if b < vis_bird_min:
+                        vis_bird_min = b
+                    vis_bird_max = b
+
+    active_bot_mask = np.uint64(0)
+    vis_bot_mask = np.uint64(0)
+    vis_bot_min = 64
+    vis_bot_max = -1
+    bot_limit = min(num_bots, 64)
+    lz_bot = bot_radius - camera_z
+    for k in range(bot_limit):
+        if bots_active[k]:
+            bit = np.uint64(1) << np.uint64(k)
+            active_bot_mask |= bit
+            lx = bots_x[k] - worm_x
+            ly = bots_y[k] - worm_y
+            ef = (lx * fwd_x) + (ly * fwd_y)
+            er = (lx * right_x) + (ly * right_y)
+            abs_er = abs(er)
+            abs_eu = abs(lz_bot)
+            if (ef + (half_width * abs_er) + (half_height * abs_eu)) > 0.0:
+                dist = math.sqrt((lx * lx) + (ly * ly) + (lz_bot * lz_bot))
+                r_eff = bot_radius + (dist * half_pixel_tan) + 1e-4
+                if (abs_er - (half_width * ef)) <= (r_eff * hw_norm) and (abs_eu - (half_height * ef)) <= (r_eff * hh_norm):
+                    vis_bot_mask |= bit
+                    if k < vis_bot_min:
+                        vis_bot_min = k
+                    vis_bot_max = k
+
+    has_food_overflow = (num_foods > 64)
+    has_bird_overflow = (num_birds > 64)
+    has_bot_overflow = (num_bots > 64)
+    check_foods = (vis_food_mask != np.uint64(0)) or has_food_overflow
+    check_birds = (vis_bird_mask != np.uint64(0)) or has_bird_overflow
+    check_bots = (vis_bot_mask != np.uint64(0)) or has_bot_overflow
+    sky_intensity = 0.02 + (0.98 * sun_int)
+    ambient_light = 0.04 + (0.26 * sun_int)
+
     # 2. Raycast Loop (Iterating over the retinal grid)
     for iy in range(res_y):
+        if res_y > 1:
+            v = 1.0 - (float(iy) / float(res_y - 1)) * 2.0
+        else:
+            v = 0.0
+        vh = v * half_height
+
         for ix in range(res_x):
             if res_x > 1:
                 u = (float(ix) / float(res_x - 1)) * 2.0 - 1.0
             else:
                 u = 0.0
-
-            if res_y > 1:
-                v = 1.0 - (float(iy) / float(res_y - 1)) * 2.0
-            else:
-                v = 0.0
+            uw = u * half_width
 
             # Ray Direction Vector
-            dir_x = fwd_x + (u * half_width * right_x) + (v * half_height * up_x)
-            dir_y = fwd_y + (u * half_width * right_y) + (v * half_height * up_y)
-            dir_z = fwd_z + (u * half_width * right_z) + (v * half_height * up_z)
+            dir_x = fwd_x + (uw * right_x) + (vh * up_x)
+            dir_y = fwd_y + (uw * right_y) + (vh * up_y)
+            dir_z = fwd_z + (uw * right_z) + (vh * up_z)
 
             dir_mag = math.sqrt(dir_x * dir_x + dir_y * dir_y + dir_z * dir_z)
             if dir_mag > 1e-9:
@@ -211,7 +332,6 @@ def calculate_retinotopic_vision(
             sub_hit_type = 0
             sub_cov = 0.0
             sub_t = 99999.0
-            sub_cx, sub_cy, sub_cz = 0.0, 0.0, 0.0
 
             # --- A. GROUND PLANE INTERSECTION (Z = 0) ---
             if dir_z < -0.0001:
@@ -269,93 +389,162 @@ def calculate_retinotopic_vision(
                             nx, ny, nz = 0.0, 1.0, 0.0
 
             # --- C. FOOD SPHERE INTERSECTION (Floor Level: Z = food_radius) ---
-            for f in range(num_foods):
-                if foods_active[f]:
-                    lx = foods_x[f] - worm_x
-                    ly = foods_y[f] - worm_y
-                    lz = food_radius - camera_z
-
-                    t_ca = (lx * dir_x) + (ly * dir_y) + (lz * dir_z)
-                    if t_ca > 0.0:
-                        d_sq = (lx * lx + ly * ly + lz * lz) - (t_ca * t_ca)
-                        if d_sq <= food_rad_sq:
-                            t_hc = math.sqrt(max(0.0, food_rad_sq - d_sq))
-                            t_0 = t_ca - t_hc
-                            if 0.0 < t_0 < min_t:
-                                min_t = t_0
-                                hit_type = 3
-                                hit_idx = f
-                                center_x = foods_x[f]
-                                center_y = foods_y[f]
-                                center_z = food_radius
-                                hit_inv_rad = 1.0 / max(1e-4, food_radius)
-                        elif t_ca < wall_t:
-                            r_cone = t_ca * half_pixel_tan
-                            r_sum = food_radius + r_cone
-                            if d_sq < (r_sum * r_sum):
-                                d_perp = math.sqrt(max(0.0, d_sq))
-                                edge_taper = max(0.0, 1.0 - ((d_perp - food_radius) / max(1e-4, r_cone)))
-                                cov = math.sqrt(min(1.0, (2.0 * food_radius) / max(food_radius, r_cone)) * edge_taper)
-                                if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
-                                    sub_hit_type = 3
-                                    sub_cov = cov
-                                    sub_t = t_ca
-                                    sub_cx = foods_x[f]
-                                    sub_cy = foods_y[f]
-                                    sub_cz = food_radius
+            if check_foods:
+                if not has_food_overflow:
+                    for f in range(vis_food_min, vis_food_max + 1):
+                        if ((vis_food_mask >> np.uint64(f)) & np.uint64(1)) == np.uint64(0):
+                            continue
+                        lx = foods_x[f] - worm_x
+                        ly = foods_y[f] - worm_y
+                        t_ca = (lx * dir_x) + (ly * dir_y) + (lz_food * dir_z)
+                        if t_ca > 0.0:
+                            d_sq = (lx * lx + ly * ly + lz_food * lz_food) - (t_ca * t_ca)
+                            if d_sq <= food_rad_sq:
+                                t_hc = math.sqrt(max(0.0, food_rad_sq - d_sq))
+                                t_0 = t_ca - t_hc
+                                if 0.0 < t_0 < min_t:
+                                    min_t = t_0
+                                    hit_type = 3
+                                    hit_idx = f
+                                    center_x = foods_x[f]
+                                    center_y = foods_y[f]
+                                    center_z = food_radius
+                                    hit_inv_rad = inv_food_rad
+                            elif t_ca < wall_t:
+                                r_cone = t_ca * half_pixel_tan
+                                r_sum = food_radius + r_cone
+                                if d_sq < (r_sum * r_sum):
+                                    d_perp = math.sqrt(max(0.0, d_sq))
+                                    edge_taper = max(0.0, 1.0 - ((d_perp - food_radius) / max(1e-4, r_cone)))
+                                    cov = math.sqrt(min(1.0, (2.0 * food_radius) / max(food_radius, r_cone)) * edge_taper)
+                                    if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
+                                        sub_hit_type = 3
+                                        sub_cov = cov
+                                        sub_t = t_ca
+                else:
+                    for f in range(num_foods):
+                        if f < 64:
+                            if ((vis_food_mask >> np.uint64(f)) & np.uint64(1)) == np.uint64(0):
+                                continue
+                        elif not foods_active[f]:
+                            continue
+                        lx = foods_x[f] - worm_x
+                        ly = foods_y[f] - worm_y
+                        t_ca = (lx * dir_x) + (ly * dir_y) + (lz_food * dir_z)
+                        if t_ca > 0.0:
+                            d_sq = (lx * lx + ly * ly + lz_food * lz_food) - (t_ca * t_ca)
+                            if d_sq <= food_rad_sq:
+                                t_hc = math.sqrt(max(0.0, food_rad_sq - d_sq))
+                                t_0 = t_ca - t_hc
+                                if 0.0 < t_0 < min_t:
+                                    min_t = t_0
+                                    hit_type = 3
+                                    hit_idx = f
+                                    center_x = foods_x[f]
+                                    center_y = foods_y[f]
+                                    center_z = food_radius
+                                    hit_inv_rad = inv_food_rad
+                            elif t_ca < wall_t:
+                                r_cone = t_ca * half_pixel_tan
+                                r_sum = food_radius + r_cone
+                                if d_sq < (r_sum * r_sum):
+                                    d_perp = math.sqrt(max(0.0, d_sq))
+                                    edge_taper = max(0.0, 1.0 - ((d_perp - food_radius) / max(1e-4, r_cone)))
+                                    cov = math.sqrt(min(1.0, (2.0 * food_radius) / max(food_radius, r_cone)) * edge_taper)
+                                    if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
+                                        sub_hit_type = 3
+                                        sub_cov = cov
+                                        sub_t = t_ca
 
             # --- D. BIRD SPHERE INTERSECTION (Sky Level: Z = 35.0 cruising, 12.0 diving) ---
-            for b in range(num_birds):
-                if birds_active[b]:
-                    bird_z = 35.0
-                    if birds_state is not None:
-                        if b < len(birds_state) and birds_state[b] == 2:
-                            bird_z = 12.0
-
-                    lx = birds_x[b] - worm_x
-                    ly = birds_y[b] - worm_y
-                    lz = bird_z - camera_z
-
-                    t_ca = (lx * dir_x) + (ly * dir_y) + (lz * dir_z)
-                    if t_ca > 0.0:
-                        d_sq = (lx * lx + ly * ly + lz * lz) - (t_ca * t_ca)
-                        if d_sq <= bird_rad_sq:
-                            t_hc = math.sqrt(max(0.0, bird_rad_sq - d_sq))
-                            t_0 = t_ca - t_hc
-                            if 0.0 < t_0 < min_t:
-                                min_t = t_0
-                                hit_type = 4
-                                hit_idx = b
-                                center_x = birds_x[b]
-                                center_y = birds_y[b]
-                                center_z = bird_z
-                                hit_inv_rad = 1.0 / max(1e-4, bird_radius)
-                        elif t_ca < wall_t:
-                            r_cone = t_ca * half_pixel_tan
-                            r_sum = bird_radius + r_cone
-                            if d_sq < (r_sum * r_sum):
-                                d_perp = math.sqrt(max(0.0, d_sq))
-                                edge_taper = max(0.0, 1.0 - ((d_perp - bird_radius) / max(1e-4, r_cone)))
-                                cov = math.sqrt(min(1.0, (2.0 * bird_radius) / max(bird_radius, r_cone)) * edge_taper)
-                                if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
-                                    sub_hit_type = 4
-                                    sub_cov = cov
-                                    sub_t = t_ca
-                                    sub_cx = birds_x[b]
-                                    sub_cy = birds_y[b]
-                                    sub_cz = bird_z
-
-            # --- E. BOT SPHERE INTERSECTION (Organism Level: Z = bot_radius) ---
-            if bots_active is not None and bots_x is not None and bots_y is not None:
-                for k in range(num_bots):
-                    if bots_active[k]:
-                        lx = bots_x[k] - worm_x
-                        ly = bots_y[k] - worm_y
-                        lz = bot_radius - camera_z
-
+            if check_birds:
+                if not has_bird_overflow:
+                    for b in range(vis_bird_min, vis_bird_max + 1):
+                        if ((vis_bird_mask >> np.uint64(b)) & np.uint64(1)) == np.uint64(0):
+                            continue
+                        bird_z = 35.0
+                        if birds_state is not None:
+                            if b < len(birds_state) and birds_state[b] == 2:
+                                bird_z = 12.0
+                        lx = birds_x[b] - worm_x
+                        ly = birds_y[b] - worm_y
+                        lz = bird_z - camera_z
                         t_ca = (lx * dir_x) + (ly * dir_y) + (lz * dir_z)
                         if t_ca > 0.0:
                             d_sq = (lx * lx + ly * ly + lz * lz) - (t_ca * t_ca)
+                            if d_sq <= bird_rad_sq:
+                                t_hc = math.sqrt(max(0.0, bird_rad_sq - d_sq))
+                                t_0 = t_ca - t_hc
+                                if 0.0 < t_0 < min_t:
+                                    min_t = t_0
+                                    hit_type = 4
+                                    hit_idx = b
+                                    center_x = birds_x[b]
+                                    center_y = birds_y[b]
+                                    center_z = bird_z
+                                    hit_inv_rad = inv_bird_rad
+                            elif t_ca < wall_t:
+                                r_cone = t_ca * half_pixel_tan
+                                r_sum = bird_radius + r_cone
+                                if d_sq < (r_sum * r_sum):
+                                    d_perp = math.sqrt(max(0.0, d_sq))
+                                    edge_taper = max(0.0, 1.0 - ((d_perp - bird_radius) / max(1e-4, r_cone)))
+                                    cov = math.sqrt(min(1.0, (2.0 * bird_radius) / max(bird_radius, r_cone)) * edge_taper)
+                                    if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
+                                        sub_hit_type = 4
+                                        sub_cov = cov
+                                        sub_t = t_ca
+                else:
+                    for b in range(num_birds):
+                        if b < 64:
+                            if ((vis_bird_mask >> np.uint64(b)) & np.uint64(1)) == np.uint64(0):
+                                continue
+                        elif not birds_active[b]:
+                            continue
+                        bird_z = 35.0
+                        if birds_state is not None:
+                            if b < len(birds_state) and birds_state[b] == 2:
+                                bird_z = 12.0
+                        lx = birds_x[b] - worm_x
+                        ly = birds_y[b] - worm_y
+                        lz = bird_z - camera_z
+                        t_ca = (lx * dir_x) + (ly * dir_y) + (lz * dir_z)
+                        if t_ca > 0.0:
+                            d_sq = (lx * lx + ly * ly + lz * lz) - (t_ca * t_ca)
+                            if d_sq <= bird_rad_sq:
+                                t_hc = math.sqrt(max(0.0, bird_rad_sq - d_sq))
+                                t_0 = t_ca - t_hc
+                                if 0.0 < t_0 < min_t:
+                                    min_t = t_0
+                                    hit_type = 4
+                                    hit_idx = b
+                                    center_x = birds_x[b]
+                                    center_y = birds_y[b]
+                                    center_z = bird_z
+                                    hit_inv_rad = inv_bird_rad
+                            elif t_ca < wall_t:
+                                r_cone = t_ca * half_pixel_tan
+                                r_sum = bird_radius + r_cone
+                                if d_sq < (r_sum * r_sum):
+                                    d_perp = math.sqrt(max(0.0, d_sq))
+                                    edge_taper = max(0.0, 1.0 - ((d_perp - bird_radius) / max(1e-4, r_cone)))
+                                    cov = math.sqrt(min(1.0, (2.0 * bird_radius) / max(bird_radius, r_cone)) * edge_taper)
+                                    if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
+                                        sub_hit_type = 4
+                                        sub_cov = cov
+                                        sub_t = t_ca
+
+            # --- E. BOT SPHERE INTERSECTION (Organism Level: Z = bot_radius) ---
+            if check_bots and bots_active is not None and bots_x is not None and bots_y is not None:
+                if not has_bot_overflow:
+                    for k in range(vis_bot_min, vis_bot_max + 1):
+                        if ((vis_bot_mask >> np.uint64(k)) & np.uint64(1)) == np.uint64(0):
+                            continue
+                        lx = bots_x[k] - worm_x
+                        ly = bots_y[k] - worm_y
+                        t_ca = (lx * dir_x) + (ly * dir_y) + (lz_bot * dir_z)
+                        if t_ca > 0.0:
+                            d_sq = (lx * lx + ly * ly + lz_bot * lz_bot) - (t_ca * t_ca)
                             if d_sq <= bot_rad_sq:
                                 t_hc = math.sqrt(max(0.0, bot_rad_sq - d_sq))
                                 t_0 = t_ca - t_hc
@@ -366,7 +555,7 @@ def calculate_retinotopic_vision(
                                     center_x = bots_x[k]
                                     center_y = bots_y[k]
                                     center_z = bot_radius
-                                    hit_inv_rad = 1.0 / max(1e-4, bot_radius)
+                                    hit_inv_rad = inv_bot_rad
                             elif t_ca < wall_t:
                                 r_cone = t_ca * half_pixel_tan
                                 r_sum = bot_radius + r_cone
@@ -378,9 +567,40 @@ def calculate_retinotopic_vision(
                                         sub_hit_type = 5
                                         sub_cov = cov
                                         sub_t = t_ca
-                                        sub_cx = bots_x[k]
-                                        sub_cy = bots_y[k]
-                                        sub_cz = bot_radius
+                else:
+                    for k in range(num_bots):
+                        if k < 64:
+                            if ((vis_bot_mask >> np.uint64(k)) & np.uint64(1)) == np.uint64(0):
+                                continue
+                        elif not bots_active[k]:
+                            continue
+                        lx = bots_x[k] - worm_x
+                        ly = bots_y[k] - worm_y
+                        t_ca = (lx * dir_x) + (ly * dir_y) + (lz_bot * dir_z)
+                        if t_ca > 0.0:
+                            d_sq = (lx * lx + ly * ly + lz_bot * lz_bot) - (t_ca * t_ca)
+                            if d_sq <= bot_rad_sq:
+                                t_hc = math.sqrt(max(0.0, bot_rad_sq - d_sq))
+                                t_0 = t_ca - t_hc
+                                if 0.0 < t_0 < min_t:
+                                    min_t = t_0
+                                    hit_type = 5
+                                    hit_idx = k
+                                    center_x = bots_x[k]
+                                    center_y = bots_y[k]
+                                    center_z = bot_radius
+                                    hit_inv_rad = inv_bot_rad
+                            elif t_ca < wall_t:
+                                r_cone = t_ca * half_pixel_tan
+                                r_sum = bot_radius + r_cone
+                                if d_sq < (r_sum * r_sum):
+                                    d_perp = math.sqrt(max(0.0, d_sq))
+                                    edge_taper = max(0.0, 1.0 - ((d_perp - bot_radius) / max(1e-4, r_cone)))
+                                    cov = math.sqrt(min(1.0, (2.0 * bot_radius) / max(bot_radius, r_cone)) * edge_taper)
+                                    if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
+                                        sub_hit_type = 5
+                                        sub_cov = cov
+                                        sub_t = t_ca
 
             # 3. Compute Surface Normal, Solar Shadow Ray, and Reflected Luminance
             node_index = start_node_idx + ix + (iy * res_x)
@@ -389,7 +609,7 @@ def calculate_retinotopic_vision(
 
             if hit_type == 0:
                 # Sky dome: dark (0.02) at midnight, bright (1.00) at noon
-                intensity = 0.02 + (0.98 * sun_int)
+                intensity = sky_intensity
             else:
                 # 3D coordinates of the ray intersection point
                 hx = worm_x + (min_t * dir_x)
@@ -436,12 +656,14 @@ def calculate_retinotopic_vision(
                             birds_x, birds_y, birds_active, bird_rad_sq, birds_state,
                             foods_x, foods_y, foods_active, food_radius, food_rad_sq,
                             bots_x, bots_y, bots_active, bot_radius, bot_rad_sq,
-                            hit_type, hit_idx
+                            hit_type, hit_idx,
+                            bird_radius,
+                            active_bird_mask, active_bot_mask, active_food_mask, True
                         )
                         direct_sun = 0.70 * sun_int * shadow_factor * ndotl
 
                 # Composite illumination: Starlight floor + diffuse sky scatter + direct shadowed sunlight
-                light_total = 0.04 + (0.26 * sun_int) + direct_sun
+                light_total = ambient_light + direct_sun
                 intensity = max(0.0, min(1.0, albedo * light_total))
 
             # Composite sub-pixel receptive-field sphere overlap over background (Sky/Ground/Wall)
@@ -456,7 +678,7 @@ def calculate_retinotopic_vision(
                 else:
                     sub_albedo = 0.60
                     sub_direct = 0.45 * sun_int
-                sub_lum = max(0.0, min(1.0, sub_albedo * (0.04 + (0.26 * sun_int) + sub_direct)))
+                sub_lum = max(0.0, min(1.0, sub_albedo * (ambient_light + sub_direct)))
                 intensity = max(0.0, min(1.0, ((1.0 - sub_cov) * intensity) + (sub_cov * sub_lum)))
 
             inputs[node_index] = intensity

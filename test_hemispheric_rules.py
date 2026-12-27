@@ -18,7 +18,7 @@ from core.curriculum import Curriculum
 from core.physiology_engine import brain_step
 from systems.simulator import WormEnvironment
 
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v10.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
 
 
 def _make_hemispheric_blueprint(overrides=None):
@@ -67,7 +67,7 @@ def test_phase1_hemispheric_masks_and_bilateral_mirroring():
             f"Inhibitory count asymmetry between {dl} and {dr} despite bilateral_mirror=True!"
         )
 
-    for mid_dom in ("INTERO", "SOMA1", "PULSE", "OUT_M"):
+    for mid_dom in ("HYPOTHALAMUS", "NEUROENDOCRINE", "SOMA1", "PULSE", "OUT_M"):
         assert bp.domain_hemisphere[bp.domain_name_to_idx[mid_dom]] == 0
 
     # Verify splenial vertical-meridian seam covers ONLY px in {6,7} on L and {0,1} on R
@@ -84,10 +84,10 @@ def test_phase1_hemispheric_masks_and_bilateral_mirroring():
 
 def test_phase1_allometric_commissural_detour():
     """Verify Rule 1 virtual commissural detour (+4.0 general L<->R, +1.0 splenial seam)."""
-    bp_v10 = OrganismBlueprint(V10_PATH)
-    bp_hemi = _make_hemispheric_blueprint()
+    bp_no_hemi = _make_hemispheric_blueprint({"hemispheric_split_rules": False})
+    bp_hemi = _make_hemispheric_blueprint({"hemispheric_split_rules": True})
 
-    d10 = bp_v10.distance_buffer.reshape((bp_v10.num_neurons, bp_v10.num_neurons))
+    d10 = bp_no_hemi.distance_buffer.reshape((bp_no_hemi.num_neurons, bp_no_hemi.num_neurons))
     dh = bp_hemi.distance_buffer.reshape((bp_hemi.num_neurons, bp_hemi.num_neurons))
 
     # General cross-midline pair: OLFACTORY_L <-> OLFACTORY_R
@@ -126,7 +126,7 @@ def test_phase1_tau_callosum_deterministic_ring_buffer():
 
     src_olf_l = [n for n in bp.named_domains["OLFACTORY_L"] if bp.node_signs[n] > 0 and not bp.protected_nodes_mask[n]][0]
     tgt_olf_l = [n for n in bp.named_domains["OLFACTORY_L"] if n != src_olf_l and not bp.protected_nodes_mask[n]][0]
-    tgt_mid = [n for n in bp.named_domains["INTERO"] if not bp.protected_nodes_mask[n]][0]
+    tgt_mid = [n for n in bp.named_domains["HYPOTHALAMUS"] if not bp.protected_nodes_mask[n]][0]
     # Legal anterior-commissure cross-midline target (inhibitory neuron, respected by Robo3.2 exc<->exc ratchet)
     tgt_olf_r = [n for n in bp.named_domains["OLFACTORY_R"] if bp.node_signs[n] < 0 and not bp.protected_nodes_mask[n]][0]
 

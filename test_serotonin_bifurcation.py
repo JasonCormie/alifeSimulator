@@ -22,7 +22,7 @@ from core.physiology_engine import brain_step, compile_sparse_matrices_numba
 from systems.simulator import WormEnvironment
 
 
-def _make_env(species_file="species_org_v10.json", tier_idx=5):
+def _make_env(species_file="species_org_v11.json", tier_idx=5):
     bp = OrganismBlueprint(species_file)
     cm = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint()
@@ -88,7 +88,7 @@ def test_1_genome_bounds_and_backward_compatibility():
     print("\n=================================================================")
     print("🧪 1. 26-GENE PHYSIO_DNA BOUNDS & LEGACY CHECKPOINT COMPATIBILITY")
     print("=================================================================")
-    bp = OrganismBlueprint("species_org_v10.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     labels = bp.get_physio_labels()
     assert len(bp.physio_start) >= 26, f"Expected >= 26 physio genes, got {len(bp.physio_start)}"
     assert len(labels) == len(bp.physio_start), f"Expected {len(bp.physio_start)} physio labels, got {len(labels)}"
@@ -97,7 +97,7 @@ def test_1_genome_bounds_and_backward_compatibility():
     assert np.isclose(bp.physio_min[25], 0.20) and np.isclose(bp.physio_max[25], 2.50)
     assert np.isclose(bp.physio_start[24], 1.00) and np.isclose(bp.physio_start[25], 1.00)
 
-    _, _, worm = _make_env("species_org_v10.json", tier_idx=4)
+    _, _, worm = _make_env("species_org_v11.json", tier_idx=4)
     # Legacy 20-gene, 24-gene, and zero-padded 32-element physio_dna arrays
     dna_20 = bp.physio_start[:20].copy()
     dna_24 = bp.physio_start[:24].copy()
@@ -114,9 +114,9 @@ def test_2_heterodimer_uncoupling_and_crisis_motor_release():
     print("\n=================================================================")
     print("🧪 2. HETERODIMER ALLOSTERIC UNCOUPLING & MOTOR CRISIS ESCAPE")
     print("=================================================================")
-    bp, _, worm_mod = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_crisis = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_high1a = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_mod = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_crisis = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_high1a = _make_env("species_org_v11.json", tier_idx=4)
 
     motor_idx = bp.idx_out_l_1
     assert motor_idx >= 0
@@ -156,9 +156,9 @@ def test_3_subcellular_polarity_and_regional_gradient():
     print("\n=================================================================")
     print("🧪 3. SUBCELLULAR AIS VS. APICAL GAIN & REGIONAL DENSITY GRADIENT")
     print("=================================================================")
-    bp, _, worm_zero = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_1a = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_2a = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_zero = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_1a = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_2a = _make_env("species_org_v11.json", tier_idx=4)
 
     # Pick an excitatory presynaptic node and a visual/tectal postsynaptic node (b_type 6 or 7)
     vis_targets = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 7 and worm_zero.allowed_node_mask[i]]
@@ -215,8 +215,8 @@ def test_4_amygdala_bla_5ht1b_filter_and_threat_moderation():
     print("\n=================================================================")
     print("🧪 4. BLA PRESYNAPTIC 5-HT1B FILTER (~55%) & THREAT MODERATION")
     print("=================================================================")
-    bp, _, worm_no5ht = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_hi5ht = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_no5ht = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_hi5ht = _make_env("species_org_v11.json", tier_idx=4)
 
     bla = bp.idx_amygdala_bla
     assert bla >= 0
@@ -252,8 +252,8 @@ def test_4_amygdala_bla_5ht1b_filter_and_threat_moderation():
     )
 
     # Verify Fisher et al. Section 2.5 fear GABA moderation under CeA threat
-    _, _, worm_panic = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_resilient = _make_env("species_org_v10.json", tier_idx=4)
+    _, _, worm_panic = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_resilient = _make_env("species_org_v11.json", tier_idx=4)
     for w, s_val in ((worm_panic, 0.0), (worm_resilient, 1.50)):
         w.serotonin.fill(s_val)
         w.ambient_gaba.fill(0.0)
@@ -275,8 +275,8 @@ def test_5_tripartite_astrocyte_ip3_lactate_dserine_and_s100b_eaat2():
     print("\n=================================================================")
     print("🧪 5. TRIPARTITE GLIAL 5-HT2A (IP3/LACTATE/D-SERINE) & 5-HT1A (S100B/EAAT2)")
     print("=================================================================")
-    bp, _, worm_low = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_2a = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_low = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_2a = _make_env("species_org_v11.json", tier_idx=4)
 
     # Pick two non-DG excitatory hidden nodes for postsynaptic STDP coincidence tagging
     cand = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 0 and not bp.protected_nodes_mask[i] and worm_low.allowed_node_mask[i]]
@@ -310,8 +310,8 @@ def test_5_tripartite_astrocyte_ip3_lactate_dserine_and_s100b_eaat2():
     )
 
     # Verify Astrocytic 5-HT1A EAAT2/Nrf2 metabolic waste clearance on non-retinal neurons
-    _, _, worm_waste_0 = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_waste_1a = _make_env("species_org_v10.json", tier_idx=4)
+    _, _, worm_waste_0 = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_waste_1a = _make_env("species_org_v11.json", tier_idx=4)
     worm_waste_0.metabolic_waste[post_j] = 5.0
     worm_waste_1a.metabolic_waste[post_j] = 5.0
     worm_waste_0.serotonin.fill(0.0)
@@ -331,9 +331,9 @@ def test_6_daylight_tag_preservation_rebus_priors_and_drn_feedback():
     print("\n=================================================================")
     print("🧪 6. DAYLIGHT TAG PRESERVATION, REBUS PRIOR RELAXATION & DRN LOOP")
     print("=================================================================")
-    bp, _, worm_calm = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_mod_stress = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_rebus = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_calm = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_mod_stress = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_rebus = _make_env("species_org_v11.json", tier_idx=4)
 
     cand = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 0 and not bp.protected_nodes_mask[i] and worm_calm.allowed_node_mask[i]]
     n_a, n_b, n_c, n_d = cand[0], cand[1], cand[2], cand[3]
@@ -390,8 +390,8 @@ def test_6_daylight_tag_preservation_rebus_priors_and_drn_feedback():
     )
 
     # 4. Cortical 5-HT2A -> DRN GABA feedback accelerates supra-tonic 5-HT clearance when Gene 25 is high
-    _, _, worm_low2a = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_hi2a = _make_env("species_org_v10.json", tier_idx=4)
+    _, _, worm_low2a = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_hi2a = _make_env("species_org_v11.json", tier_idx=4)
     worm_low2a.physio_dna[25] = 0.25
     worm_hi2a.physio_dna[25] = 2.40
     worm_low2a.circadian_phase[0] = np.pi * 0.5
@@ -405,7 +405,7 @@ def test_6_daylight_tag_preservation_rebus_priors_and_drn_feedback():
     )
 
     # 5. Verify legacy simulator 2.0 clamp is gone: acute pain_signal in WormEnvironment exceeds 2.0!
-    _, _, worm_live = _make_env("species_org_v10.json", tier_idx=4)
+    _, _, worm_live = _make_env("species_org_v11.json", tier_idx=4)
     worm_live.serotonin.fill(1.60)
     worm_live.lhb_state[2] = 0.0  # Zero agency (inescapable acute trauma)
     worm_live.inputs[bp.idx_pain_int] = 1.0

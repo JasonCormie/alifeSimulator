@@ -482,7 +482,9 @@ def calculate_olfactory_signals(
     wy = (wind_y / wind_mag) if has_wind else 0.0
     wind_cap = min(1.0, wind_mag) if has_wind else 0.0
 
-    raw_smell = np.zeros(num_sensors, dtype=np.float64)
+    use_scalar_smell = (num_sensors <= 8)
+    rs0 = rs1 = rs2 = rs3 = rs4 = rs5 = rs6 = rs7 = 0.0
+    raw_smell = np.empty(0 if use_scalar_smell else num_sensors, dtype=np.float64)
     if raw_out is not None:
         for s in range(len(raw_out)):
             raw_out[s] = 0.0
@@ -504,11 +506,11 @@ def calculate_olfactory_signals(
             if targets_active[t]:
                 dx = targets_x[t] - nostril_x
                 dy = targets_y[t] - nostril_y
-                dist = math.sqrt(dx**2 + dy**2)
-                if dist < 0.0001:
-                    dist = 0.0001
-
-                if dist < 400.0:
+                dist_sq = (dx * dx) + (dy * dy)
+                if dist_sq < 160000.0:
+                    dist = math.sqrt(dist_sq)
+                    if dist < 0.0001:
+                        dist = 0.0001
                     base_intensity = 1.0 / (1.0 + (dist / max(1.0, smell_falloff)))
 
                     if has_wind and dist > 110.0:
@@ -535,7 +537,17 @@ def calculate_olfactory_signals(
 
                     s_sum += (base_intensity * directional_mult)
 
-        raw_smell[s] = s_sum
+        if use_scalar_smell:
+            if s == 0: rs0 = s_sum
+            elif s == 1: rs1 = s_sum
+            elif s == 2: rs2 = s_sum
+            elif s == 3: rs3 = s_sum
+            elif s == 4: rs4 = s_sum
+            elif s == 5: rs5 = s_sum
+            elif s == 6: rs6 = s_sum
+            else: rs7 = s_sum
+        else:
+            raw_smell[s] = s_sum
         if raw_out is not None and s < len(raw_out):
             raw_out[s] = s_sum
         total_raw += s_sum
@@ -556,7 +568,18 @@ def calculate_olfactory_signals(
     for s in range(num_sensors):
         node_idx = sensor_nodes[s]
         if 0 <= node_idx < len(inputs):
-            rel_contrast = (raw_smell[s] - mean_smell) / mean_smell
+            if use_scalar_smell:
+                if s == 0: rs_val = rs0
+                elif s == 1: rs_val = rs1
+                elif s == 2: rs_val = rs2
+                elif s == 3: rs_val = rs3
+                elif s == 4: rs_val = rs4
+                elif s == 5: rs_val = rs5
+                elif s == 6: rs_val = rs6
+                else: rs_val = rs7
+            else:
+                rs_val = raw_smell[s]
+            rel_contrast = (rs_val - mean_smell) / mean_smell
             val = v_amb * (1.0 + (1.5 * rel_contrast))
             if val < 0.0:
                 val = 0.0

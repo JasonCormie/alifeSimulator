@@ -13,7 +13,7 @@ from core.curriculum import Curriculum
 # ==========================================================
 parser = argparse.ArgumentParser(description="DNA Forensics & Microservice Lab")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to inspect.")
-parser.add_argument('--species', type=str, default="species_org_v7_3.json", help="Path to species JSON blueprint.")
+parser.add_argument('--species', type=str, default="species_org_v11.json", help="Path to species JSON blueprint.")
 parser.add_argument('--file', type=str, default="", help="Optional explicit path to .npz champion file.")
 parser.add_argument('--seed', type=int, default=None, help="Optional lineage seed override.")
 args = parser.parse_args()
@@ -34,11 +34,29 @@ BIOPHYSICS_NAMES = {
     9: "LHB_ANTIREWARD",
     10: "UBC_GRANULE_BASIS",
     11: "PURKINJE_DUAL_SPIKE",
-    12: "DCN_VESTIBULAR_COMP"
+    12: "DCN_VESTIBULAR_COMP",
+    13: "RENSHAW_INTERNEURON"
 }
 
-def get_node_partition(node_id, partitions):
+def _build_node_partition_map(blueprint, partitions):
+    """Maps every node index to its assigned microservice partition (supports domain-list v11 and legacy node-range schemas)."""
+    mapping = {}
+    for name, cfg in partitions.items():
+        if "domains" in cfg:
+            for d_name in cfg["domains"]:
+                for n_idx in blueprint.named_domains.get(d_name, ()):
+                    mapping[int(n_idx)] = name
+        elif "nodes" in cfg:
+            n_range = cfg["nodes"]
+            if len(n_range) >= 2:
+                for n_idx in range(int(n_range[0]), int(n_range[1]) + 1):
+                    mapping[int(n_idx)] = name
+    return mapping
+
+def get_node_partition(node_id, partitions, node_part_map=None):
     """Maps a node index to its assigned microservice partition."""
+    if node_part_map is not None:
+        return node_part_map.get(int(node_id), "UNKNOWN")
     for name, bounds in partitions.items():
         n_range = bounds.get("nodes", [-1, -1])
         if n_range[0] <= node_id <= n_range[1]:
@@ -127,6 +145,7 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
             raw_json = json.load(f)
         partitions = raw_json.get("microservice_partitions", {})
         profiles_cfg = raw_json.get("biophysics_profiles", {})
+        node_part_map = _build_node_partition_map(blueprint, partitions)
 
         # Split Structural Matrix from Physiological Genome
         structural_weights = dna[:num_synapses].reshape(num_neurons, num_neurons)
@@ -182,8 +201,8 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
 
         active_srcs, active_dsts = np.nonzero(structural_weights)
         for s, d in zip(active_srcs, active_dsts):
-            s_part = get_node_partition(s, partitions)
-            d_part = get_node_partition(d, partitions)
+            s_part = get_node_partition(s, partitions, node_part_map)
+            d_part = get_node_partition(d, partitions, node_part_map)
             if s_part in part_names and d_part in part_names:
                 s_i = part_names.index(s_part)
                 d_i = part_names.index(d_part)
@@ -191,12 +210,12 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
                 matrix_weights[s_i, d_i] += abs(structural_weights[s, d])
 
         # Print table header
-        header = f"  {'FROM \\ TO':<16} | " + " | ".join([f"{p[:10]:<10}" for p in part_names])
+        header = f"  {'FROM \\ TO':<16} | " + " | ".join([f"{p[:12]:<12}" for p in part_names])
         print(header)
         print("  " + "-" * (len(header) - 2))
 
         for i, src_p in enumerate(part_names):
-            row_vals = [f"{matrix_counts[i, j]:>10,}" for j in range(len(part_names))]
+            row_vals = [f"{matrix_counts[i, j]:>12,}" for j in range(len(part_names))]
             print(f"  {src_p:<16} | " + " | ".join(row_vals))
 
         # Check for backwards feedforward violations
@@ -426,10 +445,10 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
         for d_i, d_nodes in enumerate(blueprint.astrocyte_domains):
             for n_idx in d_nodes:
                 node_to_d[n_idx] = d_i
-        dg_core1 = [idx for idx in dg_nodes if node_to_d[idx] == 6]
-        dg_core2 = [idx for idx in dg_nodes if node_to_d[idx] == 9]
+        dg_mature = [idx for idx in dg_nodes if blueprint.dg_domains_mask[node_to_d[idx]] and not blueprint.abgc_domains_mask[node_to_d[idx]]]
+        dg_abgc = [idx for idx in dg_nodes if blueprint.abgc_domains_mask[node_to_d[idx]]]
         neuro_domain_names = [blueprint.domain_labels[d_i] for d_i in range(len(blueprint.neuro_domains_mask)) if blueprint.neuro_domains_mask[d_i]]
-        print(f"    • Dentate Gyrus Allocation   : {len(dg_nodes)} GCs ({len(dg_core1)} in CORE1 [Mature], {len(dg_core2)} in CORE2 [abGC])")
+        print(f"    • Dentate Gyrus Allocation   : {len(dg_nodes)} GCs ({len(dg_mature)} Mature DG, {len(dg_abgc)} Juvenile abGC)")
         print(f"    • Neurogenesis Domains       : {', '.join(neuro_domain_names)}")
         print()
 
@@ -524,8 +543,8 @@ def inspect(tier_id, species_file, explicit_file, explicit_seed=None):
         connections = []
         for s, d in zip(active_srcs, active_dsts):
             w = structural_weights[s, d]
-            s_part = get_node_partition(s, partitions)
-            d_part = get_node_partition(d, partitions)
+            s_part = get_node_partition(s, partitions, node_part_map)
+            d_part = get_node_partition(d, partitions, node_part_map)
             s_bio = BIOPHYSICS_NAMES.get(b_types[s], "LIF")
             d_bio = BIOPHYSICS_NAMES.get(b_types[d], "LIF")
             s_label = labels.get(s, f"N_{s}")

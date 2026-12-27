@@ -2077,8 +2077,8 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     
     if shm_ctx is not None:
         sensory = shm_ctx.sensory_ring[shm_slot]
-        axon_vis = shm_ctx.axon_vis_ring[shm_slot]
-        axon_cog = shm_ctx.axon_cog_ring[shm_slot]
+        axon_vis = shm_ctx.callosum_l2r_ring[shm_slot]
+        axon_cog = shm_ctx.callosum_r2l_ring[shm_slot]
         egress = shm_ctx.egress_ring[shm_slot]
         
         tick = int(sensory[0])

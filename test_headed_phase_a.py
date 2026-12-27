@@ -13,7 +13,7 @@ from core.curriculum import Curriculum
 import runners.headed as headed
 
 def test_headed_phase_a():
-    bp = OrganismBlueprint("species_org_v10.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     curr = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint()
     dna = np.zeros(bp.dna_length, dtype=np.float64)

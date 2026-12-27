@@ -9,8 +9,6 @@ MAX_FOODS = 64
 MAX_BIRDS = 16
 MAX_OTHER_WORMS = 16
 MAX_MOTORS = 8
-MAX_AXON_VIS = 64        # Legacy single-eye projection nodes
-MAX_AXON_COG = 64        # Legacy cognitive projection nodes
 MAX_HEMI_NODES = 1280    # Full v11 Option A (1168+) connectome signal vector width for callosal / midline rings
 MAX_HEMI_DOMAINS = 64    # Max astrocyte domains for cross-process fibrous syncytium sync
 HEMI_META_STRIDE = 16    # Per-tick lock-free coordination, motor commands & USWS flags
@@ -43,8 +41,6 @@ class OrganismSharedMemory:
         self.client_id = client_id
         self.create = create
         self.name_sensory = f"alife_sensory_shm_{client_id}"
-        self.name_axon_vis = f"alife_axon_vis_shm_{client_id}"
-        self.name_axon_cog = f"alife_axon_cog_shm_{client_id}"
         self.name_egress = f"alife_egress_shm_{client_id}"
         # Hemispheric split v11 ring segments (HEMISPHERE_L <-> HEMISPHERE_R <-> MIDLINE_HUB)
         self.name_callosum_l2r = f"alife_callosum_l2r_shm_{client_id}"
@@ -54,8 +50,6 @@ class OrganismSharedMemory:
         self.name_sync_meta = f"alife_sync_meta_shm_{client_id}"
 
         self.sensory_bytes = RING_BUFFER_DEPTH * SENSORY_BUFFER_STRIDE * 8
-        self.axon_vis_bytes = RING_BUFFER_DEPTH * MAX_AXON_VIS * 8
-        self.axon_cog_bytes = RING_BUFFER_DEPTH * MAX_AXON_COG * 8
         self.egress_bytes = RING_BUFFER_DEPTH * EGRESS_BUFFER_STRIDE * 8
         self.callosum_bytes = RING_BUFFER_DEPTH * MAX_HEMI_NODES * 8
         self.hemi_meta_bytes = RING_BUFFER_DEPTH * HEMI_META_STRIDE * 8
@@ -63,8 +57,6 @@ class OrganismSharedMemory:
 
         if create:
             self.shm_sensory = shared_memory.SharedMemory(create=True, size=self.sensory_bytes, name=self.name_sensory)
-            self.shm_axon_vis = shared_memory.SharedMemory(create=True, size=self.axon_vis_bytes, name=self.name_axon_vis)
-            self.shm_axon_cog = shared_memory.SharedMemory(create=True, size=self.axon_cog_bytes, name=self.name_axon_cog)
             self.shm_egress = shared_memory.SharedMemory(create=True, size=self.egress_bytes, name=self.name_egress)
             self.shm_callosum_l2r = shared_memory.SharedMemory(create=True, size=self.callosum_bytes, name=self.name_callosum_l2r)
             self.shm_callosum_r2l = shared_memory.SharedMemory(create=True, size=self.callosum_bytes, name=self.name_callosum_r2l)
@@ -73,8 +65,6 @@ class OrganismSharedMemory:
             self.shm_sync_meta = shared_memory.SharedMemory(create=True, size=self.sync_meta_bytes, name=self.name_sync_meta)
         else:
             self.shm_sensory = shared_memory.SharedMemory(name=self.name_sensory)
-            self.shm_axon_vis = shared_memory.SharedMemory(name=self.name_axon_vis)
-            self.shm_axon_cog = shared_memory.SharedMemory(name=self.name_axon_cog)
             self.shm_egress = shared_memory.SharedMemory(name=self.name_egress)
             self.shm_callosum_l2r = shared_memory.SharedMemory(name=self.name_callosum_l2r)
             self.shm_callosum_r2l = shared_memory.SharedMemory(name=self.name_callosum_r2l)
@@ -88,8 +78,6 @@ class OrganismSharedMemory:
 
         # Map 1D and 2D ndarray views with zero copies
         self.sensory_ring = np.ndarray((RING_BUFFER_DEPTH, SENSORY_BUFFER_STRIDE), dtype=np.float64, buffer=self.shm_sensory.buf)
-        self.axon_vis_ring = np.ndarray((RING_BUFFER_DEPTH, MAX_AXON_VIS), dtype=np.float64, buffer=self.shm_axon_vis.buf)
-        self.axon_cog_ring = np.ndarray((RING_BUFFER_DEPTH, MAX_AXON_COG), dtype=np.float64, buffer=self.shm_axon_cog.buf)
         self.egress_ring = np.ndarray((RING_BUFFER_DEPTH, EGRESS_BUFFER_STRIDE), dtype=np.float64, buffer=self.shm_egress.buf)
         self.callosum_l2r_ring = np.ndarray((RING_BUFFER_DEPTH, MAX_HEMI_NODES), dtype=np.float64, buffer=self.shm_callosum_l2r.buf)
         self.callosum_r2l_ring = np.ndarray((RING_BUFFER_DEPTH, MAX_HEMI_NODES), dtype=np.float64, buffer=self.shm_callosum_r2l.buf)
@@ -99,8 +87,6 @@ class OrganismSharedMemory:
 
         if create:
             self.sensory_ring.fill(0.0)
-            self.axon_vis_ring.fill(0.0)
-            self.axon_cog_ring.fill(0.0)
             self.egress_ring.fill(0.0)
             self.callosum_l2r_ring.fill(0.0)
             self.callosum_r2l_ring.fill(0.0)
@@ -110,7 +96,7 @@ class OrganismSharedMemory:
 
     def _all_shms(self):
         return (
-            self.shm_sensory, self.shm_axon_vis, self.shm_axon_cog, self.shm_egress,
+            self.shm_sensory, self.shm_egress,
             self.shm_callosum_l2r, self.shm_callosum_r2l, self.shm_midline_sig,
             self.shm_hemi_meta, self.shm_sync_meta,
         )

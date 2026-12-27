@@ -19,6 +19,7 @@ from core.physics_engine import (
     calculate_olfactory_signals,
     calculate_thermal_sensors
 )
+from core.vision_engine import calculate_retinotopic_vision
 from core.genetics import mutate_dna
 from core.curriculum import Curriculum
 from models.organism import OrganismBlueprint
@@ -36,7 +37,7 @@ def main():
     parser = argparse.ArgumentParser(description="Autonomous MMO Biological Client")
     parser.add_argument('--id', type=int, default=1, help="Client entity ID.")
     parser.add_argument('--dna', type=str, default="champions/tier_0_best.npz", help="Path to champion DNA npz.")
-    parser.add_argument('--schema', type=str, default="species_org_v1.json", help="Path to species JSON schema.")
+    parser.add_argument('--schema', type=str, default="species_org_v11.json", help="Path to species JSON schema.")
     parser.add_argument('--server', type=str, default=SERVER_IP, help="Server IP address.")
     parser.add_argument('--port', type=int, default=SERVER_PORT, help="Server UDP port.")
     parser.add_argument('--tier', type=int, default=0, help="Curriculum Tier.")
@@ -84,13 +85,29 @@ def main():
     domain_potassium = np.full(num_domains, 4.0, dtype=np.float64)
     domain_lactate = np.full(num_domains, 1.5, dtype=np.float64)
     domain_ip3 = np.zeros(num_domains, dtype=np.float64)
+    domain_d_serine = np.full(num_domains, 0.35, dtype=np.float64)
+    domain_glycine = np.full(num_domains, 0.20, dtype=np.float64)
+    oxytocin = np.zeros(num_domains, dtype=np.float64)
+    oxt_metabolite = np.zeros(num_domains, dtype=np.float64)
+    ecb_2ag = np.zeros(num_neurons, dtype=np.float64)
+    lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
+    cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    iprgc_melanopsin = np.zeros(2, dtype=np.float64)
+    lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    cx43_state = np.zeros((num_domains, 4), dtype=np.float64)
+    cx43_state[:, 0] = 0.75
+    dopegal = np.full(num_domains, 1.4, dtype=np.float64)
+    signal_history = np.zeros((4, num_neurons), dtype=np.float64)
+    gaba_b_clamp = np.zeros(num_neurons, dtype=np.float64)
+    syncytium_weights = blueprint.syncytium_init_weights.copy() if hasattr(blueprint, "syncytium_init_weights") else blueprint.syncytium_adjacency.astype(np.float64).copy()
+    domain_activity = np.zeros(num_domains, dtype=np.float64)
     melatonin = np.zeros(1, dtype=np.float64)
-    coma_counter = np.zeros(1, dtype=np.int64)
+    coma_counter = np.zeros(2, dtype=np.int64)
     refractory_timers = np.zeros(num_neurons, dtype=np.float64)
     signals = np.zeros(num_neurons, dtype=np.float64)
     adenosine_pool = np.zeros(num_domains, dtype=np.float64)
     metabolic_waste = np.zeros(num_neurons, dtype=np.float64)
-    vlpo_state = np.zeros(1, dtype=np.int32)
+    vlpo_state = np.zeros(5, dtype=np.int32)
     stomach = np.array([1000.0], dtype=np.float64)
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
@@ -101,17 +118,26 @@ def main():
     nitric_oxide = np.zeros(num_neurons, dtype=np.float64)
     circadian_phase = np.zeros(1, dtype=np.float64)
     # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
-    rem_ach = np.zeros(1, dtype=np.float64)
+    rem_ach = np.array([0.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
     satiety_cck = np.zeros(1, dtype=np.float64)
     satiety_leptin = np.full(1, 0.5, dtype=np.float64)
     satiety_ghrelin = np.zeros(1, dtype=np.float64)
     a1_receptors = np.zeros(num_domains, dtype=np.float64)
+    brain_scratch_nf = np.zeros((7, num_neurons), dtype=np.float64)
+    brain_scratch_nb = np.zeros((1, num_neurons), dtype=np.bool_)
+    brain_scratch_df = np.zeros((18, num_domains), dtype=np.float64)
+    brain_scratch_di = np.zeros((5, num_domains), dtype=np.int32)
+    brain_scratch_db = np.zeros((11, num_domains), dtype=np.bool_)
 
     resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
     resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
     allowed_node_mask = np.zeros(num_neurons, dtype=np.bool_)
     allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(args.tier)
     allowed_node_mask[allowed_nodes] = True
+    dom_active_sync = np.array(
+        [any(allowed_node_mask[blueprint.astrocyte_domains[d]]) if d < len(blueprint.astrocyte_domains) else False for d in range(num_domains)],
+        dtype=np.bool_
+    )
     tier_mask_2d = np.outer(allowed_node_mask, allowed_node_mask)
     flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
 
@@ -166,7 +192,30 @@ def main():
         getattr(blueprint, 'visual_domains_mask', None),
         getattr(blueprint, 'abgc_domains_mask', None),
         getattr(blueprint, 'dg_domains_mask', None),
-        getattr(blueprint, 'idx_bite', -1)
+        getattr(blueprint, 'idx_bite', -1),
+        ecb_2ag, domain_ip3, domain_lactate,
+        blueprint.idx_lhb_lateral, blueprint.idx_lhb_medial, lhb_state,
+        domain_potassium, blueprint.idx_amygdala_bla, domain_d_serine, domain_glycine,
+        cb_state,
+        blueprint.idx_io_climbing_l, blueprint.idx_io_climbing_r,
+        blueprint.idx_vestib_proprio_l, blueprint.idx_vestib_proprio_r,
+        getattr(blueprint, 'aldoc_domains_mask', None),
+        getattr(blueprint, 'cerebellar_domains_mask', None),
+        oxytocin, oxt_metabolite, blueprint.idx_oxytocin_pvn,
+        getattr(blueprint, 'idx_smell_bots_l', -1),
+        getattr(blueprint, 'idx_smell_bots_r', -1),
+        blueprint.idx_touch_l, blueprint.idx_touch_r,
+        iprgc_melanopsin, 1.0, lc_state, cx43_state, dopegal,
+        blueprint.node_hemisphere, blueprint.domain_hemisphere,
+        signal_history, blueprint.splenial_seam_mask,
+        blueprint.tau_callosum, blueprint.tau_callosum_fast,
+        gaba_b_clamp,
+        blueprint.idx_amygdala_bla_r, blueprint.idx_amygdala_cea_r,
+        blueprint.idx_lhb_lateral_r, blueprint.idx_lhb_medial_r,
+        getattr(blueprint, 'spinal_domain_mask', None),
+        scratch_nf=brain_scratch_nf, scratch_nb=brain_scratch_nb,
+        scratch_df=brain_scratch_df, scratch_di=brain_scratch_di,
+        scratch_db=brain_scratch_db
     )
     print("✅ Local Numba matrix compiled. Ready to stream!")
 
@@ -197,11 +246,29 @@ def main():
         neuron_fatigue.fill(0.0)
         synaptic_tags.fill(0.0)
         nitric_oxide.fill(0.0)
+        ecb_2ag.fill(0.0)
+        domain_d_serine.fill(0.35)
+        domain_glycine.fill(0.20)
+        domain_potassium.fill(4.0)
+        domain_lactate.fill(1.5)
+        domain_ip3.fill(0.0)
+        oxytocin.fill(0.0)
+        oxt_metabolite.fill(0.0)
+        lhb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0]
+        cb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+        iprgc_melanopsin.fill(0.0)
+        lc_state[:] = [0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        cx43_state.fill(0.0)
+        cx43_state[:, 0] = 0.75
+        dopegal.fill(1.4)
+        signal_history.fill(0.0)
+        gaba_b_clamp.fill(0.0)
+        rem_ach[:] = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
 
         stomach[0] = 1000.0
         neuron_health.fill(1.0)
-        coma_counter[0] = 0
-        vlpo_state[0] = 0
+        coma_counter.fill(0)
+        vlpo_state.fill(0)
 
     session_token = 0
     client_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -323,24 +390,22 @@ def main():
 
                         calculate_thermal_sensors(ambient_temp, inputs, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices)
 
-                        dx = sun_x - w_x
-                        dy = sun_y - w_y
-                        distance_to_sun = math.sqrt(dx**2 + dy**2)
-                        light_power = max(0.0, 1.0 - (distance_to_sun / 600.0)) * sun_intensity
-
-                        if light_power > 0.0:
-                            angle_to_sun = math.atan2(dy, dx)
-                            rel_angle = (angle_to_sun - w_angle + math.pi) % (2.0 * math.pi) - math.pi
-                            l_val = light_power * max(0.0, math.cos(rel_angle - (math.pi / 4.0)))
-                            r_val = light_power * max(0.0, math.cos(rel_angle + (math.pi / 4.0)))
-                            if blueprint.node_biophysics_type[blueprint.idx_eye_l] == 1:
-                                inputs[blueprint.idx_eye_l:blueprint.idx_eye_l + 64] = l_val
-                            else:
-                                inputs[blueprint.idx_eye_l] = l_val
-                            if blueprint.node_biophysics_type[blueprint.idx_eye_r] == 1:
-                                inputs[blueprint.idx_eye_r:blueprint.idx_eye_r + 64] = r_val
-                            else:
-                                inputs[blueprint.idx_eye_r] = r_val
+                        calculate_retinotopic_vision(
+                            w_x, w_y, w_angle, -30.0, 60.0, 8, 8, blueprint.idx_eye_l,
+                            foods_x, foods_y, np.ones(num_foods, dtype=np.bool_), 5.0,
+                            birds_x, birds_y, np.ones(num_birds, dtype=np.bool_), 8.0,
+                            900.0, 800.0, inputs, sun_x, sun_y, sun_intensity,
+                            np.zeros(num_birds, dtype=np.uint32),
+                            other_worms_x, other_worms_y, np.ones(num_other_worms, dtype=np.bool_), 8.0
+                        )
+                        calculate_retinotopic_vision(
+                            w_x, w_y, w_angle, 30.0, 60.0, 8, 8, blueprint.idx_eye_r,
+                            foods_x, foods_y, np.ones(num_foods, dtype=np.bool_), 5.0,
+                            birds_x, birds_y, np.ones(num_birds, dtype=np.bool_), 8.0,
+                            900.0, 800.0, inputs, sun_x, sun_y, sun_intensity,
+                            np.zeros(num_birds, dtype=np.uint32),
+                            other_worms_x, other_worms_y, np.ones(num_other_worms, dtype=np.bool_), 8.0
+                        )
 
                         inputs[blueprint.idx_touch_l] = 1.0 if touch_l_b else 0.0
                         inputs[blueprint.idx_touch_r] = 1.0 if touch_r_b else 0.0
@@ -430,7 +495,30 @@ def main():
                                 getattr(blueprint, 'visual_domains_mask', None),
                                 getattr(blueprint, 'abgc_domains_mask', None),
                                 getattr(blueprint, 'dg_domains_mask', None),
-                                getattr(blueprint, 'idx_bite', -1)
+                                getattr(blueprint, 'idx_bite', -1),
+                                ecb_2ag, domain_ip3, domain_lactate,
+                                blueprint.idx_lhb_lateral, blueprint.idx_lhb_medial, lhb_state,
+                                domain_potassium, blueprint.idx_amygdala_bla, domain_d_serine, domain_glycine,
+                                cb_state,
+                                blueprint.idx_io_climbing_l, blueprint.idx_io_climbing_r,
+                                blueprint.idx_vestib_proprio_l, blueprint.idx_vestib_proprio_r,
+                                getattr(blueprint, 'aldoc_domains_mask', None),
+                                getattr(blueprint, 'cerebellar_domains_mask', None),
+                                oxytocin, oxt_metabolite, blueprint.idx_oxytocin_pvn,
+                                getattr(blueprint, 'idx_smell_bots_l', -1),
+                                getattr(blueprint, 'idx_smell_bots_r', -1),
+                                blueprint.idx_touch_l, blueprint.idx_touch_r,
+                                iprgc_melanopsin, sun_intensity, lc_state, cx43_state, dopegal,
+                                blueprint.node_hemisphere, blueprint.domain_hemisphere,
+                                signal_history, blueprint.splenial_seam_mask,
+                                blueprint.tau_callosum, blueprint.tau_callosum_fast,
+                                gaba_b_clamp,
+                                blueprint.idx_amygdala_bla_r, blueprint.idx_amygdala_cea_r,
+                                blueprint.idx_lhb_lateral_r, blueprint.idx_lhb_medial_r,
+                                getattr(blueprint, 'spinal_domain_mask', None),
+                                scratch_nf=brain_scratch_nf, scratch_nb=brain_scratch_nb,
+                                scratch_df=brain_scratch_df, scratch_di=brain_scratch_di,
+                                scratch_db=brain_scratch_db
                             )
 
                             # Accumulate neuromuscular Ca2+ twitch-tetanus contractile tension for each motor node (thrusters and OUT_BITE)
@@ -446,6 +534,7 @@ def main():
                             d_nodes = blueprint.astrocyte_domains[d] if d < len(blueprint.astrocyte_domains) else []
                             if len(d_nodes) > 0:
                                 domain_calcium[d] = float(np.mean(calcium[d_nodes]))
+                                domain_activity[d] = float(np.mean(node_traces[d_nodes]))
 
                         syncytium_step(
                             num_domains, blueprint.syncytium_adjacency,
@@ -454,7 +543,10 @@ def main():
                             stomach, blueprint.max_stomach, vlpo_state,
                             6,
                             domain_calcium, blueprint.seizure_threshold,
-                            domain_potassium, domain_lactate, domain_ip3
+                            domain_potassium, domain_lactate, domain_ip3,
+                            domain_d_serine, cx43_state, syncytium_weights,
+                            domain_activity, blueprint.domain_hemisphere,
+                            dom_active_sync
                         )
 
                         # Average motor intents across the 6 temporal integration sub-steps

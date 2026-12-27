@@ -32,13 +32,14 @@ from models.environment import EnvironmentBlueprint
 from systems.simulator import WormEnvironment
 
 def build_test_blueprint():
-    """Builds a test blueprint using species_org_v8.json with configured SC profiles."""
-    bp_v8 = OrganismBlueprint("species_org_v8.json")
+    """Builds a test blueprint using species_org_v11.json with configured SC profiles."""
+    bp_v8 = OrganismBlueprint("species_org_v11.json")
     spec = copy.deepcopy(bp_v8.raw_json)
 
     # Ensure we have SC_WFV_LOOMING (Type 6) and LIF (Type 0) nodes available
     spec["biophysics_profiles"]["VISUAL_CORTEX_L"] = "SC_WFV_LOOMING"
-    spec["biophysics_profiles"]["GEN3"] = "SC_PREMOTOR_VECTOR"
+    spec["biophysics_profiles"]["GEN3_L"] = "SC_PREMOTOR_VECTOR"
+    spec["biophysics_profiles"]["GEN3_R"] = "SC_PREMOTOR_VECTOR"
 
     return OrganismBlueprint(spec)
 

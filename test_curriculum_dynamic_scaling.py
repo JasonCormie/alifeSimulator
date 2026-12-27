@@ -5,7 +5,7 @@ Verification suite for topology-aware dynamic curriculum tier scaling:
 2. Sublinear log2 scaling of base_patience and stagnation_patience (bounded by cap).
 3. Kleiber 3/4 active-brain starting_yolk scaling + spawn_radius reserve,
    yolk_squeeze modulation, and strict <= 45% max_stomach oviposition safety cap.
-4. Blueprint portability across v11, v10, v7_3, and minimal synthetic mock blueprints.
+4. Blueprint portability across v11 and minimal synthetic mock blueprints.
 5. Explicit manual CurriculumTier overrides preserved untouched.
 6. Decoupled physiological gene mutation rate in core/genetics.py at high tiers.
 """
@@ -62,16 +62,15 @@ def test_v11_dynamic_scaling_bounds_and_monotonicity():
         prev_yolk = tier.starting_yolk
 
 
-def test_blueprint_portability_v10_v7_3_and_synthetic():
-    for species_path in ("species_org_v10.json", "species_org_v7_3.json"):
-        bp = OrganismBlueprint(species_path, seed=42)
-        cur = Curriculum(bp, seed=42)
-        for t_id in range(7):
-            tier = cur.get_tier(t_id)
-            assert 0.03 <= tier.mutation_multiplier <= 1.50
-            assert 1200 <= tier.base_patience <= 3500
-            assert 14000 <= tier.stagnation_patience <= cur.max_stagnation_cap
-            assert 800.0 <= tier.starting_yolk <= bp.max_stomach * 0.45
+def test_blueprint_portability_v11_and_synthetic():
+    bp = OrganismBlueprint("species_org_v11.json", seed=42)
+    cur = Curriculum(bp, seed=42)
+    for t_id in range(7):
+        tier = cur.get_tier(t_id)
+        assert 0.03 <= tier.mutation_multiplier <= 1.50
+        assert 1200 <= tier.base_patience <= 3500
+        assert 14000 <= tier.stagnation_patience <= cur.max_stagnation_cap
+        assert 800.0 <= tier.starting_yolk <= bp.max_stomach * 0.45
 
     # Minimal synthetic mock blueprint without flat_anatomy_mask / distance_buffer
     class _MiniBlueprint:

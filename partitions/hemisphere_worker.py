@@ -158,6 +158,11 @@ class HemisphereWorker:
         self.signal_history = np.zeros((4, N), dtype=np.float64)
         self.gaba_b_clamp = np.zeros(N, dtype=np.float64)
         self._midline_in_buf = np.zeros(N, dtype=np.float64)
+        self.brain_scratch_nf = np.zeros((7, N), dtype=np.float64)
+        self.brain_scratch_nb = np.zeros((1, N), dtype=np.bool_)
+        self.brain_scratch_df = np.zeros((18, D), dtype=np.float64)
+        self.brain_scratch_di = np.zeros((5, D), dtype=np.int32)
+        self.brain_scratch_db = np.zeros((11, D), dtype=np.bool_)
 
         self.node_to_domain = np.zeros(N, dtype=np.int32)
         for d, nodes in enumerate(bp.astrocyte_domains):
@@ -390,6 +395,11 @@ class HemisphereWorker:
             idx_lhb_lateral_r=bp.idx_lhb_lateral_r,
             idx_lhb_medial_r=bp.idx_lhb_medial_r,
             spinal_domain_mask=getattr(bp, 'spinal_domain_mask', None),
+            scratch_nf=self.brain_scratch_nf,
+            scratch_nb=self.brain_scratch_nb,
+            scratch_df=self.brain_scratch_df,
+            scratch_di=self.brain_scratch_di,
+            scratch_db=self.brain_scratch_db,
         )
 
         # Zero non-local activations so this hemisphere stays strictly partitioned

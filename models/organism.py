@@ -78,7 +78,7 @@ LEGACY_BASE_NEURONS = 1024
 
 class OrganismBlueprint:
     """Base blueprint for an Artificial Life entity."""
-    def __init__(self, json_path="species_quad_worm.json", seed=None):
+    def __init__(self, json_path="species_org_v11.json", seed=None):
         # Support dict, raw JSON string, or file path
         if isinstance(json_path, dict):
             species_data = json_path
@@ -298,7 +298,7 @@ class OrganismBlueprint:
                     self.actuator_segments.append(seg)
                     self.actuator_types.append(act_type)
 
-        # Fallback for schemas without morphology.actuators (e.g. species_org_v1.json)
+        # Fallback for minimal synthetic test dicts without morphology.actuators
         if not self.actuator_nodes:
             for m_name, node_id in motors.items():
                 if "BITE" in m_name.upper() or "MOUTH" in m_name.upper():

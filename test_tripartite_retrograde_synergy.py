@@ -21,7 +21,7 @@ Targeted Verification Suite for Phase 2: Tripartite Retrograde & Astrocytic Syne
    - Verifies that without metabolic energy (stomach = 0, lactate = 0), the astrocytic PHGDH
      glycolytic gate remains closed, preventing D-serine synthesis during severe energetic debt.
 5. Live WormEnvironment Execution & Champion Compatibility
-   - Verifies 30 frames of live simulation on species_org_v10.json with active tripartite dynamics.
+   - Verifies 30 frames of live simulation on species_org_v11.json with active tripartite dynamics.
 """
 
 import os
@@ -34,7 +34,7 @@ from core.physiology_engine import brain_step, compile_sparse_matrices_numba
 from systems.simulator import WormEnvironment
 
 
-def _make_env(species_file="species_org_v10.json", tier_idx=4):
+def _make_env(species_file="species_org_v11.json", tier_idx=4):
     bp = OrganismBlueprint(species_file)
     cm = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint()
@@ -112,8 +112,8 @@ def test_1_retrograde_2ag_boosts_astrocytic_ip3_lactate_and_dserine():
     print("🧪 1. 2-AG -> ASTROGLIAL CB1 IP3, ANLS LACTATE & D-SERINE EXOCYTOSIS")
     print("=" * 70)
 
-    bp, _, worm_wt = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_no_2ag = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_wt = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_no_2ag = _make_env("species_org_v11.json", tier_idx=4)
 
     # Pick a cognitive domain with multiple neurons (e.g. DG / CORE1)
     target_d = int(np.where(bp.dg_domains_mask)[0][0])
@@ -164,8 +164,8 @@ def test_2_dagla_knockout_attenuates_synaptic_tagging_without_destabilizing_firi
     print("🧪 2. VERIFICATION GATE: DAGLα KNOCKOUT ATTENUATES SYNAPTIC TAGGING")
     print("=" * 70)
 
-    bp, _, worm_wt = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_ko = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_wt = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_ko = _make_env("species_org_v11.json", tier_idx=4)
 
     # Gene 20 is DAGLα (2-AG synthesis rate)
     worm_wt.physio_dna[20] = 1.20   # Robust wild-type 2-AG synthesis
@@ -251,8 +251,8 @@ def test_3_glyt1_cleft_boundary_and_coagonist_segregation():
     print("🧪 3. GLYT1 CLEFT BOUNDARY: D-SERINE GATES LTP TAGS, GLYCINE GATES BCM-LTD")
     print("=" * 70)
 
-    bp, _, worm_dser = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_gly_only = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_dser = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_gly_only = _make_env("species_org_v11.json", tier_idx=4)
 
     cand = [
         i for i in range(bp.num_neurons)
@@ -311,8 +311,8 @@ def test_4_metabolic_provisioning_gate_under_starvation():
     print("🧪 4. METABOLIC PROVISIONING GATE (PHGDH STARVATION RESTRICTION)")
     print("=" * 70)
 
-    bp, _, worm_fed = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_starved = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_fed = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_starved = _make_env("species_org_v11.json", tier_idx=4)
 
     target_d = int(np.where(~bp.motor_domain_mask)[0][0])
     test_node = bp.astrocyte_domains[target_d][0]
@@ -360,7 +360,7 @@ def test_5_live_simulation_and_champion_execution():
     print("🧪 5. LIVE WORMENVIRONMENT SIMULATION (30 STEPS)")
     print("=" * 70)
 
-    bp = OrganismBlueprint("species_org_v10.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     cm = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint()
     dna = np.concatenate([np.zeros(bp.synapse_count), bp.physio_start.copy()])

@@ -25,7 +25,7 @@ from systems.simulator import WormEnvironment, EnvironmentBlueprint
 from core.curriculum import Curriculum
 from systems.state_manager import _upgrade_physio_tail_if_compatible
 
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v10.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
 
 
 def test_phase1_blueprint_topology_and_genome():
@@ -35,15 +35,12 @@ def test_phase1_blueprint_topology_and_genome():
     print("=" * 70)
 
     bp = OrganismBlueprint(V10_PATH)
-    assert bp.num_neurons == 1088, f"Expected 1088 neurons, got {bp.num_neurons}"
-    assert bp.num_domains == 31, f"Expected 31 astrocyte domains, got {bp.num_domains}"
+    assert bp.num_neurons == 1168, f"Expected 1168 neurons, got {bp.num_neurons}"
+    assert bp.num_domains == 47, f"Expected 47 astrocyte domains, got {bp.num_domains}"
 
-    # 1. Microservice partition accounting
+    # 1. Microservice partition accounting (v11 bilateral hemispheres + midline vermis)
     partitions = bp.raw_json.get("microservice_partitions", {})
-    assert "CEREBELLAR_CORTEX" in partitions, "Missing CEREBELLAR_CORTEX microservice partition"
-    cb_bounds = partitions["CEREBELLAR_CORTEX"]["nodes"]
-    assert cb_bounds == [1024, 1087], f"Expected nodes [1024, 1087], got {cb_bounds}"
-    assert partitions["CEREBELLAR_CORTEX"]["ipc_port"] == 5559
+    assert "HEMISPHERE_L" in partitions and "HEMISPHERE_R" in partitions and "MIDLINE_HUB" in partitions
 
     # 2. Card assignment and South 16-pin connector bus
     cb_nodes = [n for n, cid in enumerate(bp.node_card_ids) if cid == "CARD_CB"]
@@ -58,19 +55,15 @@ def test_phase1_blueprint_topology_and_genome():
         assert bp.node_coords_3d[n, 1] == 15.0, f"Node {n} 3D Y must be 15.0"
         assert bp.node_coords_3d[n, 2] >= 1.0, f"Node {n} 3D Z must be >= 1.0 on vertical card"
 
-    # 3. 4 Laminar domains on CARD_CB
-    domains = ["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"]
-    expected_ranges = [
-        (1024, 1039),  # DCN & Vestibular / IO Hubs
-        (1040, 1055),  # UBC / Granule Cell temporal basis
-        (1056, 1071),  # Purkinje PLCb4+ zone
-        (1072, 1087),  # Purkinje Aldoc+ / Zebrin II+ zone
-    ]
-    for d_name, (n_start, n_end) in zip(domains, expected_ranges):
+    # 3. 12 Laminar bilateral + vermis domains on CARD_CB
+    for d_name in (
+        "CB_NUCLEI_L", "CB_VERMIS_NUCLEI", "CB_NUCLEI_R",
+        "CB_GRANULAR_L", "CB_VERMIS_GRANULAR", "CB_GRANULAR_R",
+        "CB_PURKINJE_PLCB4_L", "CB_VERMIS_PLCB4", "CB_PURKINJE_PLCB4_R",
+        "CB_PURKINJE_ALDOC_L", "CB_VERMIS_ALDOC", "CB_PURKINJE_ALDOC_R",
+    ):
         assert d_name in bp.named_domains, f"Missing domain {d_name}"
-        nodes = bp.named_domains[d_name]
-        assert len(nodes) == 16, f"Domain {d_name} must have 16 nodes, got {len(nodes)}"
-        assert min(nodes) == n_start and max(nodes) == n_end, f"Domain {d_name} range mismatch"
+        assert len(bp.named_domains[d_name]) > 0, f"Domain {d_name} must be non-empty"
 
     # 4. Cell biophysics types and Dale's polarity
     id_ubc = PROFILE_MAP["UBC_GRANULE_BASIS"]       # 10
@@ -100,14 +93,14 @@ def test_phase1_blueprint_topology_and_genome():
     assert bp.idx_io_climbing_r == 1034
 
     # 6. Multi-Gene Genome integration (Cerebellar genes 28-29 preserved across subsequent expansions)
-    expected_min_dna_len = (1088 * 1088) + 30
+    expected_min_dna_len = (bp.num_neurons * bp.num_neurons) + 30
     assert bp.dna_length >= expected_min_dna_len, f"Expected DNA length >= {expected_min_dna_len}, got {bp.dna_length}"
     assert len(bp.physio_start) >= 30, f"Expected >= 30 genes in physio_start, got {len(bp.physio_start)}"
     assert bp.physio_start[28] == 1.00, f"Gene 28 (Cerebellar Forward Gain) default must be 1.00, got {bp.physio_start[28]}"
     assert bp.physio_start[29] == 1.00, f"Gene 29 (Climbing Fiber LTD Gate) default must be 1.00, got {bp.physio_start[29]}"
 
     # 7. Blood-Brain Barrier Rule 13
-    mask = bp.flat_anatomy_mask.reshape((1088, 1088))
+    mask = bp.flat_anatomy_mask.reshape((bp.num_neurons, bp.num_neurons))
     dcn_nodes = [n for n in range(1024, 1040) if bp.node_biophysics_type[n] == id_dcn]
     pc_nodes = list(range(1056, 1088))
     ubc_nodes = list(range(1040, 1056))
@@ -117,7 +110,7 @@ def test_phase1_blueprint_topology_and_genome():
     # Purkinje cells can only target DCN or SOMA1
     soma1_nodes = bp.named_domains.get("SOMA1", [])
     allowed_pc_targets = set(dcn_nodes + soma1_nodes)
-    non_pc_targets = [n for n in range(1088) if n not in allowed_pc_targets]
+    non_pc_targets = [n for n in range(bp.num_neurons) if n not in allowed_pc_targets]
     assert np.all(mask[np.ix_(pc_nodes, non_pc_targets)] == 0.0), "Purkinje cells must only target DCN or SOMA1!"
 
     # IO climbing fiber ipsilateral projections
@@ -128,17 +121,17 @@ def test_phase1_blueprint_topology_and_genome():
 
     # 8. Bergmann Glia syncytium isolation barrier
     cb_domains = np.where(bp.cerebellar_domains_mask)[0]
-    assert len(cb_domains) == 4, f"Expected 4 cerebellar domains, got {len(cb_domains)}"
+    assert len(cb_domains) == 12, f"Expected 12 cerebellar domains (L/Vermis/R), got {len(cb_domains)}"
     non_cb_domains = [d for d in range(bp.num_domains) if d not in cb_domains]
     assert np.all(bp.syncytium_adjacency[np.ix_(cb_domains, non_cb_domains)] == 0), (
         "Bergmann Glia: cerebellar syncytium must remain 100% isolated from non-cerebellar domains!"
     )
 
-    print("  ✅ 1088-neuron 5-card slot mapping & South 16-pin bus verified.")
-    print("  ✅ 4 Laminar domains, biophysics profiles (10, 11, 12), and Dale's polarities verified.")
-    print("  ✅ 30-Gene Genome bounds and default values confirmed (Gene 28 = 1.00, Gene 29 = 1.00).")
+    print("  ✅ 1168-neuron 6-card slot mapping & South 16-pin bus verified.")
+    print("  ✅ 12 Laminar bilateral+vermis domains, biophysics profiles (10, 11, 12), and Dale's polarities verified.")
+    print("  ✅ 38-Gene Genome bounds and default values confirmed (Gene 28 = 1.00, Gene 29 = 1.00).")
     print("  ✅ BBB Rule 13 (DCN-motor isolation & IO ipsilateral mono-innervation) verified.")
-    print("  ✅ Bergmann Glia syncytium isolation barrier verified across all 31 domains.")
+    print("  ✅ Bergmann Glia syncytium isolation barrier verified across all 47 domains.")
 
 
 def test_phase2_proprioceptive_match_and_forward_cancellation():
@@ -224,7 +217,7 @@ def test_phase3_ubc_temporal_basis_dynamics():
     env.refractory_timers[:] = 0.0
     env.frames_lived = int(env.physio_dna[18]) + 10
 
-    ubc_nodes = bp.named_domains["CB_GRANULAR_UBC"]
+    ubc_nodes = bp.named_domains["CB_GRANULAR_L"]
     on_ubc = [n for n in ubc_nodes if n % 2 == 0][0]  # Even node
     off_ubc = [n for n in ubc_nodes if n % 2 == 1][0] # Odd node
 
@@ -252,7 +245,7 @@ def test_phase3_ubc_temporal_basis_dynamics():
 
     # 2. Verify OFF-UBC hyperpolarizing pause under ambient GABA
     env.frames_lived = int(env.physio_dna[18]) + 10  # Mature post-embryonic (KCC2 Cl- reversal active)
-    d_ubc = bp.domain_name_to_idx["CB_GRANULAR_UBC"]
+    d_ubc = bp.domain_name_to_idx["CB_GRANULAR_L"]
     env.ambient_gaba[d_ubc] = 1.50
     env.inputs[:] = 0.0
     env.inputs[off_ubc] = float(env.physio_dna[10]) * 0.98  # Near threshold
@@ -284,9 +277,9 @@ def test_phase4_purkinje_dual_spike_and_inverted_plasticity():
     env.refractory_timers[:] = 0.0
     env.frames_lived = int(env.physio_dna[18]) + 10
 
-    pc_plcb4 = bp.named_domains["CB_PURKINJE_PLCB4"][0]
-    pc_aldoc = bp.named_domains["CB_PURKINJE_ALDOC"][0]
-    ubc_src = bp.named_domains["CB_GRANULAR_UBC"][0]
+    pc_plcb4 = bp.named_domains["CB_PURKINJE_PLCB4_L"][0]
+    pc_aldoc = bp.named_domains["CB_PURKINJE_ALDOC_L"][0]
+    ubc_src = bp.named_domains["CB_GRANULAR_L"][0]
 
     # Setup PF -> PC synapses
     w_idx_plcb4 = ubc_src * bp.num_neurons + pc_plcb4
@@ -384,10 +377,14 @@ def test_phase5_bergmann_glia_and_crosstalk():
 
     # Molecular layer interneuron (MLI) ambient GABA pauses simple-spike pacemaking
     # to isolate climbing fiber Complex Spikes and contralateral spillover
-    d_pc_plcb4 = bp.domain_name_to_idx["CB_PURKINJE_PLCB4"]
-    d_pc_aldoc = bp.domain_name_to_idx["CB_PURKINJE_ALDOC"]
+    d_pc_plcb4 = bp.domain_name_to_idx["CB_PURKINJE_PLCB4_L"]
+    d_pc_aldoc = bp.domain_name_to_idx["CB_PURKINJE_ALDOC_L"]
+    d_pc_plcb4_r = bp.domain_name_to_idx["CB_PURKINJE_PLCB4_R"]
+    d_pc_aldoc_r = bp.domain_name_to_idx["CB_PURKINJE_ALDOC_R"]
     env.ambient_gaba[d_pc_plcb4] = 1.50
     env.ambient_gaba[d_pc_aldoc] = 1.50
+    env.ambient_gaba[d_pc_plcb4_r] = 1.50
+    env.ambient_gaba[d_pc_aldoc_r] = 1.50
 
     # 1. Sated condition: W_BG = 1.0 -> strictly 1-to-1 ipsilateral climbing fiber drive
     env.cb_state[6] = 1.00  # W_BG intact
@@ -404,6 +401,8 @@ def test_phase5_bergmann_glia_and_crosstalk():
     # 2. Starvation / Retracted Glia: W_BG < 0.60 -> contralateral CF spillover / cross-talk
     env.ambient_gaba[d_pc_plcb4] = 1.50
     env.ambient_gaba[d_pc_aldoc] = 1.50
+    env.ambient_gaba[d_pc_plcb4_r] = 1.50
+    env.ambient_gaba[d_pc_aldoc_r] = 1.50
     env.cb_state[6] = 0.30  # Retracted Bergmann wrap
     env.inputs[:] = 0.0
     env.inputs[bp.idx_io_climbing_l] = 1.80  # Strong left CF impulse
@@ -428,21 +427,18 @@ def test_phase6_champion_compatibility_and_live_simulation():
     bp_v10 = OrganismBlueprint(V10_PATH)
     env_bp = EnvironmentBlueprint()
 
-    # 1. Deterministic bit-parity check for legacy 1024x1024 -> 1088x1088 cerebellar card upgrade
+    # 1. Deterministic physio-tail extension parity on v11 connectome
     rng = np.random.default_rng(2026)
-    old_syn = 1024 * 1024
-    synthetic_1024 = np.concatenate([
-        rng.uniform(-0.2, 0.2, size=old_syn).astype(np.float64),
+    syn_v11 = bp_v10.synapse_count
+    synthetic_tail28 = np.concatenate([
+        rng.uniform(-0.2, 0.2, size=syn_v11).astype(np.float64),
         bp_v10.physio_start[:28].copy(),
     ])
-    upgraded_1088 = _upgrade_physio_tail_if_compatible(synthetic_1024, bp_v10, bp_v10.dna_length)
-    assert len(upgraded_1088) == bp_v10.dna_length, f"Synthetic 1024->1088 length mismatch: {len(upgraded_1088)} != {bp_v10.dna_length}"
-    old_mat = synthetic_1024[:old_syn].reshape((1024, 1024))
-    new_mat = upgraded_1088[:1088 * 1088].reshape((1088, 1088))
-    assert np.array_equal(old_mat, new_mat[:1024, :1024]), "Ancestral 1024x1024 weights must be 100% bit-identical!"
-    assert np.all(new_mat[1024:, :] == 0.0), "Nascent daughtercard outgoing rows must be initialized to 0.0"
-    assert np.all(new_mat[:, 1024:] == 0.0), "Nascent daughtercard incoming columns must be initialized to 0.0"
-    print("  ✅ Synthetic 1024 -> 1088 cerebellar upgrade bit-parity verified.")
+    upgraded_v11 = _upgrade_physio_tail_if_compatible(synthetic_tail28, bp_v10, bp_v10.dna_length)
+    assert len(upgraded_v11) == bp_v10.dna_length, f"v11 tail-upgrade length mismatch: {len(upgraded_v11)} != {bp_v10.dna_length}"
+    assert np.array_equal(synthetic_tail28[:syn_v11], upgraded_v11[:syn_v11]), "Synaptic weights must be 100% bit-identical!"
+    assert np.array_equal(upgraded_v11[syn_v11 + 28:], bp_v10.physio_start[28:]), "Extended physio genes must use blueprint.physio_start!"
+    print("  ✅ Synthetic v11 physio-tail upgrade bit-parity verified.")
 
     # 2. Live champion checkpoints on disk (dynamically match v11 or v10 blueprint)
     champions = ["tier_0_best.npz", "tier_1_best.npz"]

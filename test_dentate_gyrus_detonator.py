@@ -17,7 +17,7 @@ Verifies:
    - High-frequency burst drives conditional detonation via feedforward disinhibition
      and pyramidal LTP.
 4. End-to-End Simulation Stability:
-   - 30 live environment steps with full active physics & brain_step on species_org_v10.json.
+   - 30 live environment steps with full active physics & brain_step on species_org_v11.json.
 """
 
 import os
@@ -33,7 +33,7 @@ from core.curriculum import Curriculum
 from core.genetics import generate_dna
 from core.physiology_engine import brain_step, compile_sparse_matrices_numba
 
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v10.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
 
 
 def test_vesicular_zinc_allosteric_brake():
@@ -46,10 +46,10 @@ def test_vesicular_zinc_allosteric_brake():
     env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=4)
 
     # Mature DG Granule Cell (Type 3) in CORE1 (domain 8 in v10)
-    core1_idx = bp.domain_name_to_idx["CORE1"]
+    core1_idx = bp.domain_name_to_idx["CORE1_L"]
     dg_nodes = [n for n in bp.astrocyte_domains[core1_idx] if bp.node_biophysics_type[n] == 3 and env.allowed_node_mask[n]]
     gc_src = dg_nodes[0]
-    target_node = bp.named_domains["CORE3"][0]
+    target_node = bp.named_domains["CORE3_L"][0]
 
     # Target domain maturation
     d_target = env.node_to_domain[target_node]
@@ -91,7 +91,7 @@ def test_target_specific_mossy_fiber_plasticity():
     env_bp = EnvironmentBlueprint()
     env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=4)
 
-    core1_idx = bp.domain_name_to_idx["CORE1"]
+    core1_idx = bp.domain_name_to_idx["CORE1_L"]
     gc_nodes = [n for n in bp.astrocyte_domains[core1_idx] if bp.node_biophysics_type[n] == 3 and bp.neuron_type[n] == 1 and env.allowed_node_mask[n]]
     gc_src = gc_nodes[0]
 
@@ -195,7 +195,7 @@ def test_sparse_detonator_feedforward_disinhibition():
     env_bp = EnvironmentBlueprint()
     env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=4)
 
-    core1_idx = bp.domain_name_to_idx["CORE1"]
+    core1_idx = bp.domain_name_to_idx["CORE1_L"]
     gc_nodes = [n for n in bp.astrocyte_domains[core1_idx] if bp.node_biophysics_type[n] == 3 and bp.neuron_type[n] == 1 and env.allowed_node_mask[n]]
     gc_src = gc_nodes[0]
 
@@ -294,7 +294,7 @@ def test_pattern_separation_sparsity_under_high_drive():
     env_bp = EnvironmentBlueprint()
     env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp, curriculum_tier=4)
 
-    core1 = bp.domain_name_to_idx["CORE1"]
+    core1 = bp.domain_name_to_idx["CORE1_L"]
     c1_nodes = [n for n in bp.astrocyte_domains[core1] if bp.node_biophysics_type[n] == 3 and env.allowed_node_mask[n]]
     n_living = len(c1_nodes)
 

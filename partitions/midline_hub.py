@@ -136,6 +136,15 @@ class MidlineHubWorker:
         self.dopegal = np.full(D, 1.4, dtype=np.float64)
         self.signal_history = np.zeros((4, N), dtype=np.float64)
         self.gaba_b_clamp = np.zeros(N, dtype=np.float64)
+        self.brain_scratch_nf = np.zeros((7, N), dtype=np.float64)
+        self.brain_scratch_nb = np.zeros((1, N), dtype=np.bool_)
+        self.brain_scratch_df = np.zeros((18, D), dtype=np.float64)
+        self.brain_scratch_di = np.zeros((5, D), dtype=np.int32)
+        self.brain_scratch_db = np.zeros((11, D), dtype=np.bool_)
+        self.dom_active_sync = np.array(
+            [any(self.allowed_node_mask[bp.astrocyte_domains[d]]) if d < len(bp.astrocyte_domains) else False for d in range(D)],
+            dtype=np.bool_
+        )
 
         self.node_to_domain = np.zeros(N, dtype=np.int32)
         for d, nodes in enumerate(bp.astrocyte_domains):
@@ -268,6 +277,11 @@ class MidlineHubWorker:
             idx_lhb_lateral_r=bp.idx_lhb_lateral_r,
             idx_lhb_medial_r=bp.idx_lhb_medial_r,
             spinal_domain_mask=getattr(bp, 'spinal_domain_mask', None),
+            scratch_nf=self.brain_scratch_nf,
+            scratch_nb=self.brain_scratch_nb,
+            scratch_df=self.brain_scratch_df,
+            scratch_di=self.brain_scratch_di,
+            scratch_db=self.brain_scratch_db,
         )
 
         self.activations[~self.midline_node_mask] = 0.0
@@ -286,10 +300,6 @@ class MidlineHubWorker:
                 else:
                     d_nodes = bp.astrocyte_domains[d]
                     self.domain_activity[d] = float(np.mean(self.node_traces[d_nodes])) if d_nodes else 0.0
-            dom_active_sync = np.array(
-                [any(self.allowed_node_mask[bp.astrocyte_domains[d]]) if d < len(bp.astrocyte_domains) else False for d in range(self.num_domains)],
-                dtype=np.bool_
-            )
             syncytium_step(
                 self.num_domains, bp.syncytium_adjacency,
                 self.dopamine, self.serotonin, self.norepinephrine, self.acetylcholine,
@@ -298,7 +308,7 @@ class MidlineHubWorker:
                 self.domain_potassium, self.domain_lactate, self.domain_ip3,
                 self.domain_d_serine, self.cx43_state,
                 self.syncytium_weights, self.domain_activity, bp.domain_hemisphere,
-                dom_active_sync
+                self.dom_active_sync
             )
 
         # Synthesize final motor egress vector for client_gateway.py

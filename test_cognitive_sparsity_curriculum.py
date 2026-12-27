@@ -113,7 +113,7 @@ def test_tier0_sparse_unlocked_cohort():
     print("=" * 65)
     print("🧪 1. TIER 1 INITIAL DG COHORT SCALING (No Artificial Throttling)")
     print("=" * 65)
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     curriculum = Curriculum(blueprint=blueprint)
 
     b = make_test_buffers(blueprint)
@@ -152,7 +152,7 @@ def test_tier_scaling_sparsity_convergence():
     print("\n" + "=" * 65)
     print("🧪 2. CURRICULUM SCALING SPARSITY CONVERGENCE (Tier 0 -> Tier 5)")
     print("=" * 65)
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     curriculum = Curriculum(blueprint=blueprint)
     dg_nodes = np.where(blueprint.node_biophysics_type == 3)[0]
 
@@ -193,7 +193,7 @@ def test_dg_and_mc_feedback_ambient_gaba():
     print("\n" + "=" * 65)
     print("🧪 3. DENTATE GYRUS & MOSSY CELL FEEDBACK AMBIENT GABA")
     print("=" * 65)
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     b = make_test_buffers(blueprint)
     dg_nodes = np.where(blueprint.node_biophysics_type == 3)[0]
     mc_nodes = np.where(blueprint.node_biophysics_type == 4)[0]
@@ -214,31 +214,33 @@ def test_dg_and_mc_feedback_ambient_gaba():
     b2 = make_test_buffers(blueprint)
     mc_test = mc_nodes[0]
     mc_dom = b2["node_to_domain"][mc_test]
+    dg_dom_ids = [int(x) for x in np.where(blueprint.dg_domains_mask)[0]]
+    dg_a, dg_b = dg_dom_ids[0], dg_dom_ids[1]
     init_mc_gaba = float(b2["ambient_gaba"][mc_dom])
-    init_d6_gaba = float(b2["ambient_gaba"][6])
-    init_d9_gaba = float(b2["ambient_gaba"][9])
+    init_d6_gaba = float(b2["ambient_gaba"][dg_a])
+    init_d9_gaba = float(b2["ambient_gaba"][dg_b])
 
     b2["inputs"][mc_test] = 1.0 # Robust suprathreshold drive for EIF upstroke
     run_step(b2, blueprint, frames_lived=350)
 
     final_mc_gaba = float(b2["ambient_gaba"][mc_dom])
-    final_d6_gaba = float(b2["ambient_gaba"][6])
-    final_d9_gaba = float(b2["ambient_gaba"][9])
+    final_d6_gaba = float(b2["ambient_gaba"][dg_a])
+    final_d9_gaba = float(b2["ambient_gaba"][dg_b])
 
     print(f"  MC Spiking: MC Domain {mc_dom} GABA: {init_mc_gaba:.3f} -> {final_mc_gaba:.3f}")
-    print(f"              DG Domain 6 GABA     : {init_d6_gaba:.3f} -> {final_d6_gaba:.3f}")
-    print(f"              DG Domain 9 GABA     : {init_d9_gaba:.3f} -> {final_d9_gaba:.3f}")
+    print(f"              DG Domain {dg_a} GABA     : {init_d6_gaba:.3f} -> {final_d6_gaba:.3f}")
+    print(f"              DG Domain {dg_b} GABA     : {init_d9_gaba:.3f} -> {final_d9_gaba:.3f}")
 
     assert final_mc_gaba > init_mc_gaba, "MC firing should elevate its own hilus GABA"
-    assert final_d6_gaba > init_d6_gaba, "MC firing should drive wide-field feedback to DG Domain 6"
-    assert final_d9_gaba > init_d9_gaba, "MC firing should drive wide-field feedback to DG Domain 9"
+    assert final_d6_gaba > init_d6_gaba, f"MC firing should drive wide-field feedback to DG Domain {dg_a}"
+    assert final_d9_gaba > init_d9_gaba, f"MC firing should drive wide-field feedback to DG Domain {dg_b}"
     print("  ✅ Hilar Mossy Cell drives wide-field commissural/associational basket-cell feedback across DG domains.")
 
 def test_vesicular_zinc_postsynaptic_antagonism():
     print("\n" + "=" * 65)
     print("🧪 4. POSTSYNAPTIC VESICULAR ZINC (Zn2+) ANTAGONISM")
     print("=" * 65)
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     b = make_test_buffers(blueprint)
     dg_nodes = np.where(blueprint.node_biophysics_type == 3)[0]
     dg_src = dg_nodes[0]
@@ -282,7 +284,7 @@ def test_domain_local_pv_basket_shunting_invariants():
     print("\n" + "=" * 65)
     print("🧪 5. DOMAIN-LOCAL PV+ BASKET SHUNTING & ZERO PHANTOM GABA LEAK")
     print("=" * 65)
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     b = make_test_buffers(blueprint)
     b["satiety_ghrelin"][0] = 1.0
     b["satiety_leptin"][0] = 0.0  # orexin_level = 1.0 -> zero background uniform noise
@@ -365,7 +367,7 @@ def test_adult_neurogenesis_biophysics_and_sparse_rebuild():
     print("=" * 65)
     from systems.simulator import WormEnvironment
 
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     N = blueprint.num_neurons
     b = make_test_buffers(blueprint)
     # Allocate full-capacity CSR/CSC buffers to verify in-kernel sparse matrix rebuild
@@ -461,7 +463,7 @@ def test_adult_neurogenesis_biophysics_and_sparse_rebuild():
     )
 
     # 5. White-Matter Distance-Guided Sparsity & Headed WormEnvironment Event Tuple Verification (v10)
-    bp10 = OrganismBlueprint("species_org_v10.json")
+    bp10 = OrganismBlueprint("species_org_v11.json")
     cur10 = Curriculum(blueprint=bp10)
     dna10 = np.concatenate([np.full(bp10.synapse_count, 0.05), bp10.physio_start.copy()])
     env10 = WormEnvironment(dna10, bp10, cur10, curriculum_tier=6)

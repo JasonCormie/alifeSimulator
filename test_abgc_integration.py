@@ -159,15 +159,15 @@ def test_abgc_hyper_excitability():
     print("🧪 1. IMMATURE abGC HYPER-EXCITABILITY & NOVEL PATTERN ENCODING")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v10.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     physio_dna = get_physio_dna(bp)
     p_act_thresh = physio_dna[10]
 
     b = make_test_buffers(bp)
 
-    # Identify Mature DG cell (CORE1, Type 3) and Juvenile abGC (CORE2, Type 3)
-    d_core1 = bp.domain_name_to_idx["CORE1"]
-    d_core2 = bp.domain_name_to_idx["CORE2"]
+    # Identify Mature DG cell (CORE1_L, Type 3) and Juvenile abGC (CORE2_L, Type 3)
+    d_core1 = bp.domain_name_to_idx["CORE1_L"]
+    d_core2 = bp.domain_name_to_idx["CORE2_L"]
     mature_candidates = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core1]
     abgc_candidates = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core2]
 
@@ -213,15 +213,15 @@ def test_plasticity_and_catastrophic_forgetting_protection():
     print("🧪 2. 2.2x ENHANCED PLASTICITY & CATASTROPHIC FORGETTING PROTECTION")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v10.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     physio_dna = get_physio_dna(bp)
     physio_dna[0] = 0.05 # Standard Hebbian learning rate to exercise STC plasticity
     num_neurons = bp.num_neurons
 
     b = make_test_buffers(bp)
 
-    d_core1 = bp.domain_name_to_idx["CORE1"]
-    d_core2 = bp.domain_name_to_idx["CORE2"]
+    d_core1 = bp.domain_name_to_idx["CORE1_L"]
+    d_core2 = bp.domain_name_to_idx["CORE2_L"]
     mature_candidates = [i for i in range(num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core1]
     abgc_candidates = [i for i in range(num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core2]
 
@@ -304,12 +304,12 @@ def test_developmental_maturation_trajectory():
     print("🧪 3. DEVELOPMENTAL MATURATION TRAJECTORY (150 -> 300 FRAMES)")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v10.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     physio_dna = get_physio_dna(bp)
     p_act_thresh = physio_dna[10]
 
     b = make_test_buffers(bp)
-    d_core2 = bp.domain_name_to_idx["CORE2"]
+    d_core2 = bp.domain_name_to_idx["CORE2_L"]
     abgc_node = [i for i in range(bp.num_neurons) if bp.node_biophysics_type[i] == 3 and b["node_to_domain"][i] == d_core2][0]
 
     test_frames = [150, 187, 225, 262, 300, 350]
@@ -345,15 +345,17 @@ def test_dynamic_adult_neurogenesis_resurrection():
     print("🧪 4. DYNAMIC ADULT NEUROGENESIS & DG CELL RESURRECTION")
     print("=" * 65)
 
-    bp = OrganismBlueprint("species_org_v10.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     physio_dna = get_physio_dna(bp)
     p_act_thresh = physio_dna[10]
 
     # Verify neurogenesis domains configured in blueprint
-    d_core1 = bp.domain_name_to_idx["CORE1"]
-    d_core2 = bp.domain_name_to_idx["CORE2"]
-    assert bp.neuro_domains_mask[d_core1] == True, "CORE1 must have neurogenesis enabled"
-    assert bp.neuro_domains_mask[d_core2] == True, "CORE2 must have neurogenesis enabled"
+    d_core1 = bp.domain_name_to_idx["CORE1_L"]
+    d_core2 = bp.domain_name_to_idx["CORE2_L"]
+    assert bp.neuro_domains_mask[d_core1] == True, "CORE1_L must have neurogenesis enabled"
+    assert bp.neuro_domains_mask[d_core2] == True, "CORE2_L must have neurogenesis enabled"
+    assert bp.neuro_domains_mask[bp.domain_name_to_idx["CORE1_R"]] == True, "CORE1_R must have neurogenesis enabled"
+    assert bp.neuro_domains_mask[bp.domain_name_to_idx["CORE2_R"]] == True, "CORE2_R must have neurogenesis enabled"
     print(f"  Neurogenesis Enabled Domains: CORE1 (Domain {d_core1}) & CORE2 (Domain {d_core2})")
 
     b = make_test_buffers(bp)
@@ -424,7 +426,7 @@ def test_live_champions_tier0_to_tier2_abgc():
         with np.load(path) as data:
             dna = data['weights'] if 'weights' in data else data['dna']
             ckpt_seed = int(data['seed']) if 'seed' in data else 42
-        species_path = "species_org_v11.json" if len(dna) >= (1168 * 1168) else "species_org_v10.json"
+        species_path = "species_org_v11.json" if len(dna) >= (1168 * 1168) else "species_org_v11.json"
         bp = OrganismBlueprint(species_path, seed=ckpt_seed)
         cm = Curriculum(blueprint=bp, seed=ckpt_seed)
         dna = _upgrade_physio_tail_if_compatible(dna, bp, bp.dna_length)

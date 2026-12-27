@@ -29,7 +29,7 @@ Verifies:
    - Sleep termination hysteresis resets all 3 registers upon somnogenic debt clearance (<= 8.0)
      or emergency nociceptive / starvation arousal.
 5. Live WormEnvironment Simulation Execution:
-   - 30 full physics and physiology steps on species_org_v10.json.
+   - 30 full physics and physiology steps on species_org_v11.json.
 """
 
 import os
@@ -47,7 +47,7 @@ from core.curriculum import Curriculum
 from core.genetics import generate_dna
 from core.physiology_engine import brain_step
 
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v10.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
 
 
 def _build_test_env():
@@ -280,7 +280,7 @@ def test_coupled_rem_limit_cycle_and_wake_hysteresis():
 
 
 def test_live_simulation_execution():
-    """Verify 30 live environment steps with full physics & brain step on species_org_v10.json."""
+    """Verify 30 live environment steps with full physics & brain step on species_org_v11.json."""
     print("\n--- Test 5: Live WormEnvironment Simulation Execution ---")
     bp, env = _build_test_env()
 

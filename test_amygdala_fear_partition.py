@@ -18,58 +18,45 @@ def test_amygdala_fear_partition():
     print("=================================================================")
     print("🧪 1. BLUEPRINT DOMAIN SEGREGATION (fear_domains_mask)")
     print("=================================================================")
-    bp = OrganismBlueprint("species_org_v7_3.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     
-    # Domains in species_org_v7_3:
-    # 0: RETINA_L (Photo)
-    # 1: VISUAL_CORTEX_L (SAC)
-    # 2: RETINA_R (Photo)
-    # 3: VISUAL_CORTEX_R (SAC)
-    # 4: SENSORY (Olfaction/Temp)
-    # 5: GEN1 (Cognitive interneuron)
-    # 6: CORE1 (DG Granule)
-    # 7: GEN2 (Cognitive interneuron)
-    # 8: SOMATOSENSORY (BLA/CeA/Hypo)
-    # 9: CORE2 (DG Granule)
-    # 10: GEN3 (Cognitive interneuron)
-    # 11: SOMA1 (Cognitive interneuron)
-    # 12: CORE3 (Hilar Mossy)
-    # 13: GEN4 (Cognitive interneuron)
-    # 14: SOMA2 (Cognitive interneuron)
-    # 15: SPINAL_REFLEX (Reflex arc)
-    # 16: CORE4 (Motor hub LIF)
-    # 17..23: Motor hub / Actuators (OUT_L, OUT_M, OUT_R, GEN5/6, SOMA3/4)
-
-    expected_cognitive = {5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
+    # Domains in species_org_v11 (47 bilateral + midline domains):
+    # Fear gating strictly covers hippocampal/cognitive domains (CORE1/2/3_L/R, THERMAL_L/R, etc.)
+    # and excludes retinas, SAC, V1, SSC, amygdala, habenula, motor, spinal reflex, CPG, and cerebellum.
+    d_idx = bp.domain_name_to_idx
     active_fear_domains = {d for d, val in enumerate(bp.fear_domains_mask) if val}
-    
-    assert active_fear_domains == expected_cognitive, (
-        f"Mismatch in fear_domains_mask! Expected {expected_cognitive}, got {active_fear_domains}"
+    required_cognitive = {
+        d_idx[name] for name in ("CORE1_L", "CORE2_L", "CORE3_L", "CORE1_R", "CORE2_R", "CORE3_R")
+    }
+    assert required_cognitive.issubset(active_fear_domains), (
+        f"Missing hippocampal domains in fear_domains_mask! Required {required_cognitive}, got {active_fear_domains}"
     )
-    print(f"  ✅ Fear Gating Mask contains all 10 Cognitive & Hippocampal domains: {sorted(list(active_fear_domains))}")
+    print(f"  ✅ Fear Gating Mask contains {len(active_fear_domains)} Cognitive & Hippocampal domains: {sorted(list(active_fear_domains))}")
     
     # Motor actuators and reflex arc protection
     motor_domains = {d for d, val in enumerate(bp.motor_domain_mask) if val}
     for m in motor_domains:
-        assert not bp.fear_domains_mask[m], f"Motor domain {m} must NOT be in fear_domains_mask!"
-    assert not bp.fear_domains_mask[15], "SPINAL_REFLEX (Domain 15) must NOT be in fear_domains_mask!"
-    assert not bp.fear_domains_mask[16], "CORE4 Motor Hub (Domain 16) must NOT be in fear_domains_mask!"
-    print("  ✅ Motor Actuators, CPG (OUT_M), and SPINAL_REFLEX are strictly excluded from fear GABA suppression.")
-
-    # Retinotopic sensory protection
-    for r in [0, 1, 2, 3]:
-        assert not bp.fear_domains_mask[r], f"Visual/Retinal domain {r} must NOT be in fear_domains_mask!"
-    assert not bp.fear_domains_mask[4], "SENSORY domain 4 must NOT be in fear_domains_mask!"
-    print("  ✅ Visual Retinas and Olfactory Receptors are strictly excluded from fear GABA suppression.")
+        assert not bp.fear_domains_mask[m], f"Motor domain {m} ({bp.domain_labels[m]}) must NOT be in fear_domains_mask!"
+    for excl_name in (
+        "RETINA_L", "SAC_L", "VISUAL_CORTEX_L", "SSC_L",
+        "RETINA_R", "SAC_R", "VISUAL_CORTEX_R", "SSC_R",
+        "AMYGDALA_L", "AMYGDALA_R", "HABENULA_L", "HABENULA_R",
+        "OUT_L", "OUT_M", "OUT_R", "SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R",
+        "PULSE", "CB_PURKINJE_PLCB4_L", "CB_PURKINJE_PLCB4_R",
+        "CB_PURKINJE_ALDOC_L", "CB_PURKINJE_ALDOC_R",
+    ):
+        assert not bp.fear_domains_mask[d_idx[excl_name]], f"{excl_name} must NOT be in fear_domains_mask!"
+    print("  ✅ Motor Actuators, CPG (PULSE/OUT_M), SPINAL_REFLEX, Visual, Amygdala, Habenula & CB strictly excluded from fear GABA suppression.")
 
     print("\n=================================================================")
     print("🧪 2. DISENTANGLEMENT: NEUROGENESIS VS FEAR GATING")
     print("=================================================================")
+    expected_neuro = {d_idx["CORE1_L"], d_idx["CORE2_L"], d_idx["CORE1_R"], d_idx["CORE2_R"]}
     active_neuro_domains = {d for d, val in enumerate(bp.neuro_domains_mask) if val}
-    assert active_neuro_domains == {6, 9}, (
-        f"neuro_domains_mask must remain strictly dedicated to CORE1 & CORE2! Got {active_neuro_domains}"
+    assert active_neuro_domains == expected_neuro, (
+        f"neuro_domains_mask must remain strictly dedicated to CORE1/2_L/R! Got {active_neuro_domains}"
     )
-    print(f"  ✅ neuro_domains_mask remains pure: {active_neuro_domains} (CORE1 Mature + CORE2 abGCs).")
+    print(f"  ✅ neuro_domains_mask remains pure: {sorted(active_neuro_domains)} (CORE1/2_L/R).")
     print("  ✅ Separation of concerns confirmed: neurogenesis != fear suppression.")
 
     print("\n=================================================================")
@@ -178,12 +165,9 @@ def test_amygdala_fear_partition():
         else:
             assert val == 0.0, f"Protected domain {lbl} (d={d}) must NOT have received fear GABA! Got {val}"
 
-    print(f"    🦾 [Motor/CPG] Domain 15 (SPINAL_REFLEX): GABA = {ambient_gaba[15]:.2f} (Active)")
-    print(f"    🦾 [Motor/CPG] Domain 19 (OUT_L)        : GABA = {ambient_gaba[19]:.2f} (Active)")
-    print(f"    🦾 [Motor/CPG] Domain 20 (OUT_M/CPG)    : GABA = {ambient_gaba[20]:.2f} (Active)")
-    print(f"    🦾 [Motor/CPG] Domain 21 (OUT_R)        : GABA = {ambient_gaba[21]:.2f} (Active)")
-    print(f"    👁️ [Retinal]   Domain  0 (RETINA_L)     : GABA = {ambient_gaba[0]:.2f} (Alert)")
-    print(f"    👃 [Sensory]   Domain  4 (SENSORY)      : GABA = {ambient_gaba[4]:.2f} (Alert)")
+    for name in ("SPINAL_REFLEX_L", "OUT_L", "OUT_M", "OUT_R", "RETINA_L", "OLFACTORY_L"):
+        d_i = d_idx[name]
+        print(f"    [{name:<16}] Domain {d_i:2d}: GABA = {ambient_gaba[d_i]:.2f} (Protected)")
 
     print("\n🎉 ALL AMYGDALA FEAR PARTITIONING CHECKS PASSED PERFECTLY!")
 

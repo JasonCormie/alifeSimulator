@@ -1,5 +1,5 @@
 import numpy as np
-from systems.ipc_shm import OrganismSharedMemory, RING_BUFFER_DEPTH, SENSORY_BUFFER_STRIDE, MAX_AXON_VIS
+from systems.ipc_shm import OrganismSharedMemory, RING_BUFFER_DEPTH, MAX_HEMI_NODES
 
 def test_shm_pipeline():
     test_id = 999
@@ -13,7 +13,7 @@ def test_shm_pipeline():
     
     print("✅ Producer and Consumer attached to identical POSIX memory blocks.")
 
-    # 3. Test Ingress Ring Buffer writes & delayed reads
+    # 3. Test Ingress Ring Buffer & Callosal Ring writes / delayed reads
     test_ticks = 32
     axonal_delay = 2  # τ = 2 frames
     
@@ -23,7 +23,7 @@ def test_shm_pipeline():
         # Producer writes sensory tick metadata
         producer_ctx.sensory_ring[w_idx, 0] = float(t)
         producer_ctx.sensory_ring[w_idx, 2] = 100.0 + t  # Mock X coord
-        producer_ctx.axon_vis_ring[w_idx, 0] = float(t * 10)  # Mock axonal spike
+        producer_ctx.callosum_l2r_ring[w_idx, 0] = float(t * 10)  # Mock callosal spike
         
         # Consumer verifies immediate sensory frame t
         read_tick = consumer_ctx.sensory_ring[w_idx, 0]
@@ -32,13 +32,13 @@ def test_shm_pipeline():
         # Consumer verifies delayed axonal projection (t - τ)
         if t >= axonal_delay:
             delay_idx = (t - axonal_delay) % RING_BUFFER_DEPTH
-            delayed_val = consumer_ctx.axon_vis_ring[delay_idx, 0]
+            delayed_val = consumer_ctx.callosum_l2r_ring[delay_idx, 0]
             expected_val = float((t - axonal_delay) * 10)
             assert delayed_val == expected_val, (
                 f"Axonal delay mismatch at t={t}: got {delayed_val}, expected {expected_val}"
             )
 
-    print(f"✅ Verified {test_ticks} frames of circular ring-buffer indexing and axonal delay tracking.")
+    print(f"✅ Verified {test_ticks} frames of circular ring-buffer indexing (callosum width={MAX_HEMI_NODES}) and axonal delay tracking.")
 
     # 4. Clean up POSIX handles
     consumer_ctx.close()

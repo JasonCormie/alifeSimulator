@@ -22,7 +22,7 @@ Verifies:
    - IRAP / PREP cleaves parent oxytocin into bioactive fragment MIF-1 (oxt_metabolite).
    - MIF-1 positively allosterically modulates dopamine D2/D4 receptors, boosting synaptic LTP.
 5. End-to-End Simulation Stability:
-   - 30 live environment steps with full physics & brain_step on species_org_v10.json.
+   - 30 live environment steps with full physics & brain_step on species_org_v11.json.
 """
 
 import os
@@ -40,7 +40,7 @@ from core.curriculum import Curriculum
 from core.genetics import generate_dna
 from core.physiology_engine import brain_step
 
-V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v10.json")
+V10_PATH = os.path.join(os.path.dirname(__file__), "species_org_v11.json")
 
 
 def _build_test_env():
@@ -246,8 +246,8 @@ def test_mesolimbic_endocannabinoid_and_m_current_suppression():
     print("\n--- Test 3: Mesolimbic Endocannabinoid Coupling & CA2 M-Current Suppression ---")
     bp, env = _build_test_env()
 
-    # Find a projection neuron in DG/CA2 (CORE1)
-    core1_idx = bp.domain_name_to_idx["CORE1"]
+    # Find a projection neuron in DG/CA2 (CORE1_L)
+    core1_idx = bp.domain_name_to_idx["CORE1_L"]
     dg_nodes = [n for n in bp.astrocyte_domains[core1_idx] if bp.node_biophysics_type[n] == 3 and bp.node_signs[n] > 0]
     test_node = dg_nodes[0]
 
@@ -310,11 +310,11 @@ def test_bioactive_fragment_cleavage_and_dopamine_modulation():
     assert np.mean(env.oxt_metabolite) > 0.10, "Cleavage must yield persistent bioactive MIF-1 metabolite"
 
     # Verify MIF-1 positive allosteric modulation of dopamine-dependent LTP
-    # Setup synaptic tagging on a projection neuron (neuron_type == 1) connecting CORE1 -> CORE3
+    # Setup synaptic tagging on a projection neuron (neuron_type == 1) connecting CORE1_L -> CORE3_L
     candidates = []
-    for i in bp.named_domains["CORE1"]:
+    for i in bp.named_domains["CORE1_L"]:
         if bp.neuron_type[i] == 1:
-            for j in bp.named_domains["CORE3"]:
+            for j in bp.named_domains["CORE3_L"]:
                 w_idx = i * bp.num_neurons + j
                 if bp.flat_anatomy_mask[w_idx] > 0:
                     candidates.append((i, j))

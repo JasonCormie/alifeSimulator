@@ -192,11 +192,6 @@ def seed_limbic_predator_tracts(
         (lsets['amy_l'] - lsets['bla_l'] - lsets['cea_l'], lsets['cea_l'], 0.45, 0.07, 0.14),
         (lsets['amy_r'] - lsets['bla_r'] - lsets['cea_r'], lsets['cea_r'], 0.45, 0.07, 0.14),
     ]
-    # Unpaired v10 fallback: SMELL_BIRD_R -> BLA_L when BLA_R does not exist
-    if not lsets['bla_r'] and lsets['smell_bird_r']:
-        side_specs.append((lsets['smell_bird_r'], lsets['bla_l'], 1.00, 0.03, 0.06))
-    if not lsets['bla_r'] and lsets['msc_r']:
-        side_specs.append((lsets['msc_r'], lsets['bla_l'], 0.35, 0.20, 0.30))
 
     for src_set, dst_set, p_conn, w_min, w_max in side_specs:
         srcs = sorted(s for s in src_set if s in allowed_set)

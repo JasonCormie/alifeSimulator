@@ -12,7 +12,7 @@ from core.physiology_engine import brain_step, syncytium_step
 from systems.simulator import WormEnvironment
 
 
-def _make_env(species_file="species_org_v10.json", tier_idx=5):
+def _make_env(species_file="species_org_v11.json", tier_idx=5):
     bp = OrganismBlueprint(species_file)
     cm = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint()
@@ -457,7 +457,7 @@ def test_7_34_gene_bounds_and_checkpoint_upgrade():
     print("\n--- Test 7: 38-Gene Genome Bounds (Genes 30-37) & Champion Checkpoint Compatibility ---")
     import os
     from systems.state_manager import _upgrade_physio_tail_if_compatible
-    bp = OrganismBlueprint("species_org_v10.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     labels = bp.get_physio_labels()
     assert len(bp.physio_start) == 38, f"Expected 38 physio genes, got {len(bp.physio_start)}"
     assert len(bp.physio_min) == 38 and len(bp.physio_max) == 38

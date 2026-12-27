@@ -40,6 +40,16 @@ class LocalEgg:
     def progress(self):
         return max(0.0, min(1.0, 1.0 - (self.timer / self.max_timer)))
 
+@njit(fastmath=True, nogil=True, cache=True)
+def _reset_masked_weights_numba(dna_src, dna_dst, combined_mask, weights_dst, syn_count, copy_dna):
+    """Single-pass zero-allocation weight mask & DNA copy for WormEnvironment.reset()."""
+    if copy_dna:
+        for i in range(len(dna_src)):
+            dna_dst[i] = dna_src[i]
+    for i in range(syn_count):
+        weights_dst[i] = abs(dna_src[i]) * combined_mask[i]
+
+
 @njit(fastmath=True, nogil=True)
 def refresh_synaptic_maturity_numba(
     weights, num_neurons, allowed_node_mask, out_maturity,
@@ -206,9 +216,19 @@ def fast_physics_step(
     connectome_ratio_u=1.0,
     raw_bird_odor=None,
     bird_odor_state=None,
-    domain_metab_state=None
+    domain_metab_state=None,
+    active_mask_buf=None,
+    scratch_nf=None,
+    scratch_nb=None,
+    scratch_df=None,
+    scratch_di=None,
+    scratch_db=None
 ):
-    active_mask = np.ones(1, dtype=np.bool_)
+    if active_mask_buf is not None:
+        active_mask = active_mask_buf
+        active_mask[0] = True
+    else:
+        active_mask = np.ones(1, dtype=np.bool_)
     p_bird_kill = env_params[2]
     p_bird_aware = env_params[3]
     
@@ -574,7 +594,12 @@ def fast_physics_step(
         raw_bird_odor,
         bird_sensor_nodes,
         bird_odor_state,
-        domain_metab_state
+        domain_metab_state,
+        scratch_nf,
+        scratch_nb,
+        scratch_df,
+        scratch_di,
+        scratch_db
     )
 
     if vlpo_state[0] == 1:
@@ -821,7 +846,14 @@ def run_amortized_headless_kernel(
     bird_odor_state=None,
     domain_metab_state=None,
     metab_ema_state=None,
-    eggs_laid_count=0
+    eggs_laid_count=0,
+    active_mask_buf=None,
+    dom_active_sync_buf=None,
+    scratch_nf=None,
+    scratch_nb=None,
+    scratch_df=None,
+    scratch_di=None,
+    scratch_db=None
 ):
     steps_executed = 0
     is_dead = False
@@ -947,7 +979,13 @@ def run_amortized_headless_kernel(
             connectome_ratio_u,
             raw_bird_odor,
             bird_odor_state,
-            domain_metab_state
+            domain_metab_state,
+            active_mask_buf,
+            scratch_nf,
+            scratch_nb,
+            scratch_df,
+            scratch_di,
+            scratch_db
         )
 
         step_gain = food_yield if meal_triggered else 0.0
@@ -979,14 +1017,17 @@ def run_amortized_headless_kernel(
 
         # Syncytium gap-junction step every 6 frames (skip locked curriculum domains for adenosine flux)
         if current_frame % 6 == 0:
-            dom_active_sync = np.zeros(num_domains, dtype=np.bool_)
-            for d_a in range(num_domains):
-                st_a = domain_offsets[d_a]
-                en_a = domain_offsets[d_a + 1]
-                for idx_a in range(st_a, en_a):
-                    if allowed_node_mask[flat_domains[idx_a]]:
-                        dom_active_sync[d_a] = True
-                        break
+            if dom_active_sync_buf is not None:
+                dom_active_sync = dom_active_sync_buf
+            else:
+                dom_active_sync = np.zeros(num_domains, dtype=np.bool_)
+                for d_a in range(num_domains):
+                    st_a = domain_offsets[d_a]
+                    en_a = domain_offsets[d_a + 1]
+                    for idx_a in range(st_a, en_a):
+                        if allowed_node_mask[flat_domains[idx_a]]:
+                            dom_active_sync[d_a] = True
+                            break
             syncytium_step(
                 num_domains, syncytium_adjacency,
                 dopamine, serotonin, norepinephrine, acetylcholine,
@@ -1372,19 +1413,27 @@ class WormEnvironment:
         self.headless_eggs_buffer = np.zeros((32, 4), dtype=np.float64)
         self.headless_eggs_active = np.zeros(32, dtype=np.bool_)
 
-        # Zero-Allocation Sparse Buffers
+        # Zero-Allocation Sparse & brain_step Scratch Buffers
         max_synapses = blueprint.num_neurons * blueprint.num_neurons
         self.csr_indices = np.zeros(max_synapses, dtype=np.int32)
         self.csr_indptr = np.zeros(blueprint.num_neurons + 1, dtype=np.int32)
         self.csc_indices = np.zeros(max_synapses, dtype=np.int32)
         self.csc_indptr = np.zeros(blueprint.num_neurons + 1, dtype=np.int32)
+        self.active_mask_one = np.ones(1, dtype=np.bool_)
+        self.dom_active_sync = np.zeros(nd, dtype=np.bool_)
+        self.combined_tier_anatomy_mask = np.zeros(max_synapses, dtype=np.float64)
+        self.brain_scratch_nf = np.zeros((7, blueprint.num_neurons), dtype=np.float64)
+        self.brain_scratch_nb = np.zeros((1, blueprint.num_neurons), dtype=np.bool_)
+        self.brain_scratch_df = np.zeros((18, nd), dtype=np.float64)
+        self.brain_scratch_di = np.zeros((5, nd), dtype=np.int32)
+        self.brain_scratch_db = np.zeros((11, nd), dtype=np.bool_)
+        self._refresh_tier_masks()
 
-        # Enforce anatomy and active curriculum tier masks before sparse matrix compilation
-        if hasattr(self.blueprint, 'flat_anatomy_mask') and len(self.blueprint.flat_anatomy_mask) == len(self.flat_tier_mask):
-            self.weights *= (self.blueprint.flat_anatomy_mask * self.flat_tier_mask)
-        else:
-            self.weights *= self.flat_tier_mask
-        self.initial_weights = self.weights.copy()
+        # Enforce anatomy and active curriculum tier masks in a single fused pass
+        _reset_masked_weights_numba(
+            self.dna, self.dna, self.combined_tier_anatomy_mask,
+            self.weights, self.blueprint.synapse_count, False
+        )
 
         # 1. Execute Embryonic Pcdh-gamma Homophilic Culling with Phylogenetic Protection
         self.embryonic_culled_count = apply_pcdh_culling(
@@ -1407,6 +1456,24 @@ class WormEnvironment:
             self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
         )
 
+    def _refresh_tier_masks(self):
+        """Precomputes combined anatomy*tier mask and domain activity flags once per tier."""
+        if hasattr(self.blueprint, 'flat_anatomy_mask') and len(self.blueprint.flat_anatomy_mask) == len(self.flat_tier_mask):
+            np.multiply(self.blueprint.flat_anatomy_mask, self.flat_tier_mask, out=self.combined_tier_anatomy_mask)
+        else:
+            np.copyto(self.combined_tier_anatomy_mask, self.flat_tier_mask)
+        self.dom_active_sync.fill(False)
+        dom_off = self.blueprint.domain_offsets
+        flat_d = self.blueprint.flat_domains
+        allowed = self.allowed_node_mask
+        for d_a in range(self.num_domains):
+            st_a = dom_off[d_a]
+            en_a = dom_off[d_a + 1]
+            for idx_a in range(st_a, en_a):
+                if allowed[flat_d[idx_a]]:
+                    self.dom_active_sync[d_a] = True
+                    break
+
     def reset(self, dna=None, starting_yolk=None, curriculum_tier=None, life_seed=None):
         if starting_yolk is not None:
             self.starting_yolk = starting_yolk
@@ -1425,6 +1492,7 @@ class WormEnvironment:
                 self.phylogenetic_mask[ancestor_nodes] = True
             tier_mask_2d = np.outer(self.allowed_node_mask, self.allowed_node_mask)
             self.flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
+            self._refresh_tier_masks()
             self.max_stomach = float(
                 active_tier.max_stomach
                 if getattr(active_tier, 'max_stomach', None) is not None
@@ -1443,28 +1511,34 @@ class WormEnvironment:
             self.connectome_ratio_u = float(getattr(active_tier, 'connectome_ratio_u', 1.0))
             self.radius_ratio_r = float(getattr(active_tier, 'radius_ratio_r', 1.0))
 
+        syn_count = self.blueprint.synapse_count
         if dna is not None:
-            from systems.state_manager import _upgrade_physio_tail_if_compatible
-            dna = _upgrade_physio_tail_if_compatible(dna, self.blueprint, getattr(self.blueprint, 'dna_length', None))
+            expected_len = getattr(self.blueprint, 'dna_length', len(dna))
+            if len(dna) != expected_len:
+                from systems.state_manager import _upgrade_physio_tail_if_compatible
+                dna = _upgrade_physio_tail_if_compatible(dna, self.blueprint, expected_len)
             if len(self.dna) != len(dna):
                 self.dna = np.copy(dna)
+                _reset_masked_weights_numba(
+                    self.dna, self.dna, self.combined_tier_anatomy_mask,
+                    self.weights, syn_count, False
+                )
             else:
-                np.copyto(self.dna, dna)
-            syn_count = self.blueprint.synapse_count
-            np.copyto(self.weights, np.abs(self.dna[:syn_count]))
+                _reset_masked_weights_numba(
+                    dna, self.dna, self.combined_tier_anatomy_mask,
+                    self.weights, syn_count, dna is not self.dna
+                )
             physio_src = self.dna[syn_count:]
             if len(physio_src) > 0:
                 p_len = min(len(self.physio_dna), len(physio_src))
                 np.copyto(self.physio_dna[:p_len], physio_src[:p_len])
             self.worm_decay = self.physio_dna[1]
             self.worm_cpg = max(1, int(self.physio_dna[2]))
-            if hasattr(self.blueprint, 'flat_anatomy_mask') and len(self.blueprint.flat_anatomy_mask) == len(self.flat_tier_mask):
-                self.weights *= (self.blueprint.flat_anatomy_mask * self.flat_tier_mask)
-            else:
-                self.weights *= self.flat_tier_mask
-            self.initial_weights = self.weights.copy()
         else:
-            np.copyto(self.weights, self.initial_weights)
+            _reset_masked_weights_numba(
+                self.dna, self.dna, self.combined_tier_anatomy_mask,
+                self.weights, syn_count, False
+            )
 
         # 1. Execute Embryonic Pcdh-gamma Homophilic Culling with Phylogenetic Protection
         self.neuron_health.fill(1.0)
@@ -1525,11 +1599,11 @@ class WormEnvironment:
         self.resurrected_domains.fill(0)
         det_rng = np.random.Generator(np.random.PCG64(int(life_seed))) if life_seed is not None else None
         if det_rng is not None:
-            self.refractory_timers = det_rng.integers(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
+            self.refractory_timers[:] = det_rng.integers(0, 5, size=self.blueprint.num_neurons)
             self.rng_state[0] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
             self.rng_state[1] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
         else:
-            self.refractory_timers = np.random.randint(0, 5, size=self.blueprint.num_neurons).astype(np.float64)
+            self.refractory_timers[:] = np.random.randint(0, 5, size=self.blueprint.num_neurons)
             self.rng_state[0] = np.uint64(random.getrandbits(63) | 1)
             self.rng_state[1] = np.uint64(random.getrandbits(63) | 1)
 
@@ -1810,7 +1884,14 @@ class WormEnvironment:
                 self.bird_odor_state,
                 self.domain_metab_state,
                 self.metab_ema_state,
-                eggs_laid_count
+                eggs_laid_count,
+                self.active_mask_one,
+                self.dom_active_sync,
+                self.brain_scratch_nf,
+                self.brain_scratch_nb,
+                self.brain_scratch_df,
+                self.brain_scratch_di,
+                self.brain_scratch_db
             )
 
             self.frames_lived += steps_done
@@ -1900,32 +1981,6 @@ class WormEnvironment:
         if np.any(self.allowed_node_mask):
             return float(np.mean(self.neuron_health[self.allowed_node_mask]))
         return float(np.mean(self.neuron_health))
-
-    def step_visual(self):
-        """Sequential in-process pipeline: Step 1 - Visual & Sensory Processing."""
-        eye_l = self.blueprint.idx_eye_l if hasattr(self.blueprint, 'idx_eye_l') else 0
-        eye_r = self.blueprint.idx_eye_r if hasattr(self.blueprint, 'idx_eye_r') else eye_l + 1
-        return self.inputs[eye_l:eye_r + 1]
-
-    def step_cognitive(self):
-        """Sequential in-process pipeline: Step 2 - Cognitive Core Processing."""
-        return self.activations
-
-    def step_motor(self):
-        """Sequential in-process pipeline: Step 3 - Motor Hub & Actuator Processing."""
-        return self.is_dead, self.death_reason, False, False
-
-    def step_sequential(self, fast_mode=True):
-        """
-        Sequential in-process evaluation pipeline:
-        step_visual() -> step_cognitive() -> step_motor()
-        Executes unified sequential evaluation in-process, eliminating
-        multi-process OS scheduling bottlenecks during evolutionary training.
-        """
-        self.step_visual()
-        self.step_cognitive()
-        self.step_motor()
-        return self.step(fast_mode=fast_mode)
 
     def step(self, fast_mode=True):
         if self.is_dead: 
@@ -2046,7 +2101,13 @@ class WormEnvironment:
             self.connectome_ratio_u,
             self.raw_bird_odor,
             self.bird_odor_state,
-            self.domain_metab_state
+            self.domain_metab_state,
+            self.active_mask_one,
+            self.brain_scratch_nf,
+            self.brain_scratch_nb,
+            self.brain_scratch_df,
+            self.brain_scratch_di,
+            self.brain_scratch_db
         )
 
         step_gain = self.food_yield if meal_triggered else 0.0
@@ -2062,10 +2123,6 @@ class WormEnvironment:
                 self.domain_activity[d] = float(np.mean(self.node_traces[d_nodes]))
 
         if self.frames_lived % 6 == 0:
-            dom_active_sync = np.array(
-                [any(self.allowed_node_mask[self.blueprint.astrocyte_domains[d]]) if d < len(self.blueprint.astrocyte_domains) else False for d in range(self.num_domains)],
-                dtype=np.bool_
-            )
             syncytium_step(
                 self.num_domains, self.blueprint.syncytium_adjacency,
                 self.dopamine, self.serotonin, self.norepinephrine, self.acetylcholine,
@@ -2079,7 +2136,7 @@ class WormEnvironment:
                 self.syncytium_weights,
                 self.domain_activity,
                 getattr(self.blueprint, 'domain_hemisphere', None),
-                dom_active_sync
+                self.dom_active_sync
             )
 
         # ====================================================================

@@ -181,7 +181,7 @@ def test_inhibitory_synaptic_potentiation():
     print("🧪 2. INHIBITORY SYNAPTIC CURRENT MODULATION (mIPSC SCALING)")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     physio_dna = get_physio_dna(blueprint)
 
     # Select an inhibitory interneuron and a postsynaptic target
@@ -230,7 +230,7 @@ def test_fast_spiking_refractory_acceleration():
     print("🧪 3. FAST-SPIKING INTERNEURON REFRACTORY ACCELERATION")
     print("=" * 65)
 
-    blueprint = OrganismBlueprint("species_org_v7_3.json")
+    blueprint = OrganismBlueprint("species_org_v11.json")
     physio_dna = get_physio_dna(blueprint)
 
     inh_node = 520

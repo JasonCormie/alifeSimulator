@@ -28,7 +28,7 @@ from systems.simulator import WormEnvironment
 from systems.state_manager import _upgrade_physio_tail_if_compatible
 
 
-def _make_env(species_file="species_org_v10.json", tier_idx=4):
+def _make_env(species_file="species_org_v11.json", tier_idx=4):
     bp = OrganismBlueprint(species_file)
     cm = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint()
@@ -95,7 +95,7 @@ def _call_brain_step(worm, frames_lived=2000, physio_override=None, pass_dserine
 
 
 def test_1_legacy_none_compat():
-    _, _, worm = _make_env("species_org_v10.json", tier_idx=4)
+    _, _, worm = _make_env("species_org_v11.json", tier_idx=4)
     _call_brain_step(worm, frames_lived=2001, pass_dserine=False)
     print("  [PASS] Legacy domain_d_serine=None & domain_glycine=None signature verified.")
 
@@ -104,7 +104,7 @@ def test_1_genome_bounds_backward_compat_and_syncytium(run_legacy_none=False):
     print("\n=================================================================")
     print("🧪 1. 28-GENE PHYSIO_DNA BOUNDS, BACKWARD COMPAT & CX43 DIFFUSION")
     print("=================================================================")
-    bp, _, worm = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm = _make_env("species_org_v11.json", tier_idx=4)
     labels = bp.get_physio_labels()
     assert len(bp.physio_start) >= 28, f"Expected >= 28 physio genes, got {len(bp.physio_start)}"
     assert len(labels) == len(bp.physio_start)
@@ -161,8 +161,8 @@ def test_2_glycolytic_phgdh_metabolic_gate_and_glyt1_sink():
     print("\n=================================================================")
     print("🧪 2. ASTROCYTIC PHGDH GLYCOLYTIC GATE & ATP-DEPENDENT GLYT1 SINK")
     print("=================================================================")
-    bp, _, worm_fed = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_starved = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_fed = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_starved = _make_env("species_org_v11.json", tier_idx=4)
 
     cog_doms = np.where(~bp.motor_domain_mask)[0]
     d_cog = int(cog_doms[0])
@@ -197,10 +197,10 @@ def test_3_theta_bell_curve_and_wakefulness_dimmer():
     print("\n=================================================================")
     print("🧪 3. BELL-SHAPED THETA FREQUENCY TUNING & WAKEFULNESS DIMMER")
     print("=================================================================")
-    bp, _, worm_silent = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_theta = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_tetanus = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_nrem = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_silent = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_theta = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_tetanus = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_nrem = _make_env("species_org_v11.json", tier_idx=4)
 
     # Select a non-motor, non-photoreceptor cortical/DG domain with >= 8 nodes
     target_d = -1
@@ -257,7 +257,7 @@ def test_4_regional_daao_cpg_restraint_and_hypothalamic_pap_retraction():
     print("\n=================================================================")
     print("🧪 4. REGIONAL DAAO, CPG FREQUENCY RESTRAINT & INTERO PAP RETRACTION")
     print("=================================================================")
-    bp, _, worm = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm = _make_env("species_org_v11.json", tier_idx=4)
     dg_dom = int(np.where(bp.dg_domains_mask)[0][0])
     mot_dom = int(np.where(bp.motor_domain_mask)[0][0])
     intero_dom = int(worm.node_to_domain[bp.idx_stomach_cramp])
@@ -273,7 +273,7 @@ def test_4_regional_daao_cpg_restraint_and_hypothalamic_pap_retraction():
     )
 
     # Dorsal-horn nociceptive D-serine wind-up under acute pain
-    _, _, worm_pain = _make_env("species_org_v10.json", tier_idx=4)
+    _, _, worm_pain = _make_env("species_org_v11.json", tier_idx=4)
     worm_pain.domain_d_serine.fill(0.12)
     for step_i in range(10):
         worm_pain.inputs[bp.idx_pain_l] = 1.0
@@ -288,8 +288,8 @@ def test_4_regional_daao_cpg_restraint_and_hypothalamic_pap_retraction():
     cpg_n = int(cpg_nodes[0])
     cpg_d = int(worm.node_to_domain[cpg_n])
 
-    _, _, worm_cpg_lo = _make_env("species_org_v10.json", tier_idx=6)
-    _, _, worm_cpg_hi = _make_env("species_org_v10.json", tier_idx=6)
+    _, _, worm_cpg_lo = _make_env("species_org_v11.json", tier_idx=6)
+    _, _, worm_cpg_hi = _make_env("species_org_v11.json", tier_idx=6)
     for w_cpg in (worm_cpg_lo, worm_cpg_hi):
         w_cpg.allowed_node_mask[cpg_n] = True
         w_cpg.neuron_health.fill(1.0)
@@ -320,8 +320,8 @@ def test_4_regional_daao_cpg_restraint_and_hypothalamic_pap_retraction():
     assert np.allclose(amps_hi, 1.0), "CPG burst amplitude must remain unattenuated (1.0)"
 
     # Hypothalamic INTERO (SON analog): severe cramp triggers reversible PAP retraction escape
-    _, _, worm_euhydrated = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_cramp = _make_env("species_org_v10.json", tier_idx=4)
+    _, _, worm_euhydrated = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_cramp = _make_env("species_org_v11.json", tier_idx=4)
     worm_euhydrated.domain_d_serine[intero_dom] = 0.45
     worm_cramp.domain_d_serine[intero_dom] = 0.45
     for step_i in range(12):
@@ -344,10 +344,10 @@ def test_5_neutral_baseline_glun2a_brake_and_bcm_plasticity():
     print("\n=================================================================")
     print("🧪 5. NEUTRAL BASELINE, INVERTED-U GLUN2A BRAKE & BCM SLIDING PLASTICITY")
     print("=================================================================")
-    bp, _, worm_low_tonic = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_tonic = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_phasic = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_overdose = _make_env("species_org_v10.json", tier_idx=4)
+    bp, _, worm_low_tonic = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_tonic = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_phasic = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_overdose = _make_env("species_org_v11.json", tier_idx=4)
 
     # Pick two unlocked hidden excitatory white-matter nodes
     cand = [
@@ -409,9 +409,9 @@ def test_5_neutral_baseline_glun2a_brake_and_bcm_plasticity():
     # At moderate postsynaptic trace y_j = 0.11:
     # - Phasic D-serine (0.95 -> theta_m ~ 0.08) unlocks LTP synaptic tagging (y_j > theta_m)!
     # - Depleted D-serine (0.04 -> theta_m ~ 0.23) blocks LTP tagging AND induces cooperative BCM-LTD!
-    _, _, worm_bcm_ltp = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_bcm_ltd = _make_env("species_org_v10.json", tier_idx=4)
-    _, _, worm_bcm_nogly = _make_env("species_org_v10.json", tier_idx=4)
+    _, _, worm_bcm_ltp = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_bcm_ltd = _make_env("species_org_v11.json", tier_idx=4)
+    _, _, worm_bcm_nogly = _make_env("species_org_v11.json", tier_idx=4)
 
     for w in (worm_bcm_ltp, worm_bcm_ltd, worm_bcm_nogly):
         bp.flat_anatomy_mask[w_idx] = 1.0
@@ -470,7 +470,7 @@ def test_6_checkpoint_auto_upgrade_and_champion_competency():
         with np.load(path) as raw:
             dna = raw["weights"] if "weights" in raw else raw["dna"]
             ckpt_seed = int(raw["seed"]) if "seed" in raw else 645319
-        species_path = "species_org_v11.json" if len(dna) >= (1168 * 1168) else "species_org_v10.json"
+        species_path = "species_org_v11.json" if len(dna) >= (1168 * 1168) else "species_org_v11.json"
         bp = OrganismBlueprint(species_path, seed=ckpt_seed)
         cm = Curriculum(blueprint=bp, seed=ckpt_seed)
 

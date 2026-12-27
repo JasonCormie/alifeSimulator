@@ -5,8 +5,7 @@ Verifies:
 1. Domain-specific E/I ratios & excitotoxicity warning detection.
 2. Synaptic weight delta gradients (ΔW), exploding weights, and NaN/Inf detection.
 3. Localized ATP depletion per node (Astrocyte Capitalism metabolic burn).
-4. In-process sequential runner pipeline: step_visual(), step_cognitive(), step_motor(), step_sequential().
-5. Three-panel anatomical display rendering execution in headless dummy video mode.
+4. Three-panel anatomical display rendering execution in headless dummy video mode.
 """
 
 import os
@@ -27,7 +26,7 @@ from systems.ipc_shm import OrganismSharedMemory, RING_BUFFER_DEPTH
 
 def test_domain_ei_ratios_and_excitotoxicity():
     print("🔬 [Test 1] Testing Domain E/I Ratios & Excitotoxicity Alerting...")
-    bp = OrganismBlueprint("species_org_v7_3.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     curriculum = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint(width=900.0, height=1000.0)
     dna = generate_dna(bp, curriculum, 0)
@@ -57,7 +56,7 @@ def test_domain_ei_ratios_and_excitotoxicity():
 
 def test_weight_delta_gradients_and_corruption():
     print("🔬 [Test 2] Testing Weight Delta Gradients (ΔW) & NaN/Exploding Detection...")
-    bp = OrganismBlueprint("species_org_v7_3.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     curriculum = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint(width=900.0, height=1000.0)
     dna = generate_dna(bp, curriculum, 0)
@@ -90,7 +89,7 @@ def test_weight_delta_gradients_and_corruption():
 
 def test_localized_atp_burn_and_astrocyte_capitalism():
     print("🔬 [Test 3] Testing Localized ATP Depletion & Astrocyte Capitalism...")
-    bp = OrganismBlueprint("species_org_v7_3.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     curriculum = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint(width=900.0, height=1000.0)
     dna = generate_dna(bp, curriculum, 0)
@@ -108,37 +107,12 @@ def test_localized_atp_burn_and_astrocyte_capitalism():
     assert atp_stats["max_atp_burn"] >= 0.0
     print("   ✅ Localized node ATP depletion metric verified.")
 
-def test_sequential_in_process_runner():
-    print("🔬 [Test 4] Testing Sequential In-Process Runner Pipeline...")
-    bp = OrganismBlueprint("species_org_v7_3.json")
-    curriculum = Curriculum(blueprint=bp)
-    env_bp = EnvironmentBlueprint(width=900.0, height=1000.0)
-    dna = generate_dna(bp, curriculum, 0)
-    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curriculum, env_blueprint=env_bp)
-
-    # 1. Test step_visual()
-    env.step_visual()
-    print("   ✅ step_visual() executed successfully.")
-
-    # 2. Test step_cognitive()
-    env.step_cognitive()
-    print("   ✅ step_cognitive() executed successfully.")
-
-    # 3. Test step_motor()
-    is_dead, reason, meal, bird = env.step_motor()
-    print(f"   ✅ step_motor() executed successfully (Dead: {is_dead}, Reason: {reason}).")
-
-    # 4. Test step_sequential()
-    for _ in range(10):
-        is_dead, reason, meal, bird = env.step_sequential(fast_mode=True)
-    print(f"   ✅ step_sequential() completed 10 iterations sequentially in-process.")
-
 def test_three_panel_display_rendering():
     print("🔬 [Test 5] Testing Three-Panel Anatomical Display Rendering...")
     import pygame
     from runners.headed import draw_three_panel_anatomical_display
 
-    bp = OrganismBlueprint("species_org_v7_3.json")
+    bp = OrganismBlueprint("species_org_v11.json")
     curriculum = Curriculum(blueprint=bp)
     env_bp = EnvironmentBlueprint(width=900.0, height=1000.0)
     dna = generate_dna(bp, curriculum, 0)
@@ -163,9 +137,8 @@ def test_three_panel_display_rendering():
         shm_ctx.sensory_ring[0, 0] = 42.0     # tick
         shm_ctx.sensory_ring[0, 5] = 4500.0   # stomach
         shm_ctx.sensory_ring[0, 6] = 95.0     # health
-        shm_ctx.axon_vis_ring[0, :32] = 0.8   # SAC ACh
-        shm_ctx.axon_vis_ring[0, 32:64] = 0.4 # SAC GABA
-        shm_ctx.axon_cog_ring[0, 0:3] = 1.0   # DG spikes (3 units)
+        shm_ctx.callosum_l2r_ring[0, :32] = 0.8   # Left hemisphere callosal spikes
+        shm_ctx.callosum_r2l_ring[0, :32] = 0.4   # Right hemisphere callosal spikes
         shm_ctx.egress_ring[0, 2] = 5         # 5 motors
         shm_ctx.egress_ring[0, 3] = 0.7       # Thrust L
         shm_ctx.egress_ring[0, 4] = 0.6       # Thrust R
@@ -191,7 +164,6 @@ if __name__ == "__main__":
     test_domain_ei_ratios_and_excitotoxicity()
     test_weight_delta_gradients_and_corruption()
     test_localized_atp_burn_and_astrocyte_capitalism()
-    test_sequential_in_process_runner()
     test_three_panel_display_rendering()
     
     # Clean up scratch csv if created
