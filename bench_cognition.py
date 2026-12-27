@@ -1202,6 +1202,9 @@ def run_assay_5_delayed_visceral_cta(subject):
         env.vlpo_state[:] = 0
         env.stomach[0] = env.max_stomach
         env.worm_health[0] = 100.0
+        env.foods_active[:] = False
+        env.birds_active[:] = False
+        env.bots_active[:] = False
         w2 = env.weights.reshape((N, N))
         for s in flavor_nodes:
             for d_n in cta_dst[:4]:
@@ -1209,24 +1212,37 @@ def run_assay_5_delayed_visceral_cta(subject):
                     if w2[s, d_n] == 0.0:
                         w2[s, d_n] = 0.08
         env.compile_sparse_matrices()
-        # Ingestive bout at t=0: novel food evokes high ACh novelty stamping; familiar food is habituated (low ACh)
+        # Ingestive bout at t=0: single food right at the worm's mouth evokes real olfactory input;
+        # novel food evokes high ACh novelty stamping, familiar food is habituated (low ACh)
         for _ in range(12):
             env.inputs.fill(0.0)
+            env.foods_active[:] = False
+            env.foods_active[0] = True
+            env.foods_x[0] = env.worm_x[0] + 3.0 * math.cos(env.worm_angle[0])
+            env.foods_y[0] = env.worm_y[0] + 3.0 * math.sin(env.worm_angle[0])
             if 0 <= bp.idx_bite < N:
                 env.inputs[bp.idx_bite] = 0.90
+                env.refractory_timers[bp.idx_bite] = 0.0
             for s in flavor_nodes:
                 env.inputs[s] = 0.95
             env.acetylcholine[:] = 0.90 if tag_novel else 0.02
-            env.step(fast_mode=False)
-        # 20s (1,200f) delay gap (quiet wake)
+            env.stomach[0] = env.max_stomach
+            env.worm_health[0] = 100.0
+            env.vlpo_state[:] = 0
+            env.step(fast_mode=True)
+        # 20s (1,200f) delay gap (isolated quiet wake: no stray food smells or bites)
+        env.foods_active[:] = False
         env.inputs.fill(0.0)
         w_pre = env.weights.reshape((N, N))[np.ix_(src_arr, dst_arr)].copy()
         for _ in range(1200):
+            env.inputs.fill(0.0)
             env.stomach[0] = env.max_stomach
             env.worm_health[0] = 100.0
             env.vlpo_state[:] = 0
             env.adenosine_pool[:] = 5.0
-            env.step(fast_mode=False)
+            if 0 <= bp.idx_bite < N:
+                env.activations[bp.idx_bite] = 0.0
+            env.step(fast_mode=True)
         tag_post_gap = float(np.mean(env.cog_state[5, src_arr]))
         # Delayed visceral malaise (genuine STOMACH_CRAMP via low stomach ratio -> PBN-CGRP reactivation)
         if induce_cramp and 0 <= bp.idx_stomach_cramp < N:
@@ -1236,7 +1252,7 @@ def run_assay_5_delayed_visceral_cta(subject):
                 env.stomach[0] = 0.01 * env.max_stomach
                 env.worm_health[0] = 100.0
                 env.vlpo_state[:] = 0
-                env.step(fast_mode=False)
+                env.step(fast_mode=True)
         w_post = env.weights.reshape((N, N))[np.ix_(src_arr, dst_arr)].copy()
         return w_post - w_pre, tag_post_gap
 

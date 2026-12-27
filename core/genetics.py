@@ -262,7 +262,7 @@ def seed_cerebellar_tracts(brain_matrix, blueprint, curriculum, target_tier, rng
     _wire(vestib, ubc, 0.75, 0.25, 0.45)
     _wire(vestib, dcn_exc, 0.65, 0.20, 0.38)
     _wire(ubc, pc, 0.55, 0.14, 0.28)
-    _wire(pc, dcn, 0.65, 0.18, 0.32)
+    _wire(pc, dcn, 0.45, 0.06, 0.12)
     for no_n in no_cells:
         io_tgt = blueprint.idx_io_climbing_l if blueprint.node_hemisphere[no_n] <= 0 else blueprint.idx_io_climbing_r
         if 0 <= io_tgt < N and io_tgt in allowed_set:
@@ -523,6 +523,12 @@ def seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_t
 
 def generate_dna(blueprint, curriculum, target_tier=0, seed=None):
     """Spawns the Adam/Eve of a new bloodline, strictly enforcing Curriculum limits."""
+    if int(target_tier) > 0:
+        dna_curr = generate_dna(blueprint, curriculum, target_tier=0, seed=seed)
+        for t_step in range(1, int(target_tier) + 1):
+            step_seed = None if seed is None else (int(seed) + (t_step * 1009))
+            dna_curr = randomize_new_tier_nodes(dna_curr, t_step, blueprint, curriculum, seed=step_seed)
+        return dna_curr
     rng = np.random.RandomState(seed) if seed is not None else np.random
     # 1. FETAL SYNAPTIC OVERPRODUCTION (Enforcing Dale's Principle)
     brain_matrix = rng.uniform(0.01, 0.25, (blueprint.num_neurons, blueprint.num_neurons))

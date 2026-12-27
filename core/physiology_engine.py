@@ -620,51 +620,57 @@ def _hipp_pfc_fast_substep(
     ca3_m4_gate = max(0.25, 1.0 - (0.70 * m_m4))
     has_cog = (cog_state is not None and cog_state.shape[0] >= 6)
 
-    for _sub in range(4):
-        for i in range(num_neurons):
-            bt = node_biophysics_type[i]
-            if bt < 14 or bt > 20:
+    for i in range(num_neurons):
+        bt = node_biophysics_type[i]
+        if bt < 14 or bt > 20:
+            continue
+        if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
+            ampa_g[i] = 0.0
+            gaba_pv_g[i] = 0.0
+            v_fast[i] = 0.0
+            continue
+        d_i = node_to_domain[i]
+        g_exc_in = 0.0
+        g_inh_in = 0.0
+        s_ptr = csc_indptr[i]
+        e_ptr = csc_indptr[i + 1]
+        for ptr in range(s_ptr, e_ptr):
+            j = csc_indices[ptr]
+            if not allowed_node_mask[j] or neuron_health[j] <= 0.0:
                 continue
-            if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
-                ampa_g[i] = 0.0
-                gaba_pv_g[i] = 0.0
-                v_fast[i] = 0.0
+            sig_j = signals[j]
+            if sig_j == 0.0:
                 continue
-            d_i = node_to_domain[i]
-            g_exc_in = 0.0
-            g_inh_in = 0.0
-            s_ptr = csc_indptr[i]
-            e_ptr = csc_indptr[i + 1]
-            for ptr in range(s_ptr, e_ptr):
-                j = csc_indices[ptr]
-                if not allowed_node_mask[j] or neuron_health[j] <= 0.0:
-                    continue
-                sig_j = signals[j]
-                if sig_j == 0.0:
-                    continue
-                w = weights[j * num_neurons + i]
-                if w == 0.0:
-                    continue
-                bt_j = node_biophysics_type[j]
-                val = sig_j * w
-                if node_signs[j] > 0.0:
-                    if bt == 16 and bt_j == 16:
-                        val *= ca3_m4_gate * f_ca3_div
-                    elif bt == 17 and bt_j == 16:
-                        val *= ca3_m4_gate
-                    elif bt == 20 and lpgi_freeze_active and (not is_zone3_crisis) and bt_j != 19:
-                        # Associative D2 No-Go locks distractors out of MD during Zone 2 freeze
-                        val *= 0.15
-                    g_exc_in += val
-                else:
-                    g_inh_in += abs(val)
-            if has_cog and (bt == 19 or bt == 20) and (not is_zone3_crisis):
-                ne_d = norepinephrine[d_i]
-                g_a2a = (1.0 + (0.45 * p_wm_glun2b_gain)) if (0.08 <= ne_d <= 0.52) else 1.0
-                g_exc_in += (cog_state[3, i] * g_a2a) + (0.35 * cog_state[4, i])
-            ampa_g[i] = (ampa_g[i] * alpha_ampa) + ((1.0 - alpha_ampa) * g_exc_in)
-            gaba_pv_g[i] = (gaba_pv_g[i] * alpha_gaba) + ((1.0 - alpha_gaba) * g_inh_in)
-            v_fast[i] = (v_fast[i] * alpha_vm) + ((1.0 - alpha_vm) * (ampa_g[i] - (0.65 * gaba_pv_g[i])))
+            w = weights[j * num_neurons + i]
+            if w == 0.0:
+                continue
+            bt_j = node_biophysics_type[j]
+            val = sig_j * w
+            if node_signs[j] > 0.0:
+                if bt == 16 and bt_j == 16:
+                    val *= ca3_m4_gate * f_ca3_div
+                elif bt == 17 and bt_j == 16:
+                    val *= ca3_m4_gate
+                elif bt == 20 and lpgi_freeze_active and (not is_zone3_crisis) and bt_j != 19:
+                    # Associative D2 No-Go locks distractors out of MD during Zone 2 freeze
+                    val *= 0.15
+                g_exc_in += val
+            else:
+                g_inh_in += abs(val)
+        if has_cog and (bt == 19 or bt == 20) and (not is_zone3_crisis):
+            ne_d = norepinephrine[d_i]
+            g_a2a = (1.0 + (0.45 * p_wm_glun2b_gain)) if (0.08 <= ne_d <= 0.52) else 1.0
+            g_exc_in += (cog_state[3, i] * g_a2a) + (0.35 * cog_state[4, i])
+        ag = ampa_g[i]
+        gg = gaba_pv_g[i]
+        vf = v_fast[i]
+        for _sub in range(4):
+            ag = (ag * alpha_ampa) + ((1.0 - alpha_ampa) * g_exc_in)
+            gg = (gg * alpha_gaba) + ((1.0 - alpha_gaba) * g_inh_in)
+            vf = (vf * alpha_vm) + ((1.0 - alpha_vm) * (ag - (0.65 * gg)))
+        ampa_g[i] = ag
+        gaba_pv_g[i] = gg
+        v_fast[i] = vf
 
 
 @njit(inline='never', fastmath=True, nogil=True, cache=True)
@@ -4254,7 +4260,6 @@ def brain_step(
         u_eff = max(1.0, float(connectome_ratio_u))
         u_scale_rest = u_eff ** -0.15
         u_scale_soma = u_eff ** 0.15
-        p_target_d = 0.60 / float(max(1, num_domains))
         has_maturity = (node_synaptic_maturity is not None and len(node_synaptic_maturity) >= num_neurons)
         dom_burn.fill(0.0)
         total_neural_burn = 0.0
@@ -4276,7 +4281,14 @@ def brain_step(
             stomach_ratio_lac = max(0.0, min(1.0, stomach[0] / max(1.0, max_stomach_val)))
             glc_lac = stomach_ratio_lac / (stomach_ratio_lac + 0.12)
             for d_mb in range(num_domains):
-                excess_burn_d = max(0.0, dom_burn[d_mb] - p_target_d)
+                if motor_domain_mask[d_mb] or is_photo_domain[d_mb]:
+                    excess_burn_d = 0.0
+                else:
+                    st_d_mb = domain_offsets[d_mb]
+                    en_d_mb = domain_offsets[d_mb + 1] if (d_mb + 1) < len(domain_offsets) else len(flat_domains)
+                    dom_n_mb = max(1, en_d_mb - st_d_mb)
+                    p_target_d = max(0.010, ((0.00130 * u_scale_rest) + 0.00035) * float(dom_n_mb))
+                    excess_burn_d = max(0.0, dom_burn[d_mb] - p_target_d)
                 domain_metab_state[d_mb] = max(0.0, (0.94 * domain_metab_state[d_mb]) + (18.0 * excess_burn_d))
                 if domain_lactate is not None and d_mb < len(domain_lactate):
                     if excess_burn_d > 0.0:

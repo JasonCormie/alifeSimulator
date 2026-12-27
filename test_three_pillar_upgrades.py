@@ -192,7 +192,7 @@ def test_pillar1_allometry_maturity_brakes_and_hybrid_oviposition():
     env.egg_cooldown = 0
     env.satiety_leptin[0] = 0.50  # below legacy 0.60 capital gate, passes income 0.45 gate
     env.metab_ema_state[:] = [0.85, 0.25]  # positive F_net >= 0.05 * P_ema
-    env.stomach[0] = env.egg_cost + (2.0 * 280.0 * env.radius_ratio_r * 0.85) + 100.0
+    env.stomach[0] = env.egg_cost + (2.0 * 280.0 * env.radius_ratio_r * 1.05) + 100.0
     assert env.stomach[0] < 0.70 * env.max_stomach, "Test setup should be below capital 70% threshold"
     env.step(fast_mode=True)
     assert env.eggs_laid_total == 1, f"Hybrid income gate should lay egg at positive F_net, laid={env.eggs_laid_total}"

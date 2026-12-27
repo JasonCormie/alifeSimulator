@@ -60,6 +60,7 @@ def test_1_split_rng_crn_independence():
 def test_2_card_cb_dcn_active_pnn_and_turn_subtraction():
     bp, curr, env = _make_env(tier=6, seed=42)
     env.frames_lived = int(env.physio_dna[18] + env.physio_dna[19]) + 50
+    env.stomach[0] = env.max_stomach
     env.vlpo_state[:] = 0
     env.ambient_gaba[:] = 0.0
 
@@ -185,7 +186,9 @@ def test_3_rem_monoamine_silence_and_swr_p_struct():
     w_ne_leak = float(env.weights[test_w_idx])
     drop_zero = 0.60 - w_zero_ne
     drop_leak = 0.60 - w_ne_leak
-    assert w_ne_leak > 0.595 and drop_leak < 0.25 * drop_zero, (
+    # Allow baseline 25-frame Section 5 axonal retraction (0.60 * (1 - 0.9995**25) = 0.00745) while requiring
+    # NE=0.4 to suppress REM-specific BLA depotentiation (>65% reduction in total drop).
+    assert w_ne_leak > 0.590 and drop_leak < 0.35 * drop_zero, (
         f"NE=0.4 REM leak must block BLA depotentiation (w_0NE={w_zero_ne:.5f}, w_leak={w_ne_leak:.5f})"
     )
     print(f"✅ test_3_rem_monoamine_silence_and_swr_p_struct passed (p_struct={ca3_p_struct_max:.3f}, w_0NE={w_zero_ne:.4f}, w_leak={w_ne_leak:.4f})")

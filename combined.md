@@ -42,7 +42,7 @@ def main():
     parser = argparse.ArgumentParser(description="Autonomous MMO Biological Client")
     parser.add_argument('--id', type=int, default=1, help="Client entity ID.")
     parser.add_argument('--dna', type=str, default="champions/tier_0_best.npz", help="Path to champion DNA npz.")
-    parser.add_argument('--schema', type=str, default="species_org_v11.json", help="Path to species JSON schema.")
+    parser.add_argument('--schema', type=str, default="species_org_v12.json", help="Path to species JSON schema.")
     parser.add_argument('--server', type=str, default=SERVER_IP, help="Server IP address.")
     parser.add_argument('--port', type=int, default=SERVER_PORT, help="Server UDP port.")
     parser.add_argument('--tier', type=int, default=0, help="Curriculum Tier.")
@@ -96,7 +96,7 @@ def main():
     oxt_metabolite = np.zeros(num_domains, dtype=np.float64)
     ecb_2ag = np.zeros(num_neurons, dtype=np.float64)
     lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
-    cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
     iprgc_melanopsin = np.zeros(2, dtype=np.float64)
     lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
     cx43_state = np.zeros((num_domains, 4), dtype=np.float64)
@@ -117,6 +117,8 @@ def main():
     neuron_health = np.ones(num_neurons, dtype=np.float64)
     neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
     synaptic_tags = np.zeros(num_neurons * num_neurons, dtype=np.float64)
+    p_struct = np.zeros(num_neurons * num_neurons, dtype=np.float32)
+    cog_state = np.zeros((6, num_neurons), dtype=np.float64)
     vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
     sac_ach = np.zeros(num_neurons, dtype=np.float64)
     sac_gaba = np.zeros(num_neurons, dtype=np.float64)
@@ -128,7 +130,7 @@ def main():
     satiety_leptin = np.full(1, 0.5, dtype=np.float64)
     satiety_ghrelin = np.zeros(1, dtype=np.float64)
     a1_receptors = np.zeros(num_domains, dtype=np.float64)
-    brain_scratch_nf = np.zeros((7, num_neurons), dtype=np.float64)
+    brain_scratch_nf = np.zeros((12, num_neurons), dtype=np.float64)
     brain_scratch_nb = np.zeros((1, num_neurons), dtype=np.bool_)
     brain_scratch_df = np.zeros((18, num_domains), dtype=np.float64)
     brain_scratch_di = np.zeros((5, num_domains), dtype=np.int32)
@@ -523,7 +525,8 @@ def main():
                                 getattr(blueprint, 'spinal_domain_mask', None),
                                 scratch_nf=brain_scratch_nf, scratch_nb=brain_scratch_nb,
                                 scratch_df=brain_scratch_df, scratch_di=brain_scratch_di,
-                                scratch_db=brain_scratch_db
+                                scratch_db=brain_scratch_db,
+                                p_struct=p_struct, cog_state=cog_state
                             )
 
                             # Accumulate neuromuscular Ca2+ twitch-tetanus contractile tension for each motor node (thrusters and OUT_BITE)
@@ -675,7 +678,7 @@ from systems.mmo_protocol import (
 def run_gateway():
     parser = argparse.ArgumentParser(description="ALife Client Master Gateway")
     parser.add_argument('--id', type=int, default=1, help="Client organism ID.")
-    parser.add_argument('--schema', type=str, default="species_org_v11.json", help="Blueprint JSON path.")
+    parser.add_argument('--schema', type=str, default="species_org_v12.json", help="Blueprint JSON path.")
     parser.add_argument('--server', type=str, default=SERVER_IP, help="Server IP address.")
     parser.add_argument('--port', type=int, default=SERVER_PORT, help="Server UDP port.")
     args = parser.parse_args()
@@ -2337,7 +2340,7 @@ from core.curriculum import Curriculum
 # ==========================================================
 parser = argparse.ArgumentParser(description="DNA Forensics & Microservice Lab")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to inspect.")
-parser.add_argument('--species', type=str, default="species_org_v11.json", help="Path to species JSON blueprint.")
+parser.add_argument('--species', type=str, default="species_org_v12.json", help="Path to species JSON blueprint.")
 parser.add_argument('--file', type=str, default="", help="Optional explicit path to .npz champion file.")
 parser.add_argument('--seed', type=int, default=None, help="Optional lineage seed override.")
 args = parser.parse_args()
@@ -2900,13 +2903,13 @@ if __name__ == "__main__":
     inspect(args.tier, args.species, args.file, args.seed)
 
 ========================================
-FILE: species_org_v11.json
+FILE: species_org_v12.json
 ========================================
 
 {
-    "species": "Org_v11_Hemispheric_Split_Ventral_Midline_2_5D",
+    "species": "Org_v12_Full_NeuroGlial_Cognition_2_5D",
     "topology_seed": 42,
-    "num_neurons": 1168,
+    "num_neurons": 1360,
     "max_stomach": 6000.0,
     "visual_color": [
         100,
@@ -2920,9 +2923,6 @@ FILE: species_org_v11.json
                 "SAC_L",
                 "VISUAL_CORTEX_L",
                 "SSC_L",
-                "CORE1_L",
-                "CORE2_L",
-                "CORE3_L",
                 "THERMAL_L",
                 "AMYGDALA_L",
                 "OLFACTORY_L",
@@ -2933,10 +2933,27 @@ FILE: species_org_v11.json
                 "CB_NUCLEI_L",
                 "CB_GRANULAR_L",
                 "CB_PURKINJE_PLCB4_L",
-                "CB_PURKINJE_ALDOC_L"
+                "CB_PURKINJE_ALDOC_L",
+                "CORE1_L",
+                "CORE2_L",
+                "CORE3_L",
+                "POS_HD_L",
+                "MEC_GRID_L",
+                "CA3_L",
+                "CA1_L",
+                "SUBICULUM_L",
+                "MPFC_L",
+                "MD_THALAMUS_L",
+                "LATERAL_SEPTUM_L",
+                "STRIATUM_D1_L",
+                "STRIATUM_D2_L",
+                "STRIATUM_TS_L",
+                "BG_GATING_L",
+                "INSULA_PBN_L",
+                "TRIGEMINAL_GRIP_L"
             ],
             "ipc_port": 5556,
-            "description": "Left Cerebral Hemisphere (536 nodes \u2014 Core 1)"
+            "description": "Left Cerebral Hemisphere (632 nodes \u2014 Core 1)"
         },
         "HEMISPHERE_R": {
             "domains": [
@@ -2944,9 +2961,6 @@ FILE: species_org_v11.json
                 "SAC_R",
                 "VISUAL_CORTEX_R",
                 "SSC_R",
-                "CORE1_R",
-                "CORE2_R",
-                "CORE3_R",
                 "THERMAL_R",
                 "AMYGDALA_R",
                 "OLFACTORY_R",
@@ -2957,10 +2971,27 @@ FILE: species_org_v11.json
                 "CB_NUCLEI_R",
                 "CB_GRANULAR_R",
                 "CB_PURKINJE_PLCB4_R",
-                "CB_PURKINJE_ALDOC_R"
+                "CB_PURKINJE_ALDOC_R",
+                "CORE1_R",
+                "CORE2_R",
+                "CORE3_R",
+                "POS_HD_R",
+                "MEC_GRID_R",
+                "CA3_R",
+                "CA1_R",
+                "SUBICULUM_R",
+                "MPFC_R",
+                "MD_THALAMUS_R",
+                "LATERAL_SEPTUM_R",
+                "STRIATUM_D1_R",
+                "STRIATUM_D2_R",
+                "STRIATUM_TS_R",
+                "BG_GATING_R",
+                "INSULA_PBN_R",
+                "TRIGEMINAL_GRIP_R"
             ],
             "ipc_port": 5557,
-            "description": "Right Cerebral Hemisphere (536 nodes \u2014 Core 2)"
+            "description": "Right Cerebral Hemisphere (632 nodes \u2014 Core 2)"
         },
         "MIDLINE_HUB": {
             "domains": [
@@ -3094,7 +3125,7 @@ FILE: species_org_v11.json
                 }
             },
             "CARD_COG_DG": {
-                "description": "Bilateral Hippocampal 3D Laminar Sandwich (L x=0..7 | R x=8..15; CORE1 y=0, CORE3 y=-1, CORE2 y=-2)",
+                "description": "Bilateral Hippocampal Spatial Loop Sandwich (L x=0..7 | R x=8..15; DG/Hilus z=1, PoS/MEC/CA3 z=4, CA1/Sub z=6)",
                 "card_size": [
                     16,
                     6
@@ -3116,42 +3147,112 @@ FILE: species_org_v11.json
                         "z_base": 1.0,
                         "x_offset": 0.0,
                         "y_offset": 0.0,
-                        "rows": 5,
+                        "rows": 3,
                         "cols": 8
                     },
                     "CORE1_R": {
                         "z_base": 1.0,
                         "x_offset": 8.0,
                         "y_offset": 0.0,
-                        "rows": 5,
+                        "rows": 3,
                         "cols": 8
                     },
                     "CORE2_L": {
                         "z_base": 1.0,
                         "x_offset": 0.0,
-                        "y_offset": -2.0,
-                        "rows": 5,
+                        "y_offset": -1.0,
+                        "rows": 3,
                         "cols": 8
                     },
                     "CORE2_R": {
                         "z_base": 1.0,
                         "x_offset": 8.0,
-                        "y_offset": -2.0,
-                        "rows": 5,
+                        "y_offset": -1.0,
+                        "rows": 3,
                         "cols": 8
                     },
                     "CORE3_L": {
                         "z_base": 1.0,
                         "x_offset": 0.0,
-                        "y_offset": -1.0,
-                        "rows": 6,
+                        "y_offset": -2.0,
+                        "rows": 2,
                         "cols": 8
                     },
                     "CORE3_R": {
                         "z_base": 1.0,
                         "x_offset": 8.0,
+                        "y_offset": -2.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "POS_HD_L": {
+                        "z_base": 4.0,
+                        "x_offset": 0.0,
+                        "y_offset": 0.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "POS_HD_R": {
+                        "z_base": 4.0,
+                        "x_offset": 8.0,
+                        "y_offset": 0.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "MEC_GRID_L": {
+                        "z_base": 4.0,
+                        "x_offset": 0.0,
                         "y_offset": -1.0,
-                        "rows": 6,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "MEC_GRID_R": {
+                        "z_base": 4.0,
+                        "x_offset": 8.0,
+                        "y_offset": -1.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "CA3_L": {
+                        "z_base": 4.0,
+                        "x_offset": 0.0,
+                        "y_offset": -2.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "CA3_R": {
+                        "z_base": 4.0,
+                        "x_offset": 8.0,
+                        "y_offset": -2.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "CA1_L": {
+                        "z_base": 6.0,
+                        "x_offset": 0.0,
+                        "y_offset": -1.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "CA1_R": {
+                        "z_base": 6.0,
+                        "x_offset": 8.0,
+                        "y_offset": -1.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "SUBICULUM_L": {
+                        "z_base": 6.0,
+                        "x_offset": 0.0,
+                        "y_offset": 0.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "SUBICULUM_R": {
+                        "z_base": 6.0,
+                        "x_offset": 8.0,
+                        "y_offset": 0.0,
+                        "rows": 1,
                         "cols": 8
                     }
                 }
@@ -3318,6 +3419,153 @@ FILE: species_org_v11.json
                         "cols": 5
                     }
                 }
+            },
+            "CARD_PFC_BG": {
+                "description": "Dorsal Mezzanine Prefrontal, Thalamic, Basal Ganglia, Insular/PBN & Trigeminal Grip Hub (16x12 at Z=+1.0, 192 nodes)",
+                "card_size": [
+                    16,
+                    12
+                ],
+                "slot_bus": {
+                    "edge": "DORSAL",
+                    "pins": 16,
+                    "start": [
+                        0.0,
+                        0.0
+                    ],
+                    "end": [
+                        15.0,
+                        11.0
+                    ]
+                },
+                "domains": {
+                    "MPFC_L": {
+                        "z_base": 1.0,
+                        "x_offset": 0.0,
+                        "y_offset": 0.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "MPFC_R": {
+                        "z_base": 1.0,
+                        "x_offset": 8.0,
+                        "y_offset": 0.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "MD_THALAMUS_L": {
+                        "z_base": 1.0,
+                        "x_offset": 0.0,
+                        "y_offset": 2.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "MD_THALAMUS_R": {
+                        "z_base": 1.0,
+                        "x_offset": 8.0,
+                        "y_offset": 2.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "LATERAL_SEPTUM_L": {
+                        "z_base": 1.0,
+                        "x_offset": 0.0,
+                        "y_offset": 3.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "LATERAL_SEPTUM_R": {
+                        "z_base": 1.0,
+                        "x_offset": 8.0,
+                        "y_offset": 3.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "STRIATUM_D1_L": {
+                        "z_base": 1.0,
+                        "x_offset": 0.0,
+                        "y_offset": 4.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "STRIATUM_D1_R": {
+                        "z_base": 1.0,
+                        "x_offset": 8.0,
+                        "y_offset": 4.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "STRIATUM_D2_L": {
+                        "z_base": 1.0,
+                        "x_offset": 0.0,
+                        "y_offset": 6.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "STRIATUM_D2_R": {
+                        "z_base": 1.0,
+                        "x_offset": 8.0,
+                        "y_offset": 6.0,
+                        "rows": 2,
+                        "cols": 8
+                    },
+                    "STRIATUM_TS_L": {
+                        "z_base": 1.0,
+                        "x_offset": 0.0,
+                        "y_offset": 8.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "STRIATUM_TS_R": {
+                        "z_base": 1.0,
+                        "x_offset": 8.0,
+                        "y_offset": 8.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "BG_GATING_L": {
+                        "z_base": 1.0,
+                        "x_offset": 0.0,
+                        "y_offset": 9.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "BG_GATING_R": {
+                        "z_base": 1.0,
+                        "x_offset": 8.0,
+                        "y_offset": 9.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "INSULA_PBN_L": {
+                        "z_base": 1.0,
+                        "x_offset": 0.0,
+                        "y_offset": 10.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "INSULA_PBN_R": {
+                        "z_base": 1.0,
+                        "x_offset": 8.0,
+                        "y_offset": 10.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "TRIGEMINAL_GRIP_L": {
+                        "z_base": 1.0,
+                        "x_offset": 0.0,
+                        "y_offset": 11.0,
+                        "rows": 1,
+                        "cols": 8
+                    },
+                    "TRIGEMINAL_GRIP_R": {
+                        "z_base": 1.0,
+                        "x_offset": 8.0,
+                        "y_offset": 11.0,
+                        "rows": 1,
+                        "cols": 8
+                    }
+                }
             }
         }
     },
@@ -3330,12 +3578,6 @@ FILE: species_org_v11.json
         "SAC_R": "SAC_DUAL_TRANSMITTER",
         "VISUAL_CORTEX_R": "CANONICAL_LIF",
         "SSC_R": "SC_WFV_LOOMING",
-        "CORE1_L": "DG_GRANULE_CELL",
-        "CORE1_R": "DG_GRANULE_CELL",
-        "CORE2_L": "DG_GRANULE_CELL",
-        "CORE2_R": "DG_GRANULE_CELL",
-        "CORE3_L": "HILAR_MOSSY_CELL",
-        "CORE3_R": "HILAR_MOSSY_CELL",
         "THERMAL_L": "CANONICAL_LIF",
         "AMYGDALA_L": "CANONICAL_LIF",
         "AMYGDALA_R": "CANONICAL_LIF",
@@ -3368,7 +3610,41 @@ FILE: species_org_v11.json
         "SOMA1": "SC_FIXATION_OPN",
         "PULSE": "CPG_BURST_OSCILLATOR",
         "SPINAL_REFLEX_M": "CANONICAL_LIF",
-        "OUT_M": "CANONICAL_LIF"
+        "OUT_M": "CANONICAL_LIF",
+        "CORE1_L": "DG_GRANULE_CELL",
+        "CORE1_R": "DG_GRANULE_CELL",
+        "CORE2_L": "DG_GRANULE_CELL",
+        "CORE2_R": "DG_GRANULE_CELL",
+        "CORE3_L": "HILAR_MOSSY_CELL",
+        "CORE3_R": "HILAR_MOSSY_CELL",
+        "POS_HD_L": "POS_HEAD_DIRECTION",
+        "POS_HD_R": "POS_HEAD_DIRECTION",
+        "MEC_GRID_L": "MEC_GRID_TORUS",
+        "MEC_GRID_R": "MEC_GRID_TORUS",
+        "CA3_L": "CA3_AUTOASSOC",
+        "CA3_R": "CA3_AUTOASSOC",
+        "CA1_L": "CA1_COMPARATOR",
+        "CA1_R": "CA1_COMPARATOR",
+        "SUBICULUM_L": "SUBICULUM_READOUT",
+        "SUBICULUM_R": "SUBICULUM_READOUT",
+        "MPFC_L": "MPFC_PERSISTENT",
+        "MPFC_R": "MPFC_PERSISTENT",
+        "MD_THALAMUS_L": "MD_THALAMIC_RELAY",
+        "MD_THALAMUS_R": "MD_THALAMIC_RELAY",
+        "LATERAL_SEPTUM_L": "CANONICAL_LIF",
+        "LATERAL_SEPTUM_R": "CANONICAL_LIF",
+        "STRIATUM_D1_L": "STRIATAL_D1_MSN",
+        "STRIATUM_D1_R": "STRIATAL_D1_MSN",
+        "STRIATUM_D2_L": "STRIATAL_D2_MSN",
+        "STRIATUM_D2_R": "STRIATAL_D2_MSN",
+        "STRIATUM_TS_L": "STRIATAL_TS_MSN",
+        "STRIATUM_TS_R": "STRIATAL_TS_MSN",
+        "BG_GATING_L": "BG_PALLIDONIGRAL",
+        "BG_GATING_R": "BG_PALLIDONIGRAL",
+        "INSULA_PBN_L": "INSULA_PBN_CTA",
+        "INSULA_PBN_R": "INSULA_PBN_CTA",
+        "TRIGEMINAL_GRIP_L": "TRIGEMINAL_GRIP_SERVO",
+        "TRIGEMINAL_GRIP_R": "TRIGEMINAL_GRIP_SERVO"
     },
     "anatomy": {
         "sensory": {
@@ -3967,6 +4243,14 @@ FILE: species_org_v11.json
             517,
             518,
             519,
+            520,
+            521,
+            522,
+            523,
+            524,
+            525,
+            526,
+            527,
             528,
             529,
             530,
@@ -3974,7 +4258,17 @@ FILE: species_org_v11.json
             532,
             533,
             534,
-            535,
+            535
+        ],
+        "CORE1_R": [
+            536,
+            537,
+            538,
+            539,
+            540,
+            541,
+            542,
+            543,
             544,
             545,
             546,
@@ -3983,6 +4277,16 @@ FILE: species_org_v11.json
             549,
             550,
             551,
+            552,
+            553,
+            554,
+            555,
+            556,
+            557,
+            558,
+            559
+        ],
+        "CORE2_L": [
             560,
             561,
             562,
@@ -3991,6 +4295,14 @@ FILE: species_org_v11.json
             565,
             566,
             567,
+            568,
+            569,
+            570,
+            571,
+            572,
+            573,
+            574,
+            575,
             576,
             577,
             578,
@@ -4000,39 +4312,7 @@ FILE: species_org_v11.json
             582,
             583
         ],
-        "CORE1_R": [
-            520,
-            521,
-            522,
-            523,
-            524,
-            525,
-            526,
-            527,
-            536,
-            537,
-            538,
-            539,
-            540,
-            541,
-            542,
-            543,
-            552,
-            553,
-            554,
-            555,
-            556,
-            557,
-            558,
-            559,
-            568,
-            569,
-            570,
-            571,
-            572,
-            573,
-            574,
-            575,
+        "CORE2_R": [
             584,
             585,
             586,
@@ -4040,9 +4320,7 @@ FILE: species_org_v11.json
             588,
             589,
             590,
-            591
-        ],
-        "CORE2_L": [
+            591,
             592,
             593,
             594,
@@ -4051,6 +4329,16 @@ FILE: species_org_v11.json
             597,
             598,
             599,
+            600,
+            601,
+            602,
+            603,
+            604,
+            605,
+            606,
+            607
+        ],
+        "CORE3_L": [
             608,
             609,
             610,
@@ -4059,6 +4347,16 @@ FILE: species_org_v11.json
             613,
             614,
             615,
+            616,
+            617,
+            618,
+            619,
+            620,
+            621,
+            622,
+            623
+        ],
+        "CORE3_R": [
             624,
             625,
             626,
@@ -4067,40 +4365,6 @@ FILE: species_org_v11.json
             629,
             630,
             631,
-            640,
-            641,
-            642,
-            643,
-            644,
-            645,
-            646,
-            647,
-            656,
-            657,
-            658,
-            659,
-            660,
-            661,
-            662,
-            663
-        ],
-        "CORE2_R": [
-            600,
-            601,
-            602,
-            603,
-            604,
-            605,
-            606,
-            607,
-            616,
-            617,
-            618,
-            619,
-            620,
-            621,
-            622,
-            623,
             632,
             633,
             634,
@@ -4108,7 +4372,19 @@ FILE: species_org_v11.json
             636,
             637,
             638,
-            639,
+            639
+        ],
+        "POS_HD_L": [
+            640,
+            641,
+            642,
+            643,
+            644,
+            645,
+            646,
+            647
+        ],
+        "POS_HD_R": [
             648,
             649,
             650,
@@ -4116,7 +4392,17 @@ FILE: species_org_v11.json
             652,
             653,
             654,
-            655,
+            655
+        ],
+        "MEC_GRID_L": [
+            656,
+            657,
+            658,
+            659,
+            660,
+            661,
+            662,
+            663,
             664,
             665,
             666,
@@ -4126,7 +4412,7 @@ FILE: species_org_v11.json
             670,
             671
         ],
-        "CORE3_L": [
+        "MEC_GRID_R": [
             672,
             673,
             674,
@@ -4135,6 +4421,16 @@ FILE: species_org_v11.json
             677,
             678,
             679,
+            680,
+            681,
+            682,
+            683,
+            684,
+            685,
+            686,
+            687
+        ],
+        "CA3_L": [
             688,
             689,
             690,
@@ -4143,6 +4439,16 @@ FILE: species_org_v11.json
             693,
             694,
             695,
+            696,
+            697,
+            698,
+            699,
+            700,
+            701,
+            702,
+            703
+        ],
+        "CA3_R": [
             704,
             705,
             706,
@@ -4151,6 +4457,16 @@ FILE: species_org_v11.json
             709,
             710,
             711,
+            712,
+            713,
+            714,
+            715,
+            716,
+            717,
+            718,
+            719
+        ],
+        "CA1_L": [
             720,
             721,
             722,
@@ -4159,6 +4475,16 @@ FILE: species_org_v11.json
             725,
             726,
             727,
+            728,
+            729,
+            730,
+            731,
+            732,
+            733,
+            734,
+            735
+        ],
+        "CA1_R": [
             736,
             737,
             738,
@@ -4167,6 +4493,16 @@ FILE: species_org_v11.json
             741,
             742,
             743,
+            744,
+            745,
+            746,
+            747,
+            748,
+            749,
+            750,
+            751
+        ],
+        "SUBICULUM_L": [
             752,
             753,
             754,
@@ -4176,47 +4512,7 @@ FILE: species_org_v11.json
             758,
             759
         ],
-        "CORE3_R": [
-            680,
-            681,
-            682,
-            683,
-            684,
-            685,
-            686,
-            687,
-            696,
-            697,
-            698,
-            699,
-            700,
-            701,
-            702,
-            703,
-            712,
-            713,
-            714,
-            715,
-            716,
-            717,
-            718,
-            719,
-            728,
-            729,
-            730,
-            731,
-            732,
-            733,
-            734,
-            735,
-            744,
-            745,
-            746,
-            747,
-            748,
-            749,
-            750,
-            751,
+        "SUBICULUM_R": [
             760,
             761,
             762,
@@ -4691,6 +4987,234 @@ FILE: species_org_v11.json
             1165,
             1166,
             1167
+        ],
+        "MPFC_L": [
+            1168,
+            1169,
+            1170,
+            1171,
+            1172,
+            1173,
+            1174,
+            1175,
+            1176,
+            1177,
+            1178,
+            1179,
+            1180,
+            1181,
+            1182,
+            1183
+        ],
+        "MPFC_R": [
+            1184,
+            1185,
+            1186,
+            1187,
+            1188,
+            1189,
+            1190,
+            1191,
+            1192,
+            1193,
+            1194,
+            1195,
+            1196,
+            1197,
+            1198,
+            1199
+        ],
+        "MD_THALAMUS_L": [
+            1200,
+            1201,
+            1202,
+            1203,
+            1204,
+            1205,
+            1206,
+            1207
+        ],
+        "MD_THALAMUS_R": [
+            1208,
+            1209,
+            1210,
+            1211,
+            1212,
+            1213,
+            1214,
+            1215
+        ],
+        "LATERAL_SEPTUM_L": [
+            1216,
+            1217,
+            1218,
+            1219,
+            1220,
+            1221,
+            1222,
+            1223
+        ],
+        "LATERAL_SEPTUM_R": [
+            1224,
+            1225,
+            1226,
+            1227,
+            1228,
+            1229,
+            1230,
+            1231
+        ],
+        "STRIATUM_D1_L": [
+            1232,
+            1233,
+            1234,
+            1235,
+            1236,
+            1237,
+            1238,
+            1239,
+            1240,
+            1241,
+            1242,
+            1243,
+            1244,
+            1245,
+            1246,
+            1247
+        ],
+        "STRIATUM_D1_R": [
+            1248,
+            1249,
+            1250,
+            1251,
+            1252,
+            1253,
+            1254,
+            1255,
+            1256,
+            1257,
+            1258,
+            1259,
+            1260,
+            1261,
+            1262,
+            1263
+        ],
+        "STRIATUM_D2_L": [
+            1264,
+            1265,
+            1266,
+            1267,
+            1268,
+            1269,
+            1270,
+            1271,
+            1272,
+            1273,
+            1274,
+            1275,
+            1276,
+            1277,
+            1278,
+            1279
+        ],
+        "STRIATUM_D2_R": [
+            1280,
+            1281,
+            1282,
+            1283,
+            1284,
+            1285,
+            1286,
+            1287,
+            1288,
+            1289,
+            1290,
+            1291,
+            1292,
+            1293,
+            1294,
+            1295
+        ],
+        "STRIATUM_TS_L": [
+            1296,
+            1297,
+            1298,
+            1299,
+            1300,
+            1301,
+            1302,
+            1303
+        ],
+        "STRIATUM_TS_R": [
+            1304,
+            1305,
+            1306,
+            1307,
+            1308,
+            1309,
+            1310,
+            1311
+        ],
+        "BG_GATING_L": [
+            1312,
+            1313,
+            1314,
+            1315,
+            1316,
+            1317,
+            1318,
+            1319
+        ],
+        "BG_GATING_R": [
+            1320,
+            1321,
+            1322,
+            1323,
+            1324,
+            1325,
+            1326,
+            1327
+        ],
+        "INSULA_PBN_L": [
+            1328,
+            1329,
+            1330,
+            1331,
+            1332,
+            1333,
+            1334,
+            1335
+        ],
+        "INSULA_PBN_R": [
+            1336,
+            1337,
+            1338,
+            1339,
+            1340,
+            1341,
+            1342,
+            1343
+        ],
+        "TRIGEMINAL_GRIP_L": [
+            1344,
+            1345,
+            1346,
+            1347,
+            1348,
+            1349,
+            1350,
+            1351
+        ],
+        "TRIGEMINAL_GRIP_R": [
+            1352,
+            1353,
+            1354,
+            1355,
+            1356,
+            1357,
+            1358,
+            1359
         ]
     },
     "motor_groupings": {
@@ -5157,6 +5681,11 @@ class Curriculum:
             "CB_GRANULAR_UBC": ["CB_GRANULAR_L", "CB_VERMIS_GRANULAR", "CB_GRANULAR_R"],
             "CB_PURKINJE_PLCB4": ["CB_PURKINJE_PLCB4_L", "CB_VERMIS_PLCB4", "CB_PURKINJE_PLCB4_R"],
             "CB_PURKINJE_ALDOC": ["CB_PURKINJE_ALDOC_L", "CB_VERMIS_ALDOC", "CB_PURKINJE_ALDOC_R"],
+            "HIPP_LOOP": ["POS_HD_L", "POS_HD_R", "MEC_GRID_L", "MEC_GRID_R", "CA3_L", "CA3_R", "CA1_L", "CA1_R", "SUBICULUM_L", "SUBICULUM_R", "LATERAL_SEPTUM_L", "LATERAL_SEPTUM_R"],
+            "TRIGEMINAL_GRIP": ["TRIGEMINAL_GRIP_L", "TRIGEMINAL_GRIP_R"],
+            "PFC_BG": ["MPFC_L", "MPFC_R", "MD_THALAMUS_L", "MD_THALAMUS_R", "STRIATUM_D1_L", "STRIATUM_D1_R", "STRIATUM_D2_L", "STRIATUM_D2_R", "BG_GATING_L", "BG_GATING_R"],
+            "INSULA_PBN": ["INSULA_PBN_L", "INSULA_PBN_R"],
+            "STRIATUM_TS": ["STRIATUM_TS_L", "STRIATUM_TS_R"],
             "SAC_L": ["VISUAL_CORTEX_L"],
             "SSC_L": ["VISUAL_CORTEX_L"],
             "SAC_R": ["VISUAL_CORTEX_R"],
@@ -5424,7 +5953,8 @@ class Curriculum:
             spawn_radius=300, 
             unlocked_nodes=self._resolve_nodes(["CPG_PACEMAKER", "SCN_CLOCK", "TEMP_HOT_R", "TEMP_COLD_R", "TEMP_HOT_L", "TEMP_COLD_L"]) 
              + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.30, 0.40)
-             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.00, 0.30),
+             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.00, 0.30)
+             + self._get_hidden_slice(["HIPP_LOOP"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
             hero_threshold=21000
@@ -5443,7 +5973,9 @@ class Curriculum:
             # Cerebellar Forward Model (CARD_CB): vestibular/proprioceptive afferents, IO climbing fibres
             # and the first DCN / UBC / Purkinje cohort come online with wall contact
             + self._resolve_nodes(["VESTIB_PROPRIO_L", "VESTIB_PROPRIO_R", "IO_CLIMBING_L", "IO_CLIMBING_R"])
-            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.00, 0.40),
+            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.00, 0.40)
+            + self._get_hidden_slice(["HIPP_LOOP"], 0.30, 0.40)
+            + self._get_hidden_slice(["TRIGEMINAL_GRIP"], 0.00, 0.40),
             spawn_predators=False,
             num_birds=0,
             hero_threshold=22000,
@@ -5457,7 +5989,8 @@ class Curriculum:
             score_threshold=1750,
             spawn_radius=400,
             unlocked_nodes=self._resolve_nodes(["EYE_L", "EYE_R"])
-            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R"], 0.00, 0.40),
+            + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R"], 0.00, 0.40)
+            + self._get_hidden_slice(["PFC_BG"], 0.00, 0.40),
             spawn_predators=True,
             num_birds=3,
             hero_threshold=23500,
@@ -5475,7 +6008,11 @@ class Curriculum:
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.40, 0.50)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.50, 0.60)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.40, 0.50)
-            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.40, 0.55),
+            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.40, 0.55)
+            + self._get_hidden_slice(["HIPP_LOOP"], 0.40, 0.50)
+            + self._get_hidden_slice(["TRIGEMINAL_GRIP"], 0.40, 0.55)
+            + self._get_hidden_slice(["PFC_BG"], 0.40, 0.55)
+            + self._get_hidden_slice(["INSULA_PBN"], 0.00, 0.50),
             spawn_predators=True,
             num_birds=4,
             hero_threshold=25000,
@@ -5494,7 +6031,12 @@ class Curriculum:
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.50, 0.70)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.60, 0.70)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.50, 0.70)
-            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.55, 0.75),
+            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.55, 0.75)
+            + self._get_hidden_slice(["HIPP_LOOP"], 0.50, 0.70)
+            + self._get_hidden_slice(["TRIGEMINAL_GRIP"], 0.55, 0.75)
+            + self._get_hidden_slice(["PFC_BG"], 0.55, 0.75)
+            + self._get_hidden_slice(["INSULA_PBN"], 0.50, 0.75)
+            + self._get_hidden_slice(["STRIATUM_TS"], 0.00, 0.60),
             spawn_predators=True,
             num_birds=10,
             hero_threshold=30000,
@@ -5513,7 +6055,12 @@ class Curriculum:
             + self._get_hidden_slice(["VISUAL_CORTEX_L", "VISUAL_CORTEX_R","SOMA1"], 0.70,1.00)
             + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.70, 1.00)
             + self._get_hidden_slice(["PULSE","CORE1","CORE2","CORE3","THERMAL_R","THERMAL_L"], 0.70, 1.00)
-            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.75, 1.00),
+            + self._get_hidden_slice(["CB_NUCLEI_IO", "CB_GRANULAR_UBC", "CB_PURKINJE_PLCB4", "CB_PURKINJE_ALDOC"], 0.75, 1.00)
+            + self._get_hidden_slice(["HIPP_LOOP"], 0.70, 1.00)
+            + self._get_hidden_slice(["TRIGEMINAL_GRIP"], 0.75, 1.00)
+            + self._get_hidden_slice(["PFC_BG"], 0.75, 1.00)
+            + self._get_hidden_slice(["INSULA_PBN"], 0.75, 1.00)
+            + self._get_hidden_slice(["STRIATUM_TS"], 0.60, 1.00),
             spawn_predators=True,
             num_birds=10,
             hero_threshold=40000,
@@ -5590,6 +6137,10 @@ PHYSIO_GENE_UNLOCK_TIER = np.array([
     0,  # 35: Renshaw Feedback Gain (ipsilateral thruster Renshaw loop active Tier 0)
     0,  # 36: Homeostatic Buildup tau_i (Borbely Process S waking buildup constant active Tier 0)
     0,  # 37: Circadian Process C Amplitude (Daan 5-harmonic alerting amplitude active Tier 0)
+    1,  # 38: BTSP & M4 Retrieval Gain (HIPP_LOOP unlocks Tier 1)
+    1,  # 39: NREM SWR & p_struct Consolidation Gain (HIPP_LOOP unlocks Tier 1)
+    3,  # 40: mPFC-MD GluN2B Working-Memory Gain (PFC_BG unlocks Tier 3)
+    4,  # 41: Aversive Readout & Visceral CTA Gain (INSULA_PBN unlocks Tier 4)
 ], dtype=np.int32)
 
 # =====================================================================
@@ -5763,6 +6314,189 @@ def seed_limbic_predator_tracts(
     return brain_matrix
 
 
+def seed_cerebellar_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=None, nodes_subset=None):
+    """
+    Developmental scaffold for CARD_CB: wires VESTIB_PROPRIO / GEN3 mossy fibers -> UBC/GrC -> Purkinje -> DCN,
+    plus Sox14+ GABAergic nucleo-olivary feedback -> IO_CLIMBING.
+    """
+    if rng is None:
+        rng = np.random
+    if not getattr(blueprint, "has_cerebellum", False):
+        return brain_matrix
+    N = blueprint.num_neurons
+    allowed_set = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
+    subset_set = set(nodes_subset) if nodes_subset is not None else None
+    signs = blueprint.node_signs
+    btypes = blueprint.node_biophysics_type
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+    subtypes = getattr(blueprint, "node_subtype_id", None)
+
+    ubc = [n for n in np.where(btypes == 10)[0] if n in allowed_set]
+    pc = [n for n in np.where(btypes == 11)[0] if n in allowed_set]
+    dcn = [n for n in np.where(btypes == 12)[0] if n in allowed_set]
+    vestib = [n for n in (blueprint.idx_vestib_proprio_l, blueprint.idx_vestib_proprio_r) if 0 <= n < N and n in allowed_set]
+    no_cells = [n for n in dcn if subtypes is not None and subtypes[n] == 6]
+    dcn_exc = [n for n in dcn if signs[n] > 0]
+
+    def _wire(srcs, dsts, p, w_lo, w_hi):
+        for s in srcs:
+            sg = signs[s]
+            for d in dsts:
+                if s == d or anatomy_2d[s, d] <= 0.0:
+                    continue
+                if blueprint.neuron_type[s] == 0 and dist_2d[s, d] > blueprint.r_max:
+                    continue
+                if subset_set is not None and (s not in subset_set and d not in subset_set):
+                    continue
+                if rng.rand() < p:
+                    brain_matrix[s, d] = rng.uniform(w_lo, w_hi) * sg
+
+    _wire(vestib, ubc, 0.75, 0.25, 0.45)
+    _wire(vestib, dcn_exc, 0.65, 0.20, 0.38)
+    _wire(ubc, pc, 0.55, 0.14, 0.28)
+    _wire(pc, dcn, 0.45, 0.06, 0.12)
+    for no_n in no_cells:
+        io_tgt = blueprint.idx_io_climbing_l if blueprint.node_hemisphere[no_n] <= 0 else blueprint.idx_io_climbing_r
+        if 0 <= io_tgt < N and io_tgt in allowed_set:
+            _wire([no_n], [io_tgt], 1.0, 0.22, 0.35)
+    return brain_matrix
+
+
+def seed_hippocampal_spatial_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=None, nodes_subset=None):
+    """
+    Developmental scaffold for CARD_COG_DG v12 spatial memory loop:
+    PoS_HD -> MEC_GRID -> DG / CA3 -> CA3(rec) -> CA1 -> SUBICULUM -> LATERAL_SEPTUM / STRIATUM_D1 / MPFC.
+    """
+    if rng is None:
+        rng = np.random
+    nd = blueprint.named_domains
+    if "CA3_L" not in nd or "CA1_L" not in nd:
+        return brain_matrix
+    N = blueprint.num_neurons
+    allowed_set = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
+    subset_set = set(nodes_subset) if nodes_subset is not None else None
+    signs = blueprint.node_signs
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+
+    def _wire(srcs, dsts, p, w_lo, w_hi):
+        for s in srcs:
+            if s not in allowed_set:
+                continue
+            sg = signs[s]
+            for d in dsts:
+                if d not in allowed_set or s == d or anatomy_2d[s, d] <= 0.0:
+                    continue
+                if blueprint.neuron_type[s] == 0 and dist_2d[s, d] > blueprint.r_max:
+                    continue
+                if subset_set is not None and (s not in subset_set and d not in subset_set):
+                    continue
+                if rng.rand() < p:
+                    brain_matrix[s, d] = rng.uniform(w_lo, w_hi) * sg
+
+    for st in ("L", "R"):
+        pos = nd.get(f"POS_HD_{st}", [])
+        mec = nd.get(f"MEC_GRID_{st}", [])
+        c1 = nd.get(f"CORE1_{st}", [])
+        c2 = nd.get(f"CORE2_{st}", [])
+        ca3 = nd.get(f"CA3_{st}", [])
+        ca1 = nd.get(f"CA1_{st}", [])
+        sub = nd.get(f"SUBICULUM_{st}", [])
+        ls = nd.get(f"LATERAL_SEPTUM_{st}", [])
+        mpfc = nd.get(f"MPFC_{st}", [])
+        d1 = nd.get(f"STRIATUM_D1_{st}", [])
+        _wire(pos, mec, 0.55, 0.22, 0.38)
+        _wire(mec, c1 + c2, 0.35, 0.16, 0.28)
+        _wire(mec, ca3, 0.45, 0.20, 0.34)
+        _wire(mec, ca1, 0.40, 0.18, 0.30)
+        _wire(c1 + c2, ca3, 0.30, 0.22, 0.38)
+        _wire(ca3, ca3, 0.45, 0.18, 0.32)
+        _wire(ca3, ca1, 0.50, 0.22, 0.36)
+        _wire(ca1, sub, 0.55, 0.24, 0.38)
+        _wire(sub, ls, 0.45, 0.20, 0.32)
+        _wire(sub, d1, 0.45, 0.22, 0.36)
+        _wire(sub, mpfc, 0.45, 0.20, 0.34)
+        _wire(ca1, mpfc, 0.35, 0.18, 0.30)
+    return brain_matrix
+
+
+def seed_pfc_bg_valence_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=None, nodes_subset=None):
+    """
+    Developmental scaffold for CARD_PFC_BG v12 working-memory & opponent valence readout:
+    MPFC <-> MD_THALAMUS, BLA/STRIATUM_D2 -> SNr_LSC_ORO -> lSC/OUT_BITE, VP_VGLUT2/TS -> mSC_pm,
+    and TRIGEMINAL_GRIP Sup5Phox2b/Su5 -> OUT_BITE.
+    """
+    if rng is None:
+        rng = np.random
+    nd = blueprint.named_domains
+    if "MPFC_L" not in nd or "BG_GATING_L" not in nd:
+        return brain_matrix
+    N = blueprint.num_neurons
+    allowed_set = set(curriculum.get_all_unlocked_nodes_up_to(target_tier))
+    subset_set = set(nodes_subset) if nodes_subset is not None else None
+    signs = blueprint.node_signs
+    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+    subtypes = getattr(blueprint, "node_subtype_id", None)
+
+    def _wire(srcs, dsts, p, w_lo, w_hi):
+        for s in srcs:
+            if s not in allowed_set:
+                continue
+            sg = signs[s]
+            for d in dsts:
+                if d not in allowed_set or s == d or anatomy_2d[s, d] <= 0.0:
+                    continue
+                if blueprint.neuron_type[s] == 0 and dist_2d[s, d] > blueprint.r_max:
+                    continue
+                if subset_set is not None and (s not in subset_set and d not in subset_set):
+                    continue
+                if rng.rand() < p:
+                    brain_matrix[s, d] = rng.uniform(w_lo, w_hi) * sg
+
+    for st in ("L", "R"):
+        mpfc = nd.get(f"MPFC_{st}", [])
+        md = nd.get(f"MD_THALAMUS_{st}", [])
+        d1 = nd.get(f"STRIATUM_D1_{st}", [])
+        d2 = nd.get(f"STRIATUM_D2_{st}", [])
+        ts = nd.get(f"STRIATUM_TS_{st}", [])
+        bg = nd.get(f"BG_GATING_{st}", [])
+        tg = nd.get(f"TRIGEMINAL_GRIP_{st}", [])
+        gen3 = nd.get(f"GEN3_{st}", [])
+        hl = len(gen3) // 2
+        msc_pm, lsc_pm = gen3[:hl], gen3[hl:]
+        amy = nd.get(f"AMYGDALA_{st}", [])
+        bla_r = [n for n in amy if subtypes is not None and subtypes[n] == 1]
+        bla_p = [n for n in amy if subtypes is not None and subtypes[n] == 2]
+        itcvm = [n for n in amy if subtypes is not None and subtypes[n] == 5]
+
+        snr_md = [n for n in bg if subtypes is not None and subtypes[n] == 9]
+        snr_lsc = [n for n in bg if subtypes is not None and subtypes[n] == 10]
+        vp_v = [n for n in bg if subtypes is not None and subtypes[n] == 11]
+        sup5 = [n for n in tg if subtypes is not None and subtypes[n] == 17]
+        su5 = [n for n in tg if subtypes is not None and subtypes[n] == 16]
+
+        _wire(mpfc, md, 0.55, 0.24, 0.38)
+        _wire(md, mpfc, 0.55, 0.24, 0.38)
+        _wire(mpfc, lsc_pm, 0.35, 0.16, 0.28)
+        _wire(d1, snr_lsc, 0.45, 0.20, 0.34)
+        _wire(d2, snr_lsc, 0.35, 0.18, 0.30)
+        _wire(snr_md, md, 0.50, 0.22, 0.36)
+        _wire(snr_lsc, lsc_pm, 0.55, 0.26, 0.42)
+        if 0 <= blueprint.idx_bite < N:
+            _wire(snr_lsc, [blueprint.idx_bite], 0.65, 0.30, 0.48)
+            _wire(sup5, [blueprint.idx_bite], 0.65, 0.22, 0.36)
+            _wire(su5, [blueprint.idx_bite], 0.65, 0.28, 0.44)
+        _wire(bla_r, vp_v, 0.60, 0.24, 0.38)
+        _wire(vp_v, msc_pm, 0.60, 0.28, 0.44)
+        _wire(ts, msc_pm, 0.45, 0.22, 0.36)
+        _wire(bla_p, itcvm, 0.60, 0.24, 0.38)
+        if 0 <= getattr(blueprint, f"idx_amygdala_cea_{st.lower()}", -1) < N:
+            _wire(itcvm, [getattr(blueprint, f"idx_amygdala_cea_{st.lower()}")], 0.80, 0.28, 0.44)
+    return brain_matrix
+
+
 def seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=None, nodes_subset=None):
     """
     Ephrin/Wnt genetically guided retinotopic developmental pre-wiring for CARD_VIS.
@@ -5882,6 +6616,12 @@ def seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_t
 
 def generate_dna(blueprint, curriculum, target_tier=0, seed=None):
     """Spawns the Adam/Eve of a new bloodline, strictly enforcing Curriculum limits."""
+    if int(target_tier) > 0:
+        dna_curr = generate_dna(blueprint, curriculum, target_tier=0, seed=seed)
+        for t_step in range(1, int(target_tier) + 1):
+            step_seed = None if seed is None else (int(seed) + (t_step * 1009))
+            dna_curr = randomize_new_tier_nodes(dna_curr, t_step, blueprint, curriculum, seed=step_seed)
+        return dna_curr
     rng = np.random.RandomState(seed) if seed is not None else np.random
     # 1. FETAL SYNAPTIC OVERPRODUCTION (Enforcing Dale's Principle)
     brain_matrix = rng.uniform(0.01, 0.25, (blueprint.num_neurons, blueprint.num_neurons))
@@ -5937,6 +6677,10 @@ def generate_dna(blueprint, curriculum, target_tier=0, seed=None):
     seed_visual_topographic_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
     # Apply innate predator-detection limbic scaffold (SMELL_BIRD/mSC -> BLA -> CeA) when unlocked
     seed_limbic_predator_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
+    # Apply v12 cerebellar, hippocampal spatial loop, and PFC/BG/valence scaffolds when unlocked
+    seed_cerebellar_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
+    seed_hippocampal_spatial_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
+    seed_pfc_bg_valence_tracts(brain_matrix, blueprint, curriculum, target_tier, rng=rng)
     brain_matrix *= anatomy_2d
     if hasattr(blueprint, 'idx_eye_l'):
         brain_matrix[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
@@ -6029,6 +6773,16 @@ def randomize_new_tier_nodes(dna, target_tier, blueprint, curriculum, seed=None)
     )
     # 2c. Apply innate predator-detection limbic scaffold for newly awakened Tier 5+ hubs
     seed_limbic_predator_tracts(
+        brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
+    )
+    # 2d. Apply v12 cerebellar, hippocampal spatial, and PFC/BG developmental scaffolds
+    seed_cerebellar_tracts(
+        brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
+    )
+    seed_hippocampal_spatial_tracts(
+        brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
+    )
+    seed_pfc_bg_valence_tracts(
         brain_matrix, blueprint, curriculum, target_tier, rng=rng, nodes_subset=new_nodes
     )
 
@@ -7529,6 +8283,19 @@ from numba import njit
 
 
 @njit(fastmath=True, nogil=True)
+def init_p_struct_pnn(weights, node_biophysics_type, num_neurons, p_struct):
+    """Initializes PNN/gephyrin structural scaffold (0.35) on adult Purkinje -> DCN synapses."""
+    p_struct.fill(np.float32(0.0))
+    for i in range(num_neurons):
+        if node_biophysics_type[i] != 11:
+            continue
+        row_off = i * num_neurons
+        for j in range(num_neurons):
+            if node_biophysics_type[j] == 12 and weights[row_off + j] != 0.0:
+                p_struct[row_off + j] = np.float32(0.35)
+
+
+@njit(fastmath=True, nogil=True)
 def _physio_rand(rng_state):
     """Advances the brain-internal PRNG stream (rng_state[1] if 2-stream, else rng_state[0]) and returns [0.0, 1.0)."""
     idx = 1 if len(rng_state) >= 2 else 0
@@ -8114,6 +8881,78 @@ def _dg_sparse_shunt_step(
 
 
 @njit(inline='never', fastmath=True, nogil=True, cache=True)
+def _hipp_pfc_fast_substep(
+    num_neurons, node_biophysics_type, allowed_node_mask, neuron_health,
+    node_signs, csc_indices, csc_indptr, weights, signals,
+    ampa_g, gaba_pv_g, v_fast, m_m4, f_ca3_div, lpgi_freeze_active,
+    is_zone3_crisis, p_wm_glun2b_gain, cog_state, norepinephrine,
+    node_to_domain
+):
+    """
+    4x sub-stepped (dt_sub = 4.167 ms) exact-exponential micro-integrator for
+    CARD_COG_DG (PoS_HD, MEC_GRID, CA3, CA1, SUBICULUM) and CARD_PFC_BG (MPFC, MD_THALAMUS).
+    Uses pre-allocated 1D scratch arrays (zero heap allocations).
+    """
+    alpha_ampa = 0.3529
+    alpha_gaba = 0.5940
+    alpha_vm = 0.6592
+    ca3_m4_gate = max(0.25, 1.0 - (0.70 * m_m4))
+    has_cog = (cog_state is not None and cog_state.shape[0] >= 6)
+
+    for i in range(num_neurons):
+        bt = node_biophysics_type[i]
+        if bt < 14 or bt > 20:
+            continue
+        if not allowed_node_mask[i] or neuron_health[i] <= 0.0:
+            ampa_g[i] = 0.0
+            gaba_pv_g[i] = 0.0
+            v_fast[i] = 0.0
+            continue
+        d_i = node_to_domain[i]
+        g_exc_in = 0.0
+        g_inh_in = 0.0
+        s_ptr = csc_indptr[i]
+        e_ptr = csc_indptr[i + 1]
+        for ptr in range(s_ptr, e_ptr):
+            j = csc_indices[ptr]
+            if not allowed_node_mask[j] or neuron_health[j] <= 0.0:
+                continue
+            sig_j = signals[j]
+            if sig_j == 0.0:
+                continue
+            w = weights[j * num_neurons + i]
+            if w == 0.0:
+                continue
+            bt_j = node_biophysics_type[j]
+            val = sig_j * w
+            if node_signs[j] > 0.0:
+                if bt == 16 and bt_j == 16:
+                    val *= ca3_m4_gate * f_ca3_div
+                elif bt == 17 and bt_j == 16:
+                    val *= ca3_m4_gate
+                elif bt == 20 and lpgi_freeze_active and (not is_zone3_crisis) and bt_j != 19:
+                    # Associative D2 No-Go locks distractors out of MD during Zone 2 freeze
+                    val *= 0.15
+                g_exc_in += val
+            else:
+                g_inh_in += abs(val)
+        if has_cog and (bt == 19 or bt == 20) and (not is_zone3_crisis):
+            ne_d = norepinephrine[d_i]
+            g_a2a = (1.0 + (0.45 * p_wm_glun2b_gain)) if (0.08 <= ne_d <= 0.52) else 1.0
+            g_exc_in += (cog_state[3, i] * g_a2a) + (0.35 * cog_state[4, i])
+        ag = ampa_g[i]
+        gg = gaba_pv_g[i]
+        vf = v_fast[i]
+        for _sub in range(4):
+            ag = (ag * alpha_ampa) + ((1.0 - alpha_ampa) * g_exc_in)
+            gg = (gg * alpha_gaba) + ((1.0 - alpha_gaba) * g_inh_in)
+            vf = (vf * alpha_vm) + ((1.0 - alpha_vm) * (ag - (0.65 * gg)))
+        ampa_g[i] = ag
+        gaba_pv_g[i] = gg
+        v_fast[i] = vf
+
+
+@njit(inline='never', fastmath=True, nogil=True, cache=True)
 def _plasticity_capture_step(
     num_neurons, frames_lived, neuron_health, allowed_node_mask, node_biophysics_type,
     node_to_domain, resurrected_nodes, is_abgc_domain, is_vis_domain, is_aldoc_domain,
@@ -8123,7 +8962,11 @@ def _plasticity_capture_step(
     acetylcholine, oxt_metabolite, nitric_oxide, domain_ip3, domain_lactate, domain_d_serine,
     domain_glycine, ecb_2ag, flat_anatomy_mask,
     is_embryonic, is_juvenile, is_asleep, is_rem, worm_lr, p_cb_ltd_gate, p_gaba_start,
-    p_istdp_rho0, tonic_serotonin
+    p_istdp_rho0, tonic_serotonin,
+    p_struct=None, cog_state=None, cb_state=None, norepinephrine=None,
+    is_amygdala_domain=None, pain_signal=0.0, lhb_burst_active=False, cramp_active=False,
+    p_btsp_m4_gain=1.0, p_aversion_cta_gain=1.0, node_hemisphere=None,
+    idx_amygdala_bla=-1, idx_amygdala_bla_r=-1, idx_amygdala_cea=-1, idx_amygdala_cea_r=-1
 ):
     """Section 4: Synaptic Tagging, Neo-Hebbian Capture, PF-PC LTD, and Vogels Homeostatic iSTDP."""
     for i in range(num_neurons):
@@ -8184,9 +9027,20 @@ def _plasticity_capture_step(
                     cs_active = (calcium[j] > 0.40) or (refractory_timers[j] >= 5.0)
                     pf_active = (tr_i > 0.05)
                     no_fac = (0.35 + (0.65 * nitric_oxide[i])) if nitric_oxide is not None else 1.0
+                    # Juvenile-only Bergmann-glia D-serine -> GluD2 calibration on PF-PC LTD
+                    dser_juv = 1.0
+                    if domain_d_serine is not None:
+                        dser_juv = 1.0 + (0.65 * (1.0 - dom_nr2a[d]) * domain_d_serine[d])
+
+                    is_left_pc_j = (node_hemisphere[j] < 0) if (node_hemisphere is not None and node_hemisphere[j] != 0) else ((j % 2) == 0)
+                    has_no_ext = False
+                    if cb_state is not None and len(cb_state) >= 14:
+                        spe_j = cb_state[8] if is_left_pc_j else cb_state[9]
+                        no_j = cb_state[12] if is_left_pc_j else cb_state[13]
+                        has_no_ext = (spe_j < 0.02 and no_j > 0.25)
 
                     if cs_active and pf_active:
-                        eta_cf = (worm_lr * 0.15) * p_cb_ltd_gate
+                        eta_cf = (worm_lr * 0.15) * p_cb_ltd_gate * dser_juv
                         ltd_cf = eta_cf * tr_i * g_zebrin * no_fac
                         if w > 0.0:
                             w = max(0.01, w - ltd_cf)
@@ -8194,12 +9048,13 @@ def _plasticity_capture_step(
                             w = min(-0.01, w + ltd_cf)
                     elif pf_active and not cs_active and calcium[j] < 0.25:
                         target_w = 0.35 if w > 0.0 else -0.35
-                        w += 0.0005 * (target_w - w)
+                        rec_rate = 0.0015 if has_no_ext else 0.0005
+                        w += rec_rate * (target_w - w)
 
                     if w != w_orig:
                         weights[w_idx] = w
                     if synaptic_tags[w_idx] != 0.0:
-                        synaptic_tags[w_idx] *= tag_ret_d
+                        synaptic_tags[w_idx] *= 0.9998
                     continue
 
                 if sign_i < 0.0:
@@ -8304,18 +9159,68 @@ def _plasticity_capture_step(
                             if w > 0.0: w = max(0.0, w - ltd)
                             else: w = min(0.0, w + ltd)
 
-                    if is_rem and acetylcholine[d] > 0.5:
-                        rem_ltp = acetylcholine[d] * cur_tag * (worm_lr * 0.02)
-                        if w > 0: w += rem_ltp
-                        else: w -= rem_ltp
-                        cur_tag *= 0.9
-                        synaptic_tags[w_idx] = cur_tag
+                    if is_rem:
+                        # Zero-NE theta-phase REM depotentiation: strips unanchored BLA over-generalization
+                        # and frees CA3 capacity while sparing p_struct >= 0.20 anchored engrams.
+                        ne_rem_d = norepinephrine[d] if norepinephrine is not None else 0.0
+                        b_ne = max(0.0, 1.0 - (2.5 * ne_rem_d))
+                        p_s = float(p_struct[w_idx]) if p_struct is not None else 0.0
+                        is_amy_j = (is_amygdala_domain is not None and is_amygdala_domain[d])
+                        if is_amy_j and p_s < 0.20 and b_ne > 0.0:
+                            w *= max(0.0, 1.0 - (0.0012 * b_ne * (1.0 - p_s)))
+                        elif b_type_j == 16 and p_s < 0.20:
+                            w *= max(0.0, 1.0 - (0.0004 * (1.0 - (0.30 * cur_tag))))
+                        elif p_s < 0.20 and cur_tag < 0.25 and b_ne > 0.0:
+                            w *= max(0.0, 1.0 - (0.0002 * b_ne))
 
                     if ecb_2ag is not None and ecb_2ag[j] > 0.15 and tr_i > 0.1 and eff_da < 0.20:
                         ecb_ltd = (ecb_2ag[j] * 0.5) * tr_i * effective_lr * (1.0 - (eff_da * 5.0))
                         if ecb_ltd > 0.00005:
                             if w > 0.0: w = max(0.0, w - ecb_ltd)
                             else: w = min(0.0, w + ecb_ltd)
+
+                # CA3 symmetric STDP & CA1 BTSP (2.5 s eligibility window)
+                if (not is_asleep) and (cog_state is not None) and (b_type_j == 16 or b_type_j == 17) and sign_i > 0.0:
+                    btsp_i = cog_state[0, i]
+                    if btsp_i > 0.15 and calcium[j] > 0.20:
+                        dser_b = (0.5 + 0.5 * domain_d_serine[d]) if domain_d_serine is not None else 1.0
+                        eta_btsp = max(0.0015, worm_lr * 0.20) * p_btsp_m4_gain * dser_b
+                        w += eta_btsp * btsp_i * min(1.0, calcium[j])
+                        synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + 0.05)
+
+                # One-shot opponent aversive plasticity: Cue -> BLA_RSPO2 / STRIATUM_D2 (A2AR DA-dip LTP) / TS,
+                # paired with M4R + 2-AG eCB-LTD onto Cue -> STRIATUM_D1.
+                if (not is_asleep) and sign_i > 0.0 and (pain_signal > 0.05 or lhb_burst_active) and tr_i > 0.15:
+                    if pain_signal > 0.05 or node_traces[j] > 0.05 or calcium[j] > 0.10:
+                        is_bla_r_j = (j == idx_amygdala_bla or j == idx_amygdala_bla_r) or (
+                            is_amygdala_domain is not None and is_amygdala_domain[d] and node_signs[j] > 0.0
+                        )
+                        eta_av = 0.22 * p_aversion_cta_gain * max(0.02, worm_lr * 12.0) * tr_i
+                        if is_bla_r_j or b_type_j == 22 or b_type_j == 23:
+                            w += eta_av * max(0.0, 1.0 - (abs(w) / 1.25))
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + 0.25)
+                        elif b_type_j == 21 and eff_da < 0.20:
+                            w = max(0.01, w - (0.65 * eta_av))
+
+                # Delayed visceral CTA (PBN CGRP+ reactivation selectively onto ingestive flavor_tag > 0.10)
+                if (not is_asleep) and cramp_active and cog_state is not None and sign_i > 0.0:
+                    f_tag = cog_state[5, i]
+                    if f_tag > 0.10:
+                        is_cta_dst = (
+                            j == idx_amygdala_bla or j == idx_amygdala_bla_r
+                            or j == idx_amygdala_cea or j == idx_amygdala_cea_r
+                            or b_type_j == 22 or b_type_j == 23
+                            or (is_amygdala_domain is not None and is_amygdala_domain[d] and node_signs[j] > 0.0)
+                        )
+                        if is_cta_dst:
+                            w += 0.30 * p_aversion_cta_gain * f_tag
+                            synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + 0.35)
+                        elif b_type_j == 21:
+                            w = max(0.01, w - (0.20 * p_aversion_cta_gain * f_tag))
+
+                # Global STC tag decay (corrected t_1/2 = 3,465.4f @ 0.9998)
+                if is_asleep and cur_tag != 0.0:
+                    synaptic_tags[w_idx] = cur_tag * 0.9998
 
                 elif domain_d_serine is not None and not is_embryonic and not is_asleep and tr_i > 0.15 and node_traces[j] >= 0.02 and node_traces[j] < dom_bcm_theta[d] and eff_da < 0.20:
                     y_tr = node_traces[j]
@@ -8344,7 +9249,7 @@ def _plasticity_capture_step(
                     else:
                         w = min(-0.55, w + rebus_relax)
 
-                if cur_tag != 0.0:
+                if (not is_asleep) and cur_tag != 0.0:
                     synaptic_tags[w_idx] = cur_tag * tag_ret_d
 
             w_new = max(-2.0, min(2.0, w * flat_anatomy_mask[w_idx]))
@@ -8462,7 +9367,9 @@ def brain_step(
     scratch_nb=None,
     scratch_df=None,
     scratch_di=None,
-    scratch_db=None
+    scratch_db=None,
+    p_struct=None,
+    cog_state=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -8491,8 +9398,8 @@ def brain_step(
     p_5ht2a_gain         = physio_dna[25] if (len(physio_dna) > 25 and physio_dna[25] > 0.0) else 1.00 # Gene 25: 5-HT2A Sensory/Plast Gain
     p_dser_synth         = physio_dna[26] if (len(physio_dna) > 26 and physio_dna[26] > 0.0) else 1.00 # Gene 26: Serine Shuttle Gain
     p_daao_clear         = physio_dna[27] if (len(physio_dna) > 27 and physio_dna[27] > 0.0) else 1.00 # Gene 27: DAAO / GlyT1 Gate
-    p_cb_forward_gain    = physio_dna[28] if (len(physio_dna) > 28 and physio_dna[28] > 0.0) else 1.00 # Gene 28: Cerebellar Forward Gain
-    p_cb_ltd_gate        = physio_dna[29] if (len(physio_dna) > 29 and physio_dna[29] > 0.0) else 1.00 # Gene 29: Climbing Fiber LTD / EAAT4 Gate
+    p_cb_forward_gain    = physio_dna[28] if len(physio_dna) > 28 else 1.00 # Gene 28: Cerebellar Forward Gain
+    p_cb_ltd_gate        = physio_dna[29] if len(physio_dna) > 29 else 1.00 # Gene 29: Climbing Fiber LTD / EAAT4 Gate
     p_lc_phasic_gain     = physio_dna[30] if (len(physio_dna) > 30 and physio_dna[30] > 0.0) else 1.00 # Gene 30: LC Phasic Utility Gain
     p_alpha2_brake       = physio_dna[31] if (len(physio_dna) > 31 and physio_dna[31] > 0.0) else 1.00 # Gene 31: Alpha2A-GIRK Brake
     p_oct3_cort_sens     = physio_dna[32] if (len(physio_dna) > 32 and physio_dna[32] > 0.0) else 1.00 # Gene 32: OCT3 CORT Sensitivity
@@ -8501,6 +9408,10 @@ def brain_step(
     p_renshaw_gain       = physio_dna[35] if (len(physio_dna) > 35 and physio_dna[35] > 0.0) else 1.00   # Gene 35: Renshaw Feedback Gain
     p_tau_i_frames       = physio_dna[36] if (len(physio_dna) > 36 and physio_dna[36] > 0.0) else 2275.0 # Gene 36: Borbely Process S buildup tau_i (1500..3300f @ 125 f/h)
     p_circ_amp           = physio_dna[37] if (len(physio_dna) > 37 and physio_dna[37] > 0.0) else 0.12   # Gene 37: Daan 5-harmonic Process C threshold amplitude (0.06..0.16)
+    p_btsp_m4_gain       = physio_dna[38] if len(physio_dna) > 38 else 1.00 # Gene 38: BTSP & M4 Retrieval Gain
+    p_swr_consol_gain    = physio_dna[39] if len(physio_dna) > 39 else 1.00 # Gene 39: NREM SWR & p_struct Consolidation Gain
+    p_wm_glun2b_gain     = physio_dna[40] if len(physio_dna) > 40 else 1.00 # Gene 40: mPFC-MD GluN2B Working-Memory Gain
+    p_aversion_cta_gain  = physio_dna[41] if len(physio_dna) > 41 else 1.00 # Gene 41: Aversive Readout & Visceral CTA Gain
     tau_i_scale          = 2275.0 / max(800.0, p_tau_i_frames)
     emb_dur              = max(1.0, p_embryonic_dur)
     juv_dur              = max(1.0, p_juvenile_dur)
@@ -9554,21 +10465,6 @@ def brain_step(
     for i in range(num_neurons):
         d = node_to_domain[i]
         b_type = node_biophysics_type[i]  # <--- Extract biophysical profile
-            
-        if activations[i] == 0.0 and acetylcholine[d] > 0.4 and is_rem:
-            has_tag = False
-            start_ptr = csr_indptr[i]
-            end_ptr = csr_indptr[i + 1]
-            for ptr in range(start_ptr, end_ptr):
-                j = csr_indices[ptr]
-                if synaptic_tags[i * num_neurons + j] > 0.1 or synaptic_tags[j * num_neurons + i] > 0.1:
-                    has_tag = True
-                    break
-            
-            if has_tag:
-                r_nrem = _physio_rand(rng_state) if rng_state is not None else np.random.rand()
-                if r_nrem < 0.1:
-                    activations[i] = 1.0
 
         if stomach[0] > 0.0:
             is_protected_recov = (b_type == 1 or protected_nodes_mask[i])
@@ -10232,6 +11128,9 @@ def brain_step(
         is_stressed_cb = (stomach_ratio_cb < 0.08)
         w_bg_target = 0.40 if is_stressed_cb else 1.0
         cb_state[6] = max(0.10, min(1.0, (cb_state[6] * 0.95) + (0.05 * w_bg_target)))
+        # ON-UBC slow mGluR1 depolarizing tail decay (once per hemisphere per tick, tau ~ 19.5 frames)
+        cb_state[0] = max(0.0, cb_state[0] * 0.95)
+        cb_state[1] = max(0.0, cb_state[1] * 0.95)
 
 # ====================================================================
     # 3. FORWARD PASS (Matrix Multiplication & Spiking Threshold)
@@ -10290,6 +11189,53 @@ def brain_step(
                     k_atp_raw = 1.6 / (1.0 + math.exp((l_norm - 0.55) / 0.08))
                     if k_atp_raw > k_atp_base:
                         dom_k_atp_shift[d_mb] = k_atp_raw - k_atp_base
+
+    # Pre-Section-3 v12 Cognitive Dynamics: M4 encoding/retrieval gate, CA3 divisive norm,
+    # Zone 3 crisis flag, and 4x sub-stepped micro-integrator for CARD_COG_DG + CARD_PFC_BG.
+    has_cog_v12 = (cog_state is not None and cog_state.shape[0] >= 6)
+    is_zone3_crisis = (pain_signal > 0.05) or (lc_tect_int > 0.38)
+    if has_lc_state and lc_state[0] > 3.0:
+        is_zone3_crisis = True
+    mean_ca3_act = 0.0
+    ca3_liv_cnt = 0
+    cue_food_present = 0.0
+    for i_c in range(num_neurons):
+        if allowed_node_mask[i_c] and neuron_health[i_c] > 0.0:
+            bt_c = node_biophysics_type[i_c]
+            if bt_c == 16:
+                ca3_liv_cnt += 1
+                if activations[i_c] > 0.0:
+                    mean_ca3_act += 1.0
+            elif bt_c == 6 and activations[i_c] > 0.0:
+                cue_food_present = 1.0
+            elif protected_nodes_mask[i_c] and inputs[i_c] > 0.12:
+                d_ic = node_to_domain[i_c]
+                if (not motor_domain_mask[d_ic]) and (not is_vis_domain[d_ic]) and i_c != idx_pain_int and i_c != idx_pain_l and i_c != idx_pain_r:
+                    cue_food_present = 1.0
+    f_ca3 = (mean_ca3_act / float(ca3_liv_cnt)) if ca3_liv_cnt > 0 else 0.0
+    f_ca3_div = 1.0 / (1.0 + (8.4 * f_ca3 * f_ca3))
+    m_m4 = min(0.95, 0.85 * p_btsp_m4_gain) if ((not is_asleep) and cue_food_present > 0.5) else 0.0
+
+    # Prepare zero-alloc scratch rows 7..9 for 4x micro-integrator (bit-identical fallback when None)
+    if scratch_nf is not None and scratch_nf.shape[0] >= 12:
+        ampa_g_fast = scratch_nf[7]; ampa_g_fast.fill(0.0)
+        gaba_pv_fast = scratch_nf[8]; gaba_pv_fast.fill(0.0)
+        v_fast_buf = scratch_nf[9]; v_fast_buf.fill(0.0)
+    else:
+        ampa_g_fast = np.zeros(num_neurons, dtype=np.float64)
+        gaba_pv_fast = np.zeros(num_neurons, dtype=np.float64)
+        v_fast_buf = np.zeros(num_neurons, dtype=np.float64)
+    _hipp_pfc_fast_substep(
+        num_neurons, node_biophysics_type, allowed_node_mask, neuron_health,
+        node_signs, csc_indices, csc_indptr, weights, signals,
+        ampa_g_fast, gaba_pv_fast, v_fast_buf, m_m4, f_ca3_div, lpgi_freeze_active,
+        is_zone3_crisis, p_wm_glun2b_gain, cog_state, norepinephrine, node_to_domain
+    )
+
+    # Pre-Section-3: check jaw-grip overload / emergency drop
+    if cb_state is not None and len(cb_state) >= 16:
+        if cb_state[14] > 0.05 and (is_zone3_crisis or is_asleep):
+            cb_state[14] = 0.0
 
     # Snapshot & clear transient jaw-facilitation input so Pitx2+ writes apply strictly for 1 tick
     bite_input_current = 0.0
@@ -10558,11 +11504,18 @@ def brain_step(
                             motor_inh_mag += abs(inh_post)
                         else:
                             inh_post = sig_j * w * (1.0 + (0.8 * thprog_level)) * dsi_mod_i
+                            if b_type == 12 and b_type_j == 11:
+                                # Syt7 ultra-fast PC -> DCN depression (2.5 ms premotor vs slower Sox14+ NO)
+                                inh_post *= 0.28 if node_signs[i] > 0.0 else 0.55
                             signal_in += inh_post
                         if has_gb_i and is_contra_ji:
                             transcallosal_ihi += abs(inh_post)
                     else:
                         exc_post = sig_j * w * retrograde_gain * dse_mod_i * ser_syn_gain_i
+                        if b_type == 16 and b_type_j == 16:
+                            exc_post *= max(0.25, 1.0 - (0.70 * m_m4)) * f_ca3_div
+                        elif b_type == 17 and b_type_j == 16:
+                            exc_post *= max(0.25, 1.0 - (0.70 * m_m4))
                         if is_motor:
                             motor_exc_sum += exc_post
                         else:
@@ -10984,7 +11937,10 @@ def brain_step(
             # Even nodes: ON-UBC with slow mGluR1 depolarizing tail (~20 frames)
             # Odd nodes: OFF-UBC / GrC with mGluR2 -> GIRK hyperpolarizing pause
             is_on_ubc = (i % 2 == 0)
-            side = 0 if (i < 1048) else 1
+            if node_hemisphere is not None and node_hemisphere[i] != 0:
+                side = 0 if node_hemisphere[i] < 0 else 1
+            else:
+                side = 0 if (i % 2 == 0) else 1
             if is_on_ubc:
                 slow_basis = cb_state[side] if (cb_state is not None and len(cb_state) >= 12) else 0.0
                 ubc_drive = signal_in + (0.35 * slow_basis)
@@ -10994,11 +11950,9 @@ def brain_step(
                     refractory_timers[i] = 1.0
                     neuron_fatigue[i] = min(0.40, neuron_fatigue[i] + 0.04)
                     if cb_state is not None and len(cb_state) >= 12:
-                        cb_state[side] = min(1.5, (cb_state[side] * 0.90) + 0.18)
+                        cb_state[side] = min(1.5, cb_state[side] + 0.18)
                 else:
                     next_activations[i] = 0.0
-                    if cb_state is not None and len(cb_state) >= 12:
-                        cb_state[side] = max(0.0, cb_state[side] * 0.95)
             else:
                 ubc_drive = signal_in - (0.30 * ambient_gaba[d])
                 ubc_thresh = (p_act_thresh * 0.95) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
@@ -11014,7 +11968,10 @@ def brain_step(
             # 1) Complex Spike (CS) triggered by ipsilateral climbing fiber (IO_CLIMBING)
             #    (with contralateral cross-talk when Bergmann Glia wrap factor cb_state[6] < 0.60)
             # 2) Simple-Spike (SS) intrinsic pacemaking modulated by PF drive and MLI GABA
-            is_left_pc = (i < 1064)
+            if node_hemisphere is not None and node_hemisphere[i] != 0:
+                is_left_pc = (node_hemisphere[i] < 0)
+            else:
+                is_left_pc = ((i % 2) == 0)
             io_node = idx_io_climbing_l if is_left_pc else idx_io_climbing_r
             contra_io = idx_io_climbing_r if is_left_pc else idx_io_climbing_l
 
@@ -11048,23 +12005,33 @@ def brain_step(
                     next_activations[i] = 0.0
 
         elif b_type == 12:
-            # --- DCN_VESTIBULAR_COMPARATOR (Deep Cerebellar & Vestibular Nuclei) ---
-            # Integrates mossy / climbing fiber excitation minus Purkinje GABAergic negative image.
-            # Post-inhibitory rebound excitation on Purkinje pause; forward model prediction consolidation.
-            side_dcn = 4 if (i < 1032) else 5
-            dcn_thresh = (p_act_thresh * 0.75) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
-            if signal_in > dcn_thresh and not is_asleep:
+            # --- DCN_VESTIBULAR_COMPARATOR (Deep Cerebellar & Sox14+ Nucleo-Olivary Neurons) ---
+            # Constitutive NALCN-like tonic cation inward pacemaker prevents 0 Hz silence under adult PC GABA,
+            # while Syt7 fast depression allows phasic modulation and post-inhibitory rebound.
+            if node_hemisphere is not None and node_hemisphere[i] != 0:
+                is_left_dcn = (node_hemisphere[i] < 0)
+            else:
+                is_left_dcn = ((i % 2) == 0)
+            side_dcn = 4 if is_left_dcn else 5
+            is_sox14_no = (node_signs[i] < 0.0)
+            nalcn_drive = 0.32 if is_sox14_no else 0.42
+            dcn_drive = signal_in + nalcn_drive - (0.25 * neuron_fatigue[i])
+            dcn_thresh = (p_act_thresh * 0.50) + (0.08 if is_sox14_no else 0.0)
+            if dcn_drive > dcn_thresh and not is_asleep:
                 next_activations[i] = 1.0
                 refractory_timers[i] = 1.0
-                neuron_fatigue[i] = min(0.35, neuron_fatigue[i] + 0.03)
+                neuron_fatigue[i] = min(0.35, neuron_fatigue[i] + (0.02 if is_sox14_no else 0.03))
                 if cb_state is not None and len(cb_state) >= 12:
                     cb_state[side_dcn] = min(1.5, (cb_state[side_dcn] * 0.94) + (0.08 * m_prop))
-                if m_prop > 0.50:
+                if m_prop > 0.50 and (not is_sox14_no):
                     dopamine[d] = min(5.0, dopamine[d] + (0.008 * m_prop))
             else:
                 next_activations[i] = 0.0
                 if cb_state is not None and len(cb_state) >= 12:
                     cb_state[side_dcn] = max(0.10, cb_state[side_dcn] * 0.98)
+            if is_sox14_no and cb_state is not None and len(cb_state) >= 14:
+                no_slot = 12 if is_left_dcn else 13
+                cb_state[no_slot] = (0.75 * cb_state[no_slot]) + (0.25 * next_activations[i])
 
         elif b_type == 13:
             # --- RENSHAW_INTERNEURON (Ventral-Horn Recurrent Negative Feedback) ---
@@ -11085,6 +12052,76 @@ def brain_step(
                 adenosine_pool[d] += (0.055 / float(max(1, dom_active_n[d]))) * tau_i_scale * max(0.15, 1.0 - (adenosine_pool[d] / 120.0))
             else:
                 next_activations[i] = 0.0
+
+        elif b_type >= 14 and b_type <= 26:
+            # --- v12 HIPPOCAMPAL LOOP (14..18), MPFC/MD (19..20), STRIATUM/BG (21..24), INSULA/PBN (25), TRIGEMINAL_GRIP (26) ---
+            fast_drive = (v_fast_buf[i] if v_fast_buf is not None else 0.0)
+            tot_drive = signal_in + (0.45 * fast_drive)
+            eff_v12_thresh = (p_act_thresh * 0.72) + (neuron_fatigue[i] * sahp_mod)
+
+            if has_cog_v12 and (b_type == 19 or b_type == 20):
+                # mPFC <-> MD slow GluN2B (tau=330ms -> alpha=0.9508) & STSP backup (tau=2.0s -> alpha=0.9917)
+                if is_zone3_crisis or is_asleep or norepinephrine[d] > 0.55:
+                    cog_state[3, i] *= 0.15
+                    cog_state[4, i] *= 0.25
+                else:
+                    ne_d = norepinephrine[d]
+                    g_a2a = (1.0 + (0.45 * p_wm_glun2b_gain)) if (0.08 <= ne_d <= 0.52) else 1.0
+                    tot_drive += (cog_state[3, i] * g_a2a) + (0.35 * cog_state[4, i])
+                    # Preserve working-memory goal across Zone 2 recoverable freeze
+                    if lpgi_freeze_active:
+                        cog_state[3, i] = max(cog_state[3, i] * 0.985, cog_state[3, i])
+                        cog_state[4, i] = max(cog_state[4, i] * 0.995, cog_state[4, i])
+                    else:
+                        cog_state[3, i] *= 0.9508
+                        cog_state[4, i] *= 0.9917
+
+            if b_type == 16 and has_cog_v12:
+                # CA3 assembly SFA decay (alpha=0.965) prevents single-assembly SWR lock
+                cog_state[2, i] *= 0.965
+                tot_drive *= max(0.20, 1.0 - (0.60 * cog_state[2, i]))
+                if is_nrem and cog_state[1, i] > 0.25:
+                    tot_drive += 0.20 * cog_state[1, i]
+
+            if b_type == 26 and cb_state is not None and len(cb_state) >= 16:
+                # MesV jaw-load carry latch (5-HT2A/alpha1 PIC) + Su5 overload brake
+                jaw_load = cb_state[14]
+                if jaw_load > 0.05 and (not is_zone3_crisis) and (not is_asleep):
+                    if node_signs[i] > 0.0:
+                        if jaw_load <= 0.85:
+                            pic_boost = 0.25 * (1.0 + (0.65 * o_5ht2a[d]) + (0.35 * min(1.0, norepinephrine[d])))
+                            tot_drive += pic_boost * jaw_load
+                    elif jaw_load > 0.85:
+                        tot_drive += 0.85 * (jaw_load - 0.50)
+
+            fired_v12 = (tot_drive > eff_v12_thresh) and (not (is_asleep and b_type != 16 and b_type != 17 and b_type != 18))
+            if fired_v12:
+                next_activations[i] = 1.0
+                refractory_timers[i] = 1.0
+                neuron_fatigue[i] = min(0.40, neuron_fatigue[i] + 0.03)
+                if has_cog_v12:
+                    if b_type == 15 or b_type == 16:
+                        cog_state[0, i] = min(1.0, (0.9934 * cog_state[0, i]) + 0.18)
+                    if b_type == 16 or b_type == 17:
+                        if (not is_asleep) and (dopamine[d] > 0.05 or abs(signal_in) > 0.40):
+                            cog_state[1, i] = min(1.0, max(cog_state[1, i], 0.45 + (0.35 * min(1.0, dopamine[d]))))
+                    if (b_type == 19 or b_type == 20) and (not is_zone3_crisis) and (not is_asleep):
+                        cog_state[3, i] = min(1.2, cog_state[3, i] + (0.28 * p_wm_glun2b_gain))
+                        cog_state[4, i] = min(1.0, cog_state[4, i] + 0.18)
+                    if b_type == 25 and (not is_asleep) and (0 <= idx_bite < num_neurons) and activations[idx_bite] > 0.20:
+                        cog_state[5, i] = min(1.0, cog_state[5, i] + (0.85 * acetylcholine[d]))
+                if b_type == 26 and cb_state is not None and len(cb_state) >= 16 and cb_state[14] > 0.05:
+                    if node_signs[i] > 0.0 and (not is_zone3_crisis) and 0 <= idx_bite < num_neurons and cb_state[14] <= 0.85:
+                        inputs[idx_bite] = max(inputs[idx_bite], 0.45)
+            else:
+                next_activations[i] = 0.0
+                if has_cog_v12 and (b_type == 15 or b_type == 16):
+                    cog_state[0, i] *= 0.9934
+                if has_cog_v12 and (b_type == 16 or b_type == 17):
+                    cog_state[1, i] *= 0.9992
+
+            if has_cog_v12:
+                cog_state[5, i] *= 0.99963
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
@@ -11147,6 +12184,69 @@ def brain_step(
     # ====================================================================
     # 4. SYNAPTIC TAGGING & NEO-HEBBIAN CAPTURE (3-FACTOR PLASTICITY)
     # ====================================================================
+    # Stamp ingestive-locked flavor_tag strictly onto active OLFACTORY nodes when OUT_BITE fires
+    if has_cog_v12 and (not is_asleep) and (0 <= idx_bite < num_neurons) and next_activations[idx_bite] > 0.20:
+        for i_ol in range(num_neurons):
+            if allowed_node_mask[i_ol] and neuron_health[i_ol] > 0.0 and protected_nodes_mask[i_ol]:
+                d_ol = node_to_domain[i_ol]
+                if (not motor_domain_mask[d_ol]) and (not is_vis_domain[d_ol]) and (not is_intero_domain[d_ol]) and inputs[i_ol] > 0.15:
+                    cog_state[5, i_ol] = min(1.0, cog_state[5, i_ol] + (0.85 * acetylcholine[d_ol]))
+
+    # Endogenous NREM SO-Spindle-SWR Envelope-Hop Consolidation -> p_struct scaffold
+    if is_nrem and has_cog_v12 and p_struct is not None:
+        infra_wave = 0.25 * (1.0 + math.sin(frames_lived * (2.0 * math.pi / 50.0)))
+        if cb_state is not None and len(cb_state) >= 16:
+            cb_state[15] = max(0.0, cb_state[15] - 1.0)
+            swr_ready = (cb_state[15] <= 0.0)
+        else:
+            swr_ready = True
+        if swr_ready and infra_wave < 0.18:
+            best_ca3 = -1
+            best_drive = 0.0
+            for i_sw in range(num_neurons):
+                if allowed_node_mask[i_sw] and neuron_health[i_sw] > 0.0 and node_biophysics_type[i_sw] == 16:
+                    d_sw = node_to_domain[i_sw]
+                    lac_ok = (domain_lactate is None) or (domain_lactate[d_sw] > 0.28)
+                    if lac_ok and acetylcholine[d_sw] < 0.35:
+                        dr_sw = cog_state[1, i_sw] * (1.0 - cog_state[2, i_sw])
+                        if dr_sw > best_drive:
+                            best_drive = dr_sw
+                            best_ca3 = i_sw
+            if best_ca3 >= 0 and best_drive > 0.25:
+                r_swr = _physio_rand(rng_state) if rng_state is not None else np.random.rand()
+                if r_swr < min(0.85, best_drive):
+                    next_activations[best_ca3] = 1.0
+                    cog_state[2, best_ca3] = min(0.95, cog_state[2, best_ca3] + 0.55)
+                    d_best = node_to_domain[best_ca3]
+                    if domain_lactate is not None:
+                        domain_lactate[d_best] = max(0.0, domain_lactate[d_best] - 0.015)
+                    adenosine_pool[d_best] = min(120.0, adenosine_pool[d_best] + 0.05)
+                    if cb_state is not None and len(cb_state) >= 16:
+                        cb_state[15] = 5.0
+                    s_ptr_sw = csr_indptr[best_ca3]
+                    e_ptr_sw = csr_indptr[best_ca3 + 1]
+                    for ptr_sw in range(s_ptr_sw, e_ptr_sw):
+                        j_sw = csr_indices[ptr_sw]
+                        if allowed_node_mask[j_sw] and neuron_health[j_sw] > 0.0:
+                            w_i_sw = best_ca3 * num_neurons + j_sw
+                            if weights[w_i_sw] != 0.0:
+                                g_ds = (0.5 + 0.5 * domain_d_serine[d_best]) if domain_d_serine is not None else 1.0
+                                eta_sw = 0.022 * p_swr_consol_gain * g_ds
+                                p_struct[w_i_sw] = np.float32(min(1.0, float(p_struct[w_i_sw]) + eta_sw))
+                                if node_biophysics_type[j_sw] == 16:
+                                    weights[w_i_sw] *= 0.9997
+                                else:
+                                    weights[w_i_sw] += (0.008 * p_swr_consol_gain * g_ds) * max(0.0, 1.0 - (abs(weights[w_i_sw]) / 1.20))
+
+    lhb_burst_now = False
+    if 0 <= idx_lhb_lateral < num_neurons and next_activations[idx_lhb_lateral] > 0.0:
+        if refractory_timers[idx_lhb_lateral] <= 1.5 and dopamine[node_to_domain[idx_lhb_lateral]] < 0.22:
+            lhb_burst_now = True
+    if 0 <= idx_lhb_lateral_r < num_neurons and next_activations[idx_lhb_lateral_r] > 0.0:
+        if refractory_timers[idx_lhb_lateral_r] <= 1.5 and dopamine[node_to_domain[idx_lhb_lateral_r]] < 0.22:
+            lhb_burst_now = True
+    cramp_now = (0 <= idx_stomach_cramp < num_neurons and inputs[idx_stomach_cramp] > 0.25)
+
     base_tag_retention = 0.9999 - (0.0004 * nr2a_maturation)
     effective_lr_mult = 1.5 - (0.5 * nr2a_maturation)
     _plasticity_capture_step(
@@ -11158,7 +12258,11 @@ def brain_step(
         acetylcholine, oxt_metabolite, nitric_oxide, domain_ip3, domain_lactate, domain_d_serine,
         domain_glycine, ecb_2ag, flat_anatomy_mask,
         is_embryonic, is_juvenile, is_asleep, is_rem, worm_lr, p_cb_ltd_gate, p_gaba_start,
-        p_istdp_rho0, tonic_serotonin
+        p_istdp_rho0, tonic_serotonin,
+        p_struct, cog_state, cb_state, norepinephrine,
+        is_amygdala_domain, pain_signal, lhb_burst_now, cramp_now,
+        p_btsp_m4_gain, p_aversion_cta_gain, node_hemisphere,
+        idx_amygdala_bla, idx_amygdala_bla_r, idx_amygdala_cea, idx_amygdala_cea_r
     )
 
     # ====================================================================
@@ -11292,7 +12396,8 @@ def brain_step(
                             wire_cost = 0.015 * (1.0 + (0.005 * eff_len_wire))
                         else:
                             wire_cost = 0.010
-                        if retrograde_nt_ij < wire_cost:
+                        p_s_ret = float(p_struct[w_idx]) if p_struct is not None else 0.0
+                        if p_s_ret < 0.20 and retrograde_nt_ij < (wire_cost * max(0.0, 1.0 - (0.90 * p_s_ret) - (0.50 * synaptic_tags[w_idx]))):
                             weights[w_idx] *= 0.9995
                             if abs(weights[w_idx]) < 0.005:
                                 weights[w_idx] = 0.0  # Axon severed (tombstoned)
@@ -11434,7 +12539,6 @@ def brain_step(
         u_eff = max(1.0, float(connectome_ratio_u))
         u_scale_rest = u_eff ** -0.15
         u_scale_soma = u_eff ** 0.15
-        p_target_d = 0.60 / float(max(1, num_domains))
         has_maturity = (node_synaptic_maturity is not None and len(node_synaptic_maturity) >= num_neurons)
         dom_burn.fill(0.0)
         total_neural_burn = 0.0
@@ -11456,7 +12560,14 @@ def brain_step(
             stomach_ratio_lac = max(0.0, min(1.0, stomach[0] / max(1.0, max_stomach_val)))
             glc_lac = stomach_ratio_lac / (stomach_ratio_lac + 0.12)
             for d_mb in range(num_domains):
-                excess_burn_d = max(0.0, dom_burn[d_mb] - p_target_d)
+                if motor_domain_mask[d_mb] or is_photo_domain[d_mb]:
+                    excess_burn_d = 0.0
+                else:
+                    st_d_mb = domain_offsets[d_mb]
+                    en_d_mb = domain_offsets[d_mb + 1] if (d_mb + 1) < len(domain_offsets) else len(flat_domains)
+                    dom_n_mb = max(1, en_d_mb - st_d_mb)
+                    p_target_d = max(0.010, ((0.00130 * u_scale_rest) + 0.00035) * float(dom_n_mb))
+                    excess_burn_d = max(0.0, dom_burn[d_mb] - p_target_d)
                 domain_metab_state[d_mb] = max(0.0, (0.94 * domain_metab_state[d_mb]) + (18.0 * excess_burn_d))
                 if domain_lactate is not None and d_mb < len(domain_lactate):
                     if excess_burn_d > 0.0:
@@ -11513,8 +12624,9 @@ def brain_step(
             for ptr in range(start_ptr, end_ptr):
                 j = csr_indices[ptr]
                 w_idx = i * num_neurons + j
-                if weights[w_idx] != 0.0: 
-                    protection_factor = max(0.0, (node_traces[i] + node_traces[j]) / 2.0)
+                if weights[w_idx] != 0.0:
+                    p_s_shy = float(p_struct[w_idx]) if p_struct is not None else 0.0
+                    protection_factor = min(1.0, (0.95 * p_s_shy) + (0.80 * synaptic_tags[w_idx]))
                     downscale = (1.0 - shy_rate) + (shy_rate * protection_factor)
                     weights[w_idx] *= downscale
 
@@ -11775,11 +12887,11 @@ def brain_step(
                     vlpo_state[0] = 1
 
                 if is_rem:
-                    # Slow REM-On adaptation & DRN 5-HT rebound (LC stays strictly 0.0 Hz REM-off!)
+                    # Authentic REM monoaminergic silence: LC-NE = 0.0 and DRN 5-HT -> 0.0
                     rem_fat = min(1.0, rem_fat + ((1.0 - rem_fat) / 40.0))
                     lc_rem_off_recov = min(1.0, lc_rem_off_recov + (0.015 * sld_on))
                     for d in range(num_domains):
-                        serotonin[d] = min(0.60, serotonin[d] + (0.010 * sld_on))
+                        serotonin[d] *= 0.92
                 else:
                     rem_fat = max(0.0, rem_fat - (rem_fat / 185.0))
                     lc_rem_off_recov = max(0.0, lc_rem_off_recov * 0.985)
@@ -11798,7 +12910,7 @@ def brain_step(
                     is_rem = True
                     lc_rem_off_recov = min(1.0, lc_rem_off_recov + (0.022 * rem_ach[0]))
                     for d in range(num_domains):
-                        serotonin[d] = min(0.60, serotonin[d] + 0.015 * rem_ach[0])
+                        serotonin[d] *= 0.92
                 else:
                     vlpo_state[0] = 1
                     is_nrem = True
@@ -12043,11 +13155,13 @@ def brain_step(
             
         elif is_rem:
             if motor_domain_mask[d]:
-                ambient_gaba[d] = 1.0 
-            ach_pump = max(0.0, 0.1 - serotonin[d]) * 1.5
+                ambient_gaba[d] = 1.0
+            # Authentic REM: high pontine ACh driven by SLD REM-on while 5-HT remains silenced
+            serotonin[d] *= 0.92
+            sld_drv = rem_ach[0] if (rem_ach is not None and len(rem_ach) >= 1) else 0.75
+            ach_pump = 0.08 * max(0.35, sld_drv)
             stomach[0] = max(0.0, stomach[0] - (ach_pump * 0.02))
             acetylcholine[d] += ach_pump
-            serotonin[d] = min(5.0, serotonin[d] + acetylcholine[d] * 0.005)
 
         acetylcholine[d] = min(1.0, acetylcholine[d])
 
@@ -12849,7 +13963,7 @@ import math
 import json
 
 # =====================================================================
-# 38-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
+# 42-GENE UNIFIED PHYSIOLOGY GENOME (physio_dna)
 # =====================================================================
 # All physiological, metabolic, and ontogenetic parameters are packed into
 # a 1D float64 array (self.physio_dna) appended to the synaptic weights in DNA.
@@ -12895,6 +14009,10 @@ import json
 #    35   | Renshaw Feedback Gain    | Ipsilateral locomotor Renshaw recurrent inhibition & 5-HT/NE switch gain
 #    36   | Homeostatic tau_i        | Borbely Process S waking buildup time constant (1500..3300f @ 125 f/h; default 2275f = 18.2h)
 #    37   | Circadian Amplitude      | Daan 5-harmonic Process C threshold amplitude (0.06..0.16; default 0.12)
+#    38   | BTSP & M4 Retrieval Gain | CA1 BTSP plasticity & Hasselmo M4 cholinergic retrieval switch gain
+#    39   | SWR & p_struct Gain      | NREM SO-spindle-SWR consolidation & structural spine scaffold rate
+#    40   | mPFC-MD GluN2B WM Gain   | Prefrontal-thalamic GluN2B/alpha2A working-memory persistence gain
+#    41   | Aversion & CTA Gain      | Opponent BLA/D2/TS aversive readout & delayed PBN-CGRP visceral CTA gain
 # =====================================================================
 
 PROFILE_MAP = {
@@ -12911,8 +14029,41 @@ PROFILE_MAP = {
     "UBC_GRANULE_BASIS": 10,
     "PURKINJE_DUAL_SPIKE": 11,
     "DCN_VESTIBULAR_COMPARATOR": 12,
-    "RENSHAW_INTERNEURON": 13
+    "RENSHAW_INTERNEURON": 13,
+    "POS_HEAD_DIRECTION": 14,
+    "MEC_GRID_TORUS": 15,
+    "CA3_AUTOASSOC": 16,
+    "CA1_COMPARATOR": 17,
+    "SUBICULUM_READOUT": 18,
+    "MPFC_PERSISTENT": 19,
+    "MD_THALAMIC_RELAY": 20,
+    "STRIATAL_D1_MSN": 21,
+    "STRIATAL_D2_MSN": 22,
+    "STRIATAL_TS_MSN": 23,
+    "BG_PALLIDONIGRAL": 24,
+    "INSULA_PBN_CTA": 25,
+    "TRIGEMINAL_GRIP_SERVO": 26
 }
+
+SUBTYPE_NONE = 0
+SUBTYPE_BLA_RSPO2 = 1
+SUBTYPE_BLA_PPP1R1B = 2
+SUBTYPE_BLA_VIP = 3
+SUBTYPE_ITCDM = 4
+SUBTYPE_ITCVM = 5
+SUBTYPE_SOX14_NO = 6
+SUBTYPE_MPFC_PL = 7
+SUBTYPE_MPFC_IL = 8
+SUBTYPE_SNR_MD = 9
+SUBTYPE_SNR_LSC_ORO = 10
+SUBTYPE_VP_VGLUT2 = 11
+SUBTYPE_STN = 12
+SUBTYPE_AIC_GUST = 13
+SUBTYPE_ELPBN_CGRP = 14
+SUBTYPE_MESV = 15
+SUBTYPE_SU5 = 16
+SUBTYPE_SUP5_PHOX2B = 17
+SUBTYPE_ZIM_TAC1 = 18
 
 # Neurons 0..LEGACY_BASE_NEURONS-1 are the original 4-card brain. Topology RNG draws for this
 # block are always performed first so that adding daughtercards above it (e.g. CARD_CB 1024..1087)
@@ -12921,7 +14072,7 @@ LEGACY_BASE_NEURONS = 1024
 
 class OrganismBlueprint:
     """Base blueprint for an Artificial Life entity."""
-    def __init__(self, json_path="species_org_v11.json", seed=None):
+    def __init__(self, json_path="species_org_v12.json", seed=None):
         # Support dict, raw JSON string, or file path
         if isinstance(json_path, dict):
             species_data = json_path
@@ -13463,10 +14614,16 @@ class OrganismBlueprint:
             # Exclude pure peripheral sensory receptor domains
             if any(n in sensory_set for n in d_nodes):
                 continue
-            # Exclude dedicated Amygdala, Habenula, Visual Cortex, and Cerebellar domains from fear GABA autoinhibition
+            # Exclude dedicated Amygdala, Habenula, Visual Cortex, Cerebellar, and v12 Hippocampal/PFC/BG/LS/Insula/Trigeminal domains
+            # from CeA global fear GABA wipe (Zone 2 freezing clamps motor output strictly downstream via LPGi & Motor-STN -> SNr_LSC_ORO)
             d_label = self.domain_labels[d] if d < len(self.domain_labels) else ""
             d_up = d_label.upper()
-            if any(tag in d_up for tag in ("AMYGDALA", "HABENULA", "VISUAL", "CB_")):
+            if any(tag in d_up for tag in (
+                "AMYGDALA", "HABENULA", "VISUAL", "CB_",
+                "CORE1", "CORE2", "CORE3", "POS_HD", "MEC_GRID", "CA3", "CA1", "SUBICULUM",
+                "MPFC", "MD_THALAMUS", "LATERAL_SEPTUM", "STRIATUM", "BG_GATING",
+                "INSULA_PBN", "TRIGEMINAL_GRIP",
+            )):
                 continue
             # If microservice partitions exist, must belong to cognitive core (when defined)
             if cog_bounds is not None:
@@ -13698,12 +14855,20 @@ class OrganismBlueprint:
                 for k_p, n in enumerate(wm_p):
                     self.node_signs[n] = -1.0 if k_p < max(1, int(round(len(wm_p) * 0.25))) else 1.0
 
-        # Bilateral Genetic Mirroring (Rule 3): When enabled on hemispheric blueprints (v11+),
-        # mirror neuron_type and Dale's polarity across exact L <-> R homologous node pairs so
-        # organisms are born ambidextrous with zero "White Matter Deserts".
+        # Bilateral Genetic Mirroring (Rule 3): When enabled on hemispheric blueprints (v11+/v12),
+        # assign deterministic microcircuit subtypes on Left hemisphere first, then mirror neuron_type,
+        # Dale's polarity, Renshaw profile, and subtype role IDs across exact L <-> R homologous pairs.
+        self.node_subtype_id = np.zeros(self.num_neurons, dtype=np.int16)
+        self._assign_v12_microcircuit_subtypes(special_nodes)
         self.mirror_partner = self._build_bilateral_mirror_map()
         if self.bilateral_mirror:
             self._apply_bilateral_mirroring(special_nodes)
+        self.bla_rspo2_mask = (self.node_subtype_id == SUBTYPE_BLA_RSPO2)
+        self.bla_ppp1r1b_mask = (self.node_subtype_id == SUBTYPE_BLA_PPP1R1B)
+        self.bla_vip_mask = (self.node_subtype_id == SUBTYPE_BLA_VIP)
+        self.itcdm_mask = (self.node_subtype_id == SUBTYPE_ITCDM)
+        self.itcvm_mask = (self.node_subtype_id == SUBTYPE_ITCVM)
+        self.sox14_no_mask = (self.node_subtype_id == SUBTYPE_SOX14_NO)
 
         self.flat_anatomy_mask = self._generate_blood_brain_barrier()
         self.syncytium_adjacency = self._build_syncytium_matrix()
@@ -13753,12 +14918,13 @@ class OrganismBlueprint:
         # 0.75: Default (sensory, thalamic, basal, cortical relay)
         self.node_metab_weight = np.full(self.num_neurons, 0.75, dtype=np.float64)
         assoc_prefixes = (
-            "CORE1", "CORE2", "CORE3", "GEN1", "GEN4",
-            "SOMA1", "SOMA2", "VISUAL_CORTEX", "AMYGDALA", "HABENULA",
+            "CORE1", "CORE2", "CORE3", "POS_HD", "MEC_GRID", "CA3", "CA1", "SUBICULUM",
+            "MPFC", "MD_THALAMUS", "LATERAL_SEPTUM", "STRIATUM", "BG_GATING", "INSULA_PBN",
+            "GEN1", "GEN4", "SOMA1", "SOMA2", "VISUAL_CORTEX", "AMYGDALA", "HABENULA",
         )
         granule_prefixes = ("CB_GRANULAR", "CB_VERMIS_GRANULAR")
         motor_prefixes = (
-            "OUT_", "PULSE", "CORE4", "SPINAL_REFLEX",
+            "OUT_", "PULSE", "CORE4", "SPINAL_REFLEX", "TRIGEMINAL_GRIP",
             "CB_NUCLEI", "CB_VERMIS_NUCLEI", "CB_PURKINJE",
             "CB_VERMIS_PLCB4", "CB_VERMIS_ALDOC",
         )
@@ -13819,8 +14985,8 @@ class OrganismBlueprint:
 
     def _build_genome_bounds(self):
         """
-        Defines the 38-gene Unified Genome boundaries.
-        Indices 0..37:
+        Defines the 42-gene Unified Genome boundaries.
+        Indices 0..41:
           0: Learn Rate      1: Decay Tax       2: CPG Pacemaker   3: Basal Metab     4: Astro Cost
           5: Heal Mult       6: Excitotox Dmg   7: GABA Start      8: GABA Mult       9: Apoptosis
          10: Act Thresh     11: Global Inhib   12: Gasp Fuel      13: Gasp Action    14: Neuro Prob
@@ -13829,10 +14995,11 @@ class OrganismBlueprint:
          25: 5-HT2A Gain    26: Serine Shuttle 27: DAAO/GlyT1 Gate 28: CB Fwd Gain   29: CF LTD/EAAT4
          30: LC Phasic Gain 31: Alpha2A-GIRK   32: OCT3 CORT Sens 33: Cx43 Ser365    34: iSTDP Target rho_0
          35: Renshaw Gain   36: Homeostatic tau_i  37: Circadian Amp
+         38: BTSP & M4 Gain 39: SWR & p_struct Gain 40: mPFC-MD GluN2B WM Gain 41: Aversion & CTA Gain
         """
-        self.physio_min = np.array([0.0001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.50, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.40, 0.30, 0.20, 0.30, 0.12, 0.30, 1500.0, 0.06], dtype=np.float64)
-        self.physio_max = np.array([0.005, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.95, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 0.45, 2.50, 3300.0, 0.16], dtype=np.float64)
-        self.physio_start = np.array([0.0005, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.75, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 0.25, 1.00, 2275.0, 0.12], dtype=np.float64)
+        self.physio_min = np.array([0.001, 0.001, 4.0, 0.01, 0.001, 1.0, 0.005, 0.5, 0.5, 1.5, 0.2, 0.0, 0.01, 0.0001, 0.0001, 0.5, 0.45, 0.25, 50.0, 100.0, 0.05, 0.05, 0.10, 0.10, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.40, 0.30, 0.20, 0.30, 0.12, 0.30, 1500.0, 0.06, 0.25, 0.25, 0.30, 0.30], dtype=np.float64)
+        self.physio_max = np.array([0.050, 1.0, 64.0, 0.50, 0.100, 50.0, 0.02, 3.0, 5.0, 5.0, 0.7, 0.50, 0.20, 0.0100, 0.0500, 5.0, 0.85, 0.75, 500.0, 1500.0, 1.50, 0.60, 2.00, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 2.50, 0.45, 2.50, 3300.0, 0.16, 2.50, 2.50, 2.50, 2.50], dtype=np.float64)
+        self.physio_start = np.array([0.008, 0.99, 16.0, 0.05, 0.01, 15.0, 0.005, 1.5, 1.5, 2.5, 0.5, 0.10, 0.05, 0.001, 0.005, 2.0, 0.62, 0.5, 150.0, 800.0, 0.50, 0.20, 0.75, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 0.25, 1.00, 2275.0, 0.12, 1.00, 1.00, 1.00, 1.00], dtype=np.float64)
 
     def _generate_blood_brain_barrier(self):
         """Constructs the Numba-ready 1D anatomy mask (The Reflex Arc & Barriers)."""
@@ -14014,7 +15181,7 @@ class OrganismBlueprint:
             daughtercards = ["CARD_VIS_L", "CARD_VIS_R", "CARD_COG_DG", "CARD_CB"]
             for c_name, c_info in getattr(self, 'daughterboards', {}).items():
                 edge_str = str(c_info.get("slot_bus", {}).get("edge", "")).upper()
-                if edge_str == "VENTRAL":
+                if edge_str in ("VENTRAL", "DORSAL"):
                     continue
                 if str(c_name).startswith("CARD_") and c_name not in daughtercards:
                     daughtercards.append(c_name)
@@ -14113,7 +15280,10 @@ class OrganismBlueprint:
             for io_n, is_left in ((self.idx_io_climbing_l, True), (self.idx_io_climbing_r, False)):
                 if not (0 <= io_n < self.num_neurons):
                     continue
-                if is_left:
+                if hasattr(self, 'node_hemisphere') and len(self.node_hemisphere) == self.num_neurons:
+                    hemi_want = -1 if is_left else 1
+                    ipsi = olivary_targets[self.node_hemisphere[olivary_targets] == hemi_want] if len(olivary_targets) > 0 else olivary_targets
+                elif is_left:
                     ipsi = olivary_targets[x_col[olivary_targets] < 8.0] if len(olivary_targets) > 0 else olivary_targets
                 else:
                     ipsi = olivary_targets[x_col[olivary_targets] >= 8.0] if len(olivary_targets) > 0 else olivary_targets
@@ -14123,6 +15293,44 @@ class OrganismBlueprint:
                     mask[io_n, ipsi] = saved
                 if len(self.motor_nodes) > 0:
                     mask[self.motor_nodes, io_n] = 0.0
+
+            # Rule 13b: VESTIB_PROPRIO_L/R primary mossy-fiber restriction & Sox14+ NO -> IO feedback
+            id_pos_hd = PROFILE_MAP.get("POS_HEAD_DIRECTION", 14)
+            pos_hd_nodes = np.where(self.node_biophysics_type == id_pos_hd)[0]
+            vestib_targets = np.unique(np.concatenate([ubc_nodes, dcn_nodes, pos_hd_nodes])).astype(np.int64)
+            for v_n in (self.idx_vestib_proprio_l, self.idx_vestib_proprio_r):
+                if 0 <= v_n < self.num_neurons and len(vestib_targets) > 0:
+                    saved_v = mask[v_n, vestib_targets].copy()
+                    mask[v_n, :] = 0.0
+                    mask[v_n, vestib_targets] = saved_v
+                    if len(ubc_nodes) > 0:
+                        mask[v_n, ubc_nodes] = 1.0
+                    if len(dcn_nodes) > 0:
+                        mask[v_n, dcn_nodes] = 1.0
+                    if len(pos_hd_nodes) > 0:
+                        mask[v_n, pos_hd_nodes] = 1.0
+
+            # Sox14+ GABAergic nucleo-olivary neurons -> strictly ipsilateral IO_CLIMBING
+            if hasattr(self, 'node_subtype_id'):
+                no_nodes = np.where(self.node_subtype_id == SUBTYPE_SOX14_NO)[0]
+                for no_n in no_nodes:
+                    hemi_n = int(self.node_hemisphere[no_n]) if hasattr(self, 'node_hemisphere') else -1
+                    io_tgt = self.idx_io_climbing_l if hemi_n <= 0 else self.idx_io_climbing_r
+                    if 0 <= io_tgt < self.num_neurons:
+                        mask[no_n, :] = 0.0
+                        mask[no_n, io_tgt] = 1.0
+
+            # Efference copy & MesV trigeminal jaw-load mossy fibers -> UBC/GrC & glutamatergic DCN
+            dcn_exc = dcn_nodes[self.node_signs[dcn_nodes] > 0] if len(dcn_nodes) > 0 else dcn_nodes
+            mf_src_list = list(self.named_domains.get("GEN3_L", [])) + list(self.named_domains.get("GEN3_R", []))
+            if hasattr(self, 'node_subtype_id'):
+                mf_src_list.extend(np.where(self.node_subtype_id == SUBTYPE_MESV)[0].tolist())
+            if mf_src_list and (len(ubc_nodes) > 0 or len(dcn_exc) > 0):
+                mf_src_arr = np.array(sorted(set(mf_src_list)), dtype=np.int64)
+                if len(ubc_nodes) > 0:
+                    mask[np.ix_(mf_src_arr, ubc_nodes)] = 1.0
+                if len(dcn_exc) > 0:
+                    mask[np.ix_(mf_src_arr, dcn_exc)] = 1.0
 
             if len(dcn_nodes) > 0 and len(self.motor_nodes) > 0:
                 mask[np.ix_(dcn_nodes, self.motor_nodes)] = 0.0
@@ -14454,6 +15662,195 @@ class OrganismBlueprint:
                 if 0 <= bot_s < self.num_neurons:
                     mask[bot_s, pvn_n] = 1.0
 
+        # 16-22. v12 Hippocampal Spatial Loop, Prefrontal Working Memory, Striatal Valence & Trigeminal Grip BBB Rules
+        id_pos_hd = PROFILE_MAP.get("POS_HEAD_DIRECTION", 14)
+        id_mec = PROFILE_MAP.get("MEC_GRID_TORUS", 15)
+        id_ca3 = PROFILE_MAP.get("CA3_AUTOASSOC", 16)
+        id_ca1 = PROFILE_MAP.get("CA1_COMPARATOR", 17)
+        id_sub = PROFILE_MAP.get("SUBICULUM_READOUT", 18)
+        id_mpfc = PROFILE_MAP.get("MPFC_PERSISTENT", 19)
+        id_md = PROFILE_MAP.get("MD_THALAMIC_RELAY", 20)
+        id_d1 = PROFILE_MAP.get("STRIATAL_D1_MSN", 21)
+        id_d2 = PROFILE_MAP.get("STRIATAL_D2_MSN", 22)
+        id_ts = PROFILE_MAP.get("STRIATAL_TS_MSN", 23)
+        id_bg = PROFILE_MAP.get("BG_PALLIDONIGRAL", 24)
+        id_ic = PROFILE_MAP.get("INSULA_PBN_CTA", 25)
+        id_tg = PROFILE_MAP.get("TRIGEMINAL_GRIP_SERVO", 26)
+
+        hipp_ext_nodes = np.where(np.isin(self.node_biophysics_type, [id_dg, id_hilar, id_pos_hd, id_mec, id_ca3, id_ca1, id_sub]))[0]
+        if len(hipp_ext_nodes) > 0:
+            ls_nodes = np.array(self.named_domains.get("LATERAL_SEPTUM_L", []) + self.named_domains.get("LATERAL_SEPTUM_R", []), dtype=np.int64)
+            mpfc_nodes = np.where(self.node_biophysics_type == id_mpfc)[0]
+            md_nodes = np.where(self.node_biophysics_type == id_md)[0]
+            d1_nodes = np.where(self.node_biophysics_type == id_d1)[0]
+            d2_nodes = np.where(self.node_biophysics_type == id_d2)[0]
+            ts_nodes = np.where(self.node_biophysics_type == id_ts)[0]
+            bg_nodes = np.where(self.node_biophysics_type == id_bg)[0]
+            ic_nodes = np.where(self.node_biophysics_type == id_ic)[0]
+            tg_nodes = np.where(self.node_biophysics_type == id_tg)[0]
+            pos_hd_nodes = np.where(self.node_biophysics_type == id_pos_hd)[0]
+            mec_nodes = np.where(self.node_biophysics_type == id_mec)[0]
+            ca3_nodes = np.where(self.node_biophysics_type == id_ca3)[0]
+            ca1_nodes = np.where(self.node_biophysics_type == id_ca1)[0]
+            sub_nodes = np.where(self.node_biophysics_type == id_sub)[0]
+            dcn_all = np.where(self.node_biophysics_type == PROFILE_MAP.get("DCN_VESTIBULAR_COMPARATOR", 12))[0]
+
+            # Rule 15 (Sherrington Cortico-Hippocampal Motor Shield): zero direct cortex/hipp/BG -> OUT_*
+            sherrington_blocked = np.unique(np.concatenate([
+                hipp_ext_nodes, mpfc_nodes, md_nodes, ls_nodes, d1_nodes, d2_nodes, ts_nodes, ic_nodes
+            ])).astype(np.int64)
+            if len(sherrington_blocked) > 0 and len(self.motor_nodes) > 0:
+                mask[np.ix_(sherrington_blocked, self.motor_nodes)] = 0.0
+            if len(sherrington_blocked) > 0 and 0 <= self.idx_bite < self.num_neurons:
+                mask[sherrington_blocked, self.idx_bite] = 0.0
+
+            # Rule 16 (Caudal Motor / Spinal / CPG Noise Shield into Hippocampus & mPFC)
+            caudal_noise = []
+            for d_n in ("SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R", "PULSE"):
+                caudal_noise.extend(self.named_domains.get(d_n, []))
+            caudal_noise.extend(self.motor_nodes)
+            caudal_noise = sorted(set(caudal_noise))
+            if caudal_noise:
+                shield_dst = np.unique(np.concatenate([hipp_ext_nodes, mpfc_nodes])).astype(np.int64)
+                mask[np.ix_(caudal_noise, shield_dst)] = 0.0
+
+            # Rule 17 (Couey E-I MEC_GRID Torus: no direct E -> E within MEC_GRID)
+            mec_exc = mec_nodes[self.node_signs[mec_nodes] > 0] if len(mec_nodes) > 0 else mec_nodes
+            if len(mec_exc) > 0:
+                mask[np.ix_(mec_exc, mec_exc)] = 0.0
+
+            # Rule 18 (Unidirectional Trisynaptic Flow inside CARD_COG_DG)
+            if len(ca1_nodes) > 0 and len(ca3_nodes) > 0:
+                mask[np.ix_(ca1_nodes, ca3_nodes)] = 0.0
+            if len(sub_nodes) > 0 and len(ca1_nodes) > 0:
+                mask[np.ix_(sub_nodes, ca1_nodes)] = 0.0
+            if len(sub_nodes) > 0 and len(ca3_nodes) > 0:
+                mask[np.ix_(sub_nodes, ca3_nodes)] = 0.0
+
+            # Rule 19 (Fornix, Cingulum & Cerebello-Thalamic WM Fascicles — open past Rule 10 air-gap!)
+            dg_nodes_v12 = np.where(self.node_biophysics_type == id_dg)[0]
+            if len(mec_nodes) > 0:
+                mec_wm_e = mec_nodes[(self.neuron_type[mec_nodes] == 1) & (self.node_signs[mec_nodes] > 0)]
+                if len(mec_wm_e) > 0:
+                    for tgt in (dg_nodes_v12, ca3_nodes, ca1_nodes):
+                        if len(tgt) > 0:
+                            mask[np.ix_(mec_wm_e, tgt)] = 1.0
+            if len(dg_nodes_v12) > 0 and len(ca3_nodes) > 0:
+                for n_dg in dg_nodes_v12:
+                    h_dg = int(self.node_hemisphere[n_dg])
+                    ca3_ipsi = ca3_nodes[self.node_hemisphere[ca3_nodes] == h_dg]
+                    if len(ca3_ipsi) > 0:
+                        mask[n_dg, ca3_ipsi] = 1.0
+            if len(ca3_nodes) > 0:
+                ca3_wm_e = ca3_nodes[(self.neuron_type[ca3_nodes] == 1) & (self.node_signs[ca3_nodes] > 0)]
+                if len(ca3_wm_e) > 0:
+                    if len(ca1_nodes) > 0:
+                        mask[np.ix_(ca3_wm_e, ca1_nodes)] = 1.0
+                    if len(ls_nodes) > 0:
+                        mask[np.ix_(ca3_wm_e, ls_nodes)] = 1.0
+            for src_h in (ca1_nodes, sub_nodes):
+                wm_h = src_h[(self.neuron_type[src_h] == 1) & (self.node_signs[src_h] > 0)] if len(src_h) > 0 else np.array([], dtype=np.int64)
+                for n_h in wm_h:
+                    hemi_h = int(self.node_hemisphere[n_h])
+                    side_tag = "L" if hemi_h < 0 else "R"
+                    for d_tgt in (f"LATERAL_SEPTUM_{side_tag}", f"MPFC_{side_tag}", f"STRIATUM_D1_{side_tag}", f"STRIATUM_D2_{side_tag}", f"AMYGDALA_{side_tag}", "HYPOTHALAMUS"):
+                        t_list = self.named_domains.get(d_tgt, [])
+                        if t_list:
+                            mask[n_h, t_list] = 1.0
+                    if src_h is sub_nodes:
+                        for d_tgt in (f"POS_HD_{side_tag}", f"MEC_GRID_{side_tag}"):
+                            t_list = self.named_domains.get(d_tgt, [])
+                            if t_list:
+                                mask[n_h, t_list] = 1.0
+            # DCN -> POS_HD & MD_THALAMUS fascicle (head-direction & thalamocortical forward model)
+            if len(dcn_all) > 0:
+                dcn_wm_e = dcn_all[(self.neuron_type[dcn_all] == 1) & (self.node_signs[dcn_all] > 0)]
+                for n_dcn in dcn_wm_e:
+                    h_d = int(self.node_hemisphere[n_dcn])
+                    if h_d != 0:
+                        st = "L" if h_d < 0 else "R"
+                        for d_tgt in (f"POS_HD_{st}", f"MD_THALAMUS_{st}"):
+                            tl = self.named_domains.get(d_tgt, [])
+                            if tl:
+                                mask[n_dcn, tl] = 1.0
+
+            # Rule 20 (Lateral Septum -> LHb / Hypothalamus / Amygdala CTA veto)
+            for side_tag in ("L", "R"):
+                ls_s = self.named_domains.get(f"LATERAL_SEPTUM_{side_tag}", [])
+                if ls_s:
+                    for d_tgt in (f"HABENULA_{side_tag}", "HYPOTHALAMUS", f"AMYGDALA_{side_tag}"):
+                        tl = self.named_domains.get(d_tgt, [])
+                        if tl:
+                            mask[np.ix_(ls_s, tl)] = 1.0
+
+            # Rule 21 (Segregated Basal Ganglia Associative SNr_MD vs Motor/Orofacial SNr_LSC_ORO & VP_VGLUT2)
+            if hasattr(self, 'node_subtype_id') and len(bg_nodes) > 0:
+                for side_tag, h_val in (("L", -1), ("R", 1)):
+                    gen3_s = self.named_domains.get(f"GEN3_{side_tag}", [])
+                    hl_g = len(gen3_s) // 2
+                    msc_pm_s, lsc_pm_s = gen3_s[:hl_g], gen3_s[hl_g:]
+                    md_s = self.named_domains.get(f"MD_THALAMUS_{side_tag}", [])
+                    mpfc_s = self.named_domains.get(f"MPFC_{side_tag}", [])
+                    d1_s = self.named_domains.get(f"STRIATUM_D1_{side_tag}", [])
+                    d2_s = self.named_domains.get(f"STRIATUM_D2_{side_tag}", [])
+                    ts_s = self.named_domains.get(f"STRIATUM_TS_{side_tag}", [])
+                    bg_s = self.named_domains.get(f"BG_GATING_{side_tag}", [])
+                    tg_s = self.named_domains.get(f"TRIGEMINAL_GRIP_{side_tag}", [])
+
+                    snr_md_s = [n for n in bg_s if self.node_subtype_id[n] == SUBTYPE_SNR_MD]
+                    snr_lsc_s = [n for n in bg_s if self.node_subtype_id[n] == SUBTYPE_SNR_LSC_ORO]
+                    vp_vglut_s = [n for n in bg_s if self.node_subtype_id[n] == SUBTYPE_VP_VGLUT2]
+                    stn_s = [n for n in bg_s if self.node_subtype_id[n] == SUBTYPE_STN]
+                    sup5_s = [n for n in tg_s if self.node_subtype_id[n] == SUBTYPE_SUP5_PHOX2B]
+
+                    if snr_md_s and md_s:
+                        mask[np.ix_(snr_md_s, md_s)] = 1.0
+                    if snr_lsc_s:
+                        if md_s:
+                            mask[np.ix_(snr_lsc_s, md_s)] = 0.0
+                        if lsc_pm_s:
+                            mask[np.ix_(snr_lsc_s, lsc_pm_s)] = 1.0
+                        if 0 <= self.idx_bite < self.num_neurons:
+                            mask[snr_lsc_s, self.idx_bite] = 1.0
+                        if sup5_s:
+                            mask[np.ix_(snr_lsc_s, sup5_s)] = 1.0
+                    if vp_vglut_s and msc_pm_s:
+                        mask[np.ix_(vp_vglut_s, msc_pm_s)] = 1.0
+                    if ts_s and msc_pm_s:
+                        mask[np.ix_(ts_s, msc_pm_s)] = 1.0
+                    if d1_s and lsc_pm_s:
+                        mask[np.ix_(d1_s, lsc_pm_s)] = 0.0
+                    if d2_s and snr_lsc_s:
+                        mask[np.ix_(d2_s, snr_lsc_s)] = 1.0
+                    if mpfc_s and md_s:
+                        mask[np.ix_(mpfc_s, md_s)] = 1.0
+                        mask[np.ix_(md_s, mpfc_s)] = 1.0
+                    if stn_s and snr_lsc_s:
+                        mask[np.ix_(stn_s, snr_lsc_s)] = 1.0
+                    if sup5_s and 0 <= self.idx_bite < self.num_neurons:
+                        mask[sup5_s, self.idx_bite] = 1.0
+
+            # Rule 22 (Trigeminal Grip: Su5 inhibits Sup5Phox2b & OUT_BITE; ZIm_TAC1 drives grab relay)
+            if hasattr(self, 'node_subtype_id') and len(tg_nodes) > 0:
+                su5_nodes = np.where(self.node_subtype_id == SUBTYPE_SU5)[0]
+                if len(su5_nodes) > 0 and 0 <= self.idx_bite < self.num_neurons:
+                    mask[su5_nodes, self.idx_bite] = 1.0
+
+        # Re-assert core sensory input & efferent motor isolation invariants
+        # (preserving strictly ipsilateral motor_l/r -> Renshaw recurrent collaterals from Rule 14d)
+        mask[:, peripheral_sensory_nodes] = 0.0
+        if len(self.motor_nodes) > 0:
+            renshaw_keep_l = []
+            renshaw_keep_r = []
+            if getattr(self, "spinal_inhibition_architecture", False):
+                id_rc_keep = PROFILE_MAP.get("RENSHAW_INTERNEURON", 13)
+                renshaw_keep_l = [n for n in self.named_domains.get("OUT_L", []) if self.node_biophysics_type[n] == id_rc_keep]
+                renshaw_keep_r = [n for n in self.named_domains.get("OUT_R", []) if self.node_biophysics_type[n] == id_rc_keep]
+            mask[self.motor_nodes, :] = 0.0
+            if len(self.motor_l) > 0 and renshaw_keep_l:
+                mask[np.ix_(self.motor_l, renshaw_keep_l)] = 1.0
+            if len(self.motor_r) > 0 and renshaw_keep_r:
+                mask[np.ix_(self.motor_r, renshaw_keep_r)] = 1.0
         np.fill_diagonal(mask, 0.0)
 
         return mask.flatten()
@@ -14535,8 +15932,8 @@ class OrganismBlueprint:
                                     elif edge == "SOUTH":
                                         self.node_coords_3d[n] = [c + x_offset, float(pins - 1) + y_offset, z_layer]
                                         self.node_slot_coords[n] = [c + x_offset, float(pins - 1)]
-                                    elif edge == "VENTRAL":
-                                        # Horizontal sub-motherboard plate (e.g. CARD_MIDLINE at Z = -1.0)
+                                    elif edge in ("VENTRAL", "DORSAL"):
+                                        # Horizontal sub-motherboard plate (CARD_MIDLINE Z=-1.0 / CARD_PFC_BG Z=+1.0)
                                         # with direct vertical through-board vias at (x, y)
                                         vx = c + x_offset
                                         vy = r + y_offset
@@ -14726,8 +16123,150 @@ class OrganismBlueprint:
 
         return mirror
 
+    def _assign_v12_microcircuit_subtypes(self, special_nodes):
+        """Assigns deterministic vertebrate cellular subtypes & polarities on Left hemisphere (mirrored to Right)."""
+        if not hasattr(self, "node_subtype_id"):
+            return
+        # 1. Sox14+ GABAergic nucleo-olivary neurons inside CB_NUCLEI_L (k=4, mirrored to R)
+        cb_nl = sorted(n for n in self.named_domains.get("CB_NUCLEI_L", []) if n not in special_nodes)
+        if len(cb_nl) >= 5:
+            no_l = cb_nl[4]
+            self.node_subtype_id[no_l] = SUBTYPE_SOX14_NO
+            self.neuron_type[no_l] = 1
+            self.node_signs[no_l] = -1.0
+
+        # 2. Amygdala BLA Rspo2+/Ppp1r1b+/VIP+, ITCdm/ITCvm, and CeA local output cells (Left side)
+        if 0 <= self.idx_amygdala_bla_l < self.num_neurons:
+            self.node_subtype_id[self.idx_amygdala_bla_l] = SUBTYPE_BLA_RSPO2
+            self.neuron_type[self.idx_amygdala_bla_l] = 1
+            self.node_signs[self.idx_amygdala_bla_l] = 1.0
+        if 0 <= self.idx_amygdala_bla_r < self.num_neurons:
+            self.node_subtype_id[self.idx_amygdala_bla_r] = SUBTYPE_BLA_RSPO2
+            self.neuron_type[self.idx_amygdala_bla_r] = 1
+            self.node_signs[self.idx_amygdala_bla_r] = 1.0
+        if 0 <= self.idx_amygdala_cea_l < self.num_neurons:
+            self.neuron_type[self.idx_amygdala_cea_l] = 1
+            self.node_signs[self.idx_amygdala_cea_l] = -1.0
+        if 0 <= self.idx_amygdala_cea_r < self.num_neurons:
+            self.neuron_type[self.idx_amygdala_cea_r] = 1
+            self.node_signs[self.idx_amygdala_cea_r] = -1.0
+
+        amy_l_hid = sorted(n for n in self.named_domains.get("AMYGDALA_L", []) if n not in special_nodes)
+        if len(amy_l_hid) >= 10:
+            role_plan = (
+                (SUBTYPE_BLA_RSPO2, 1, 1.0),
+                (SUBTYPE_BLA_RSPO2, 1, 1.0),
+                (SUBTYPE_BLA_PPP1R1B, 1, 1.0),
+                (SUBTYPE_BLA_PPP1R1B, 1, 1.0),
+                (SUBTYPE_BLA_PPP1R1B, 1, 1.0),
+                (SUBTYPE_BLA_VIP, 0, -1.0),
+                (SUBTYPE_ITCDM, 0, -1.0),
+                (SUBTYPE_ITCVM, 0, -1.0),
+                (SUBTYPE_NONE, 1, -1.0),
+                (SUBTYPE_NONE, 1, -1.0),
+            )
+            for n, (st, nt, sg) in zip(amy_l_hid[:10], role_plan):
+                self.node_subtype_id[n] = st
+                self.neuron_type[n] = nt
+                self.node_signs[n] = sg
+
+        # 3. Hippocampal Loop & PFC/BG/LS/Insula/Trigeminal E:I stoichiometry (Left side; mirrored to R)
+        ei_specs = [
+            ("POS_HD_L", 6, 4),
+            ("MEC_GRID_L", 12, 8),
+            ("CA3_L", 12, 8),
+            ("CA1_L", 12, 8),
+            ("SUBICULUM_L", 6, 6),
+        ]
+        for dom_l, n_exc, n_wm_e in ei_specs:
+            nodes_l = sorted(self.named_domains.get(dom_l, []))
+            for k, n in enumerate(nodes_l):
+                if k < n_exc:
+                    self.node_signs[n] = 1.0
+                    self.neuron_type[n] = 1 if k < n_wm_e else 0
+                else:
+                    self.node_signs[n] = -1.0
+                    self.neuron_type[n] = 0
+
+        mpfc_l = sorted(self.named_domains.get("MPFC_L", []))
+        for k, n in enumerate(mpfc_l):
+            if k < 6:
+                self.node_subtype_id[n] = SUBTYPE_MPFC_PL
+                self.node_signs[n] = 1.0
+                self.neuron_type[n] = 1 if k < 4 else 0
+            elif k < 12:
+                self.node_subtype_id[n] = SUBTYPE_MPFC_IL
+                self.node_signs[n] = 1.0
+                self.neuron_type[n] = 1 if k < 10 else 0
+            else:
+                self.node_signs[n] = -1.0
+                self.neuron_type[n] = 0
+
+        md_l = sorted(self.named_domains.get("MD_THALAMUS_L", []))
+        for k, n in enumerate(md_l):
+            self.node_signs[n] = 1.0 if k < 6 else -1.0
+            self.neuron_type[n] = 1 if k < 6 else 0
+
+        for inh_dom in ("LATERAL_SEPTUM_L", "STRIATUM_D1_L", "STRIATUM_D2_L", "STRIATUM_TS_L"):
+            nodes_i = sorted(self.named_domains.get(inh_dom, []))
+            half_i = len(nodes_i) // 2
+            for k, n in enumerate(nodes_i):
+                self.node_signs[n] = -1.0
+                self.neuron_type[n] = 1 if k < half_i else 0
+
+        bg_l = sorted(self.named_domains.get("BG_GATING_L", []))
+        if len(bg_l) >= 8:
+            bg_plan = (
+                (SUBTYPE_SNR_MD, 1, -1.0),
+                (SUBTYPE_SNR_MD, 1, -1.0),
+                (SUBTYPE_SNR_LSC_ORO, 1, -1.0),
+                (SUBTYPE_SNR_LSC_ORO, 1, -1.0),
+                (SUBTYPE_VP_VGLUT2, 1, 1.0),
+                (SUBTYPE_VP_VGLUT2, 1, 1.0),
+                (SUBTYPE_STN, 1, 1.0),
+                (SUBTYPE_STN, 0, 1.0),
+            )
+            for n, (st, nt, sg) in zip(bg_l[:8], bg_plan):
+                self.node_subtype_id[n] = st
+                self.neuron_type[n] = nt
+                self.node_signs[n] = sg
+
+        ic_l = sorted(self.named_domains.get("INSULA_PBN_L", []))
+        if len(ic_l) >= 8:
+            ic_plan = (
+                (SUBTYPE_AIC_GUST, 1, 1.0),
+                (SUBTYPE_AIC_GUST, 1, 1.0),
+                (SUBTYPE_AIC_GUST, 0, 1.0),
+                (SUBTYPE_AIC_GUST, 0, 1.0),
+                (SUBTYPE_ELPBN_CGRP, 1, 1.0),
+                (SUBTYPE_ELPBN_CGRP, 1, 1.0),
+                (SUBTYPE_NONE, 0, -1.0),
+                (SUBTYPE_NONE, 0, -1.0),
+            )
+            for n, (st, nt, sg) in zip(ic_l[:8], ic_plan):
+                self.node_subtype_id[n] = st
+                self.neuron_type[n] = nt
+                self.node_signs[n] = sg
+
+        tg_l = sorted(self.named_domains.get("TRIGEMINAL_GRIP_L", []))
+        if len(tg_l) >= 8:
+            tg_plan = (
+                (SUBTYPE_MESV, 1, 1.0),
+                (SUBTYPE_MESV, 0, 1.0),
+                (SUBTYPE_SU5, 1, -1.0),
+                (SUBTYPE_SU5, 0, -1.0),
+                (SUBTYPE_SUP5_PHOX2B, 1, 1.0),
+                (SUBTYPE_SUP5_PHOX2B, 0, 1.0),
+                (SUBTYPE_ZIM_TAC1, 1, -1.0),
+                (SUBTYPE_ZIM_TAC1, 0, -1.0),
+            )
+            for n, (st, nt, sg) in zip(tg_l[:8], tg_plan):
+                self.node_subtype_id[n] = st
+                self.neuron_type[n] = nt
+                self.node_signs[n] = sg
+
     def _apply_bilateral_mirroring(self, special_nodes):
-        """Copies neuron_type, node_signs, and Renshaw profile from Left hemisphere onto Right mirror partners."""
+        """Copies neuron_type, node_signs, node_subtype_id, and Renshaw profile from Left hemisphere onto Right mirror partners."""
         id_purkinje = PROFILE_MAP.get("PURKINJE_DUAL_SPIKE", 11)
         id_sc_wfv = PROFILE_MAP.get("SC_WFV_LOOMING", 6)
         id_lhb = PROFILE_MAP.get("LHB_ANTIREWARD_BURST", 9)
@@ -14749,6 +16288,8 @@ class OrganismBlueprint:
                 self.node_signs[p] = self.node_signs[n]
             if self.node_biophysics_type[n] == id_renshaw:
                 self.node_biophysics_type[p] = id_renshaw
+            if hasattr(self, "node_subtype_id"):
+                self.node_subtype_id[p] = self.node_subtype_id[n]
 
     def get_node_coords_3d(self, node_idx):
         """Returns (x, y, z) 3D coordinate for a given neuron node index."""
@@ -14790,17 +16331,25 @@ class OrganismBlueprint:
 
         cb_mask = getattr(self, 'cerebellar_domains_mask', None)
 
+        hipp_types = (
+            id_dg, id_hilar,
+            PROFILE_MAP.get("POS_HEAD_DIRECTION", 14),
+            PROFILE_MAP.get("MEC_GRID_TORUS", 15),
+            PROFILE_MAP.get("CA3_AUTOASSOC", 16),
+            PROFILE_MAP.get("CA1_COMPARATOR", 17),
+            PROFILE_MAP.get("SUBICULUM_READOUT", 18),
+        )
         for d1 in range(self.num_domains):
             nodes1 = self.astrocyte_domains[d1] if d1 < len(self.astrocyte_domains) else []
             is_retina1 = any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in nodes1) if len(nodes1) > 0 else False
-            is_hippo1 = any(self.node_biophysics_type[n] in (id_dg, id_hilar) for n in nodes1) if len(nodes1) > 0 else False
+            is_hippo1 = any(self.node_biophysics_type[n] in hipp_types for n in nodes1) if len(nodes1) > 0 else False
             is_cpg1 = any(self.node_biophysics_type[n] == id_cpg for n in nodes1) if len(nodes1) > 0 else False
             is_cb1 = bool(cb_mask[d1]) if cb_mask is not None and d1 < len(cb_mask) else False
 
             for d2 in range(d1 + 1, self.num_domains):
                 nodes2 = self.astrocyte_domains[d2] if d2 < len(self.astrocyte_domains) else []
                 is_retina2 = any(self.node_biophysics_type[n] in (id_photo, id_sac, id_sc_wfv) for n in nodes2) if len(nodes2) > 0 else False
-                is_hippo2 = any(self.node_biophysics_type[n] in (id_dg, id_hilar) for n in nodes2) if len(nodes2) > 0 else False
+                is_hippo2 = any(self.node_biophysics_type[n] in hipp_types for n in nodes2) if len(nodes2) > 0 else False
                 is_cpg2 = any(self.node_biophysics_type[n] == id_cpg for n in nodes2) if len(nodes2) > 0 else False
                 is_cb2 = bool(cb_mask[d2]) if cb_mask is not None and d2 < len(cb_mask) else False
 
@@ -14844,8 +16393,8 @@ class OrganismBlueprint:
                                 if (dx + dy + dz) <= 1.05:
                                     connected = True
                                     break
-                            elif (card1 == "MOTHERBOARD" and card2 == "CARD_MIDLINE") or (card2 == "MOTHERBOARD" and card1 == "CARD_MIDLINE"):
-                                # Vertical through-board glial coupling across Z=0 <-> Z=-1 central vias
+                            elif (card1 == "MOTHERBOARD" and card2 in ("CARD_MIDLINE", "CARD_PFC_BG")) or (card2 == "MOTHERBOARD" and card1 in ("CARD_MIDLINE", "CARD_PFC_BG")):
+                                # Vertical through-board glial coupling across Z=0 <-> Z=-1 / Z=+1 central vias
                                 dx = abs(self.node_coords_3d[n1, 0] - self.node_coords_3d[n2, 0])
                                 dy = abs(self.node_coords_3d[n1, 1] - self.node_coords_3d[n2, 1])
                                 dz = abs(self.node_coords_3d[n1, 2] - self.node_coords_3d[n2, 2])
@@ -14878,6 +16427,14 @@ class OrganismBlueprint:
                 ("SSC_R", "GEN3_R"),
                 ("VISUAL_CORTEX_R", "OLFACTORY_R"),
                 ("PULSE", "OUT_M"),
+                ("CORE3_L", "CA3_L"),
+                ("CORE3_R", "CA3_R"),
+                ("CA3_L", "CA1_L"),
+                ("CA3_R", "CA1_R"),
+                ("CA1_L", "SUBICULUM_L"),
+                ("CA1_R", "SUBICULUM_R"),
+                ("POS_HD_L", "MEC_GRID_L"),
+                ("POS_HD_R", "MEC_GRID_R"),
             )
             for name_a, name_b in ipsi_vis_bridges:
                 da = self.domain_name_to_idx.get(name_a, -1)
@@ -14890,7 +16447,9 @@ class OrganismBlueprint:
                 ("VISUAL_CORTEX_L", "VISUAL_CORTEX_R"),
                 ("OLFACTORY_L", "OLFACTORY_R"),
                 ("CORE3_L", "CORE3_R"),
+                ("CA3_L", "CA3_R"),
                 ("AMYGDALA_L", "AMYGDALA_R"),
+                ("MPFC_L", "MPFC_R"),
             )
             for name_a, name_b in fibrous_bridges:
                 da = self.domain_name_to_idx.get(name_a, -1)
@@ -14959,7 +16518,11 @@ class OrganismBlueprint:
             "iSTDP Target Rate (rho_0)",
             "Renshaw Feedback Gain",
             "Homeostatic Buildup (tau_i)",
-            "Circadian Process C Amplitude"
+            "Circadian Process C Amplitude",
+            "BTSP & M4 Retrieval Gain",
+            "NREM SWR & p_struct Gain",
+            "mPFC-MD GluN2B WM Gain",
+            "Aversion & Visceral CTA Gain"
         ]
         return gene_names
 
@@ -15088,7 +16651,7 @@ CHEM_MAXES = [5.0, 5.0, 1.0, 1.0]
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Neuro-Glial Engine Visualizer")
     parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to visualize (0-6).")
-    parser.add_argument('--species', type=str, default="species_org_v11.json", help="Path to species JSON blueprint.")
+    parser.add_argument('--species', type=str, default="species_org_v12.json", help="Path to species JSON blueprint.")
     parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
     parser.add_argument('--three-panel', action='store_true', help="Start in Three-Panel Anatomical Display mode.")
     parser.add_argument('--shm-monitor', type=int, default=None, help="Organism ID to attach to as a zero-copy shared memory monitor.")
@@ -15799,7 +17362,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                 (max_x + pad, y_edge, max_z + pad),
                 (min_x - pad, y_edge, max_z + pad)
             ]
-        elif card_edge == "VENTRAL" or card in ("CARD_MIDLINE", "MIDLINE", "CARD_VENTRAL"):
+        elif card_edge in ("VENTRAL", "DORSAL") or card in ("CARD_MIDLINE", "MIDLINE", "CARD_VENTRAL", "CARD_PFC_BG"):
             pts = [
                 (min_x - pad, min_y - pad, cz_d),
                 (max_x + pad, min_y - pad, cz_d),
@@ -16442,6 +18005,12 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             m_sx = 25.0
             m_ox = (bw - 4 * m_sx) / 2.0
             node_screen_pos[n] = (int(bx + m_ox + lc * m_sx), int(by + off_y + lr * step_y))
+            continue
+        elif card == "CARD_PFC_BG":
+            off = n - 1168
+            lc = off % 16
+            lr = off // 16
+            node_screen_pos[n] = (int(bx + 20 + lc * 22.0), int(by + off_y + lr * 14.0))
             continue
         else:
             off = n - 768
@@ -18142,7 +19711,7 @@ def acquire_lock():
 
 parser = argparse.ArgumentParser(description="Headless Evolutionary Trainer")
 parser.add_argument('--tier', type=int, default=0, help="The Curriculum Tier to train (0-6).")
-parser.add_argument('--species', type=str, default="species_org_v11.json", help="Path to species JSON.")
+parser.add_argument('--species', type=str, default="species_org_v12.json", help="Path to species JSON.")
 parser.add_argument('--seed', type=int, default=None, help="Lineage seed for Tier 0 (default: inherit or random roll).")
 parser.add_argument('--screen-seeds', type=int, default=None, help="Audit N random seeds for Tier 0 viability and report leaderboard.")
 parser.add_argument('--telemetry', action="store_true", help="Enable diagnostic telemetry logging.")
@@ -22196,7 +23765,8 @@ from core.physiology_engine import (
     syncytium_step, 
     compile_sparse_matrices_numba, 
     apply_pcdh_culling,
-    apply_the_harrowing
+    apply_the_harrowing,
+    init_p_struct_pnn
 )
 from core.genetics import mutate_dna
 
@@ -22401,7 +23971,10 @@ def fast_physics_step(
     scratch_nb=None,
     scratch_df=None,
     scratch_di=None,
-    scratch_db=None
+    scratch_db=None,
+    brain_rng_state=None,
+    p_struct=None,
+    cog_state=None
 ):
     if active_mask_buf is not None:
         active_mask = active_mask_buf
@@ -22496,8 +24069,14 @@ def fast_physics_step(
         if pain_l or pain_r:
             m_prop = max(0.0, m_prop - 0.30)
 
-        spe_l = max(0.0, (motor_l * 1.5) - (v_real * 0.5)) + (0.5 if pain_l else 0.0)
-        spe_r = max(0.0, (motor_r * 1.5) - (v_real * 0.5)) + (0.5 if pain_r else 0.0)
+        err_lin = max(0.0, v_cmd - v_real) * 0.45
+        omega_err = omega_cmd - omega_real
+        err_yaw_l = max(0.0, omega_err) * 3.5
+        err_yaw_r = max(0.0, -omega_err) * 3.5
+        no_shunt_l = 0.45 * cb_state[12] if len(cb_state) >= 14 else 0.0
+        no_shunt_r = 0.45 * cb_state[13] if len(cb_state) >= 14 else 0.0
+        spe_l = max(0.0, err_lin + err_yaw_l - no_shunt_l) + (0.65 if pain_l else 0.0)
+        spe_r = max(0.0, err_lin + err_yaw_r - no_shunt_r) + (0.65 if pain_r else 0.0)
 
         cb_state[7] = m_prop
         cb_state[8] = spe_l
@@ -22505,17 +24084,34 @@ def fast_physics_step(
         cb_state[11] = v_real
 
         # Drive primary vestibular / proprioceptive afferents (VESTIB_PROPRIO_L/R)
+        # combining realized motion with steering corollary discharge so UBC/GrC/DCN stay active on turns
         if 0 <= idx_vestib_proprio_l < num_neurons and 0 <= idx_vestib_proprio_r < num_neurons:
             d_cb = node_to_domain[idx_vestib_proprio_l]
             g_evs = 0.50 + 0.50 * min(1.0, acetylcholine[d_cb])
-            inputs[idx_vestib_proprio_l] = max(inputs[idx_vestib_proprio_l], max(0.0, min(1.0, (v_real * 0.50 - omega_real * 1.50) * g_evs)))
-            inputs[idx_vestib_proprio_r] = max(inputs[idx_vestib_proprio_r], max(0.0, min(1.0, (v_real * 0.50 + omega_real * 1.50) * g_evs)))
+            vest_l = max(0.0, min(1.0, (0.28 + (v_real * 0.45) - (omega_real * 1.25) + (0.15 * motor_l)) * g_evs))
+            vest_r = max(0.0, min(1.0, (0.28 + (v_real * 0.45) + (omega_real * 1.25) + (0.15 * motor_r)) * g_evs))
+            inputs[idx_vestib_proprio_l] = max(inputs[idx_vestib_proprio_l], vest_l)
+            inputs[idx_vestib_proprio_r] = max(inputs[idx_vestib_proprio_r], vest_r)
 
         # Drive Inferior Olive climbing fibres (IO_CLIMBING_L/R) with kinematic prediction error
         if 0 <= idx_io_climbing_l < num_neurons:
             inputs[idx_io_climbing_l] = max(inputs[idx_io_climbing_l], max(0.0, min(1.5, spe_l)))
         if 0 <= idx_io_climbing_r < num_neurons:
             inputs[idx_io_climbing_r] = max(inputs[idx_io_climbing_r], max(0.0, min(1.5, spe_r)))
+
+        # Anchor PoS_HD (14) cosine heading ring & MEC_GRID (15) speed-modulated torus from realized kinematics
+        if v_real > 0.01 or abs(omega_real) > 0.005:
+            hd_phase = worm_angle[0]
+            spd_drive = min(1.0, v_real * 0.28)
+            for i_h in range(num_neurons):
+                bt_h = node_biophysics_type[i_h]
+                if bt_h == 14 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
+                    pref = (float(i_h % 6) / 6.0) * (2.0 * math.pi)
+                    c_val = math.cos(hd_phase - pref)
+                    if c_val > 0.35:
+                        inputs[i_h] = max(inputs[i_h], 0.35 + (0.45 * c_val))
+                elif bt_h == 15 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
+                    inputs[i_h] = max(inputs[i_h], spd_drive)
 
     #inputs[idx_eye_l] = eye_l_activation
     #inputs[idx_eye_r] = eye_r_activation
@@ -22687,6 +24283,7 @@ def fast_physics_step(
         desperation_multiplier = 1.0 + (orexin_level * 2.0)
         dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
 
+    eff_brain_rng = rng_state if brain_rng_state is None else brain_rng_state
     brain_dead = brain_step(
         frames_lived,
         activations, weights, inputs, neuron_health,
@@ -22766,7 +24363,7 @@ def fast_physics_step(
         idx_lhb_lateral_r,
         idx_lhb_medial_r,
         spinal_domain_mask,
-        rng_state,
+        eff_brain_rng,
         node_metab_weight,
         node_synaptic_maturity,
         connectome_ratio_u,
@@ -22778,7 +24375,9 @@ def fast_physics_step(
         scratch_nb,
         scratch_df,
         scratch_di,
-        scratch_db
+        scratch_db,
+        p_struct,
+        cog_state
     )
 
     if vlpo_state[0] == 1:
@@ -23032,7 +24631,10 @@ def run_amortized_headless_kernel(
     scratch_nb=None,
     scratch_df=None,
     scratch_di=None,
-    scratch_db=None
+    scratch_db=None,
+    brain_rng_state=None,
+    p_struct=None,
+    cog_state=None
 ):
     steps_executed = 0
     is_dead = False
@@ -23164,7 +24766,10 @@ def run_amortized_headless_kernel(
             scratch_nb,
             scratch_df,
             scratch_di,
-            scratch_db
+            scratch_db,
+            brain_rng_state,
+            p_struct,
+            cog_state
         )
 
         step_gain = food_yield if meal_triggered else 0.0
@@ -23358,13 +24963,15 @@ class WormEnvironment:
         self.brain_damage_threshold = 0.20
         self.neuron_fatigue = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.synaptic_tags = np.zeros(self.blueprint.num_neurons * self.blueprint.num_neurons, dtype=np.float64)
+        self.p_struct = np.zeros(self.blueprint.num_neurons * self.blueprint.num_neurons, dtype=np.float32)
+        self.cog_state = np.zeros((6, self.blueprint.num_neurons), dtype=np.float64)
         self.vesicular_zinc = np.ones(self.blueprint.num_neurons, dtype=np.float64)
         self.sac_ach = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.sac_gaba = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.nitric_oxide = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.ecb_2ag = np.zeros(self.blueprint.num_neurons, dtype=np.float64)
         self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
-        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.circadian_phase = np.zeros(1, dtype=np.float64)
 
         self.motor_nodes = np.array(self.blueprint.motor_nodes, dtype=np.int32)
@@ -23470,6 +25077,7 @@ class WormEnvironment:
             dtype=np.float64
         )
         self.rng_state = np.array([random.getrandbits(63) | 1, random.getrandbits(63) | 1], dtype=np.uint64)
+        self.brain_rng_state = np.array([random.getrandbits(63) | 1, random.getrandbits(63) | 1], dtype=np.uint64)
 
         num_b = self.env.num_birds
         self.birds_active = np.zeros(num_b, dtype=np.bool_)
@@ -23601,7 +25209,7 @@ class WormEnvironment:
         self.active_mask_one = np.ones(1, dtype=np.bool_)
         self.dom_active_sync = np.zeros(nd, dtype=np.bool_)
         self.combined_tier_anatomy_mask = np.zeros(max_synapses, dtype=np.float64)
-        self.brain_scratch_nf = np.zeros((7, blueprint.num_neurons), dtype=np.float64)
+        self.brain_scratch_nf = np.zeros((12, blueprint.num_neurons), dtype=np.float64)
         self.brain_scratch_nb = np.zeros((1, blueprint.num_neurons), dtype=np.bool_)
         self.brain_scratch_df = np.zeros((18, nd), dtype=np.float64)
         self.brain_scratch_di = np.zeros((5, nd), dtype=np.int32)
@@ -23630,6 +25238,7 @@ class WormEnvironment:
         )
 
         self.compile_sparse_matrices()
+        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
         refresh_synaptic_maturity_numba(
             self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
             self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
@@ -23738,6 +25347,7 @@ class WormEnvironment:
 
         # 2. Recompile sparse matrices
         self.compile_sparse_matrices()
+        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
         refresh_synaptic_maturity_numba(
             self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
             self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
@@ -23766,6 +25376,8 @@ class WormEnvironment:
         self.metabolic_waste.fill(0.0)
         self.neuron_fatigue.fill(0.0)
         self.synaptic_tags.fill(0.0)
+        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
+        self.cog_state.fill(0.0)
         self.vesicles.fill(self.max_vesicle_pool)
         self.vesicular_zinc.fill(1.0)
         self.sac_ach.fill(0.0)
@@ -23773,7 +25385,7 @@ class WormEnvironment:
         self.nitric_oxide.fill(0.0)
         self.ecb_2ag.fill(0.0)
         self.lhb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0]
-        self.cb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+        self.cb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         self.resurrected_nodes.fill(False)
         self.resurrected_domains.fill(0)
         det_rng = np.random.Generator(np.random.PCG64(int(life_seed))) if life_seed is not None else None
@@ -23781,10 +25393,14 @@ class WormEnvironment:
             self.refractory_timers[:] = det_rng.integers(0, 5, size=self.blueprint.num_neurons)
             self.rng_state[0] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
             self.rng_state[1] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
+            self.brain_rng_state[0] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
+            self.brain_rng_state[1] = np.uint64(int(det_rng.integers(1, (1 << 62) - 1)) | 1)
         else:
             self.refractory_timers[:] = np.random.randint(0, 5, size=self.blueprint.num_neurons)
             self.rng_state[0] = np.uint64(random.getrandbits(63) | 1)
             self.rng_state[1] = np.uint64(random.getrandbits(63) | 1)
+            self.brain_rng_state[0] = np.uint64(random.getrandbits(63) | 1)
+            self.brain_rng_state[1] = np.uint64(random.getrandbits(63) | 1)
 
         # Biochemical Astrocyte Domains
         self.astrocyte_gaba.fill(self.max_astrocyte_gaba)
@@ -24070,7 +25686,10 @@ class WormEnvironment:
                 self.brain_scratch_nb,
                 self.brain_scratch_df,
                 self.brain_scratch_di,
-                self.brain_scratch_db
+                self.brain_scratch_db,
+                self.brain_rng_state,
+                self.p_struct,
+                self.cog_state
             )
 
             self.frames_lived += steps_done
@@ -24286,7 +25905,10 @@ class WormEnvironment:
             self.brain_scratch_nb,
             self.brain_scratch_df,
             self.brain_scratch_di,
-            self.brain_scratch_db
+            self.brain_scratch_db,
+            self.brain_rng_state,
+            self.p_struct,
+            self.cog_state
         )
 
         step_gain = self.food_yield if meal_triggered else 0.0
@@ -25041,7 +26663,7 @@ def screen_candidate_seeds_report(species_path_or_dict, count=10):
     return sorted_res
 
 
-def resolve_lineage_seed(tier, explicit_seed=None, species_path="species_org_v11.json", default_fallback=42):
+def resolve_lineage_seed(tier, explicit_seed=None, species_path="species_org_v12.json", default_fallback=42):
     """
     Resolves the authoritative lineage seed for an organism bloodline.
     
@@ -25526,7 +27148,7 @@ def _upgrade_physio_tail_if_compatible(dna, blueprint, expected_len, label=None)
     """
     if not isinstance(dna, np.ndarray):
         return dna
-    N_new = getattr(blueprint, "num_neurons", 1168)
+    N_new = getattr(blueprint, "num_neurons", 1360)
     syn_new = getattr(blueprint, "synapse_count", N_new * N_new)
     physio_new = len(blueprint.physio_start) if hasattr(blueprint, "physio_start") else 0
     target_len = syn_new + physio_new if expected_len is None else expected_len
@@ -25974,7 +27596,7 @@ class HemisphereWorker:
         self,
         shm_ctx: OrganismSharedMemory,
         side: str = "L",
-        schema_path: str = "species_org_v11.json",
+        schema_path: str = "species_org_v12.json",
         dna=None,
         tier: int = 6,
         tau_callosum: int = None,
@@ -26046,6 +27668,8 @@ class HemisphereWorker:
         self.metabolic_waste = np.zeros(N, dtype=np.float64)
         self.neuron_fatigue = np.zeros(N, dtype=np.float64)
         self.synaptic_tags = np.zeros(bp.synapse_count, dtype=np.float64)
+        self.p_struct = np.zeros(bp.synapse_count, dtype=np.float32)
+        self.cog_state = np.zeros((6, N), dtype=np.float64)
         self.vesicular_zinc = np.ones(N, dtype=np.float64)
         self.sac_ach = np.zeros(N, dtype=np.float64)
         self.sac_gaba = np.zeros(N, dtype=np.float64)
@@ -26064,7 +27688,7 @@ class HemisphereWorker:
         self.domain_potassium = np.full(D, 4.0, dtype=np.float64)
         self.domain_d_serine = np.full(D, 0.35, dtype=np.float64)
         self.domain_glycine = np.full(D, 0.20, dtype=np.float64)
-        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.oxytocin = np.zeros(D, dtype=np.float64)
         self.oxt_metabolite = np.zeros(D, dtype=np.float64)
         self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
@@ -26075,7 +27699,7 @@ class HemisphereWorker:
         self.signal_history = np.zeros((4, N), dtype=np.float64)
         self.gaba_b_clamp = np.zeros(N, dtype=np.float64)
         self._midline_in_buf = np.zeros(N, dtype=np.float64)
-        self.brain_scratch_nf = np.zeros((7, N), dtype=np.float64)
+        self.brain_scratch_nf = np.zeros((12, N), dtype=np.float64)
         self.brain_scratch_nb = np.zeros((1, N), dtype=np.bool_)
         self.brain_scratch_df = np.zeros((18, D), dtype=np.float64)
         self.brain_scratch_di = np.zeros((5, D), dtype=np.int32)
@@ -26317,6 +27941,8 @@ class HemisphereWorker:
             scratch_df=self.brain_scratch_df,
             scratch_di=self.brain_scratch_di,
             scratch_db=self.brain_scratch_db,
+            p_struct=self.p_struct,
+            cog_state=self.cog_state,
         )
 
         # Zero non-local activations so this hemisphere stays strictly partitioned
@@ -26357,7 +27983,7 @@ def run_hemisphere_worker():
     parser = argparse.ArgumentParser(description="Hemispheric Split Microservice Worker (Core 1 = L, Core 2 = R)")
     parser.add_argument("--id", type=int, default=1)
     parser.add_argument("--side", type=str, required=True, choices=["L", "R"])
-    parser.add_argument("--schema", type=str, default="species_org_v11.json")
+    parser.add_argument("--schema", type=str, default="species_org_v12.json")
     parser.add_argument("--dna", type=str, default="")
     parser.add_argument("--tier", type=int, default=6)
     parser.add_argument("--tau-callosum", type=int, default=None)
@@ -26453,7 +28079,7 @@ class MidlineHubWorker:
     def __init__(
         self,
         shm_ctx: OrganismSharedMemory,
-        schema_path: str = "species_org_v11.json",
+        schema_path: str = "species_org_v12.json",
         dna=None,
         tier: int = 6,
     ):
@@ -26507,6 +28133,8 @@ class MidlineHubWorker:
         self.metabolic_waste = np.zeros(N, dtype=np.float64)
         self.neuron_fatigue = np.zeros(N, dtype=np.float64)
         self.synaptic_tags = np.zeros(bp.synapse_count, dtype=np.float64)
+        self.p_struct = np.zeros(bp.synapse_count, dtype=np.float32)
+        self.cog_state = np.zeros((6, N), dtype=np.float64)
         self.vesicular_zinc = np.ones(N, dtype=np.float64)
         self.sac_ach = np.zeros(N, dtype=np.float64)
         self.sac_gaba = np.zeros(N, dtype=np.float64)
@@ -26528,7 +28156,7 @@ class MidlineHubWorker:
         self.domain_activity = np.zeros(D, dtype=np.float64)
         self.syncytium_weights = bp.syncytium_init_weights.copy()
         self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25], dtype=np.float64)
-        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.oxytocin = np.zeros(D, dtype=np.float64)
         self.oxt_metabolite = np.zeros(D, dtype=np.float64)
         self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
@@ -26538,7 +28166,7 @@ class MidlineHubWorker:
         self.dopegal = np.full(D, 1.4, dtype=np.float64)
         self.signal_history = np.zeros((4, N), dtype=np.float64)
         self.gaba_b_clamp = np.zeros(N, dtype=np.float64)
-        self.brain_scratch_nf = np.zeros((7, N), dtype=np.float64)
+        self.brain_scratch_nf = np.zeros((12, N), dtype=np.float64)
         self.brain_scratch_nb = np.zeros((1, N), dtype=np.bool_)
         self.brain_scratch_df = np.zeros((18, D), dtype=np.float64)
         self.brain_scratch_di = np.zeros((5, D), dtype=np.int32)
@@ -26684,6 +28312,8 @@ class MidlineHubWorker:
             scratch_df=self.brain_scratch_df,
             scratch_di=self.brain_scratch_di,
             scratch_db=self.brain_scratch_db,
+            p_struct=self.p_struct,
+            cog_state=self.cog_state,
         )
 
         self.activations[~self.midline_node_mask] = 0.0
@@ -26756,7 +28386,7 @@ class MidlineHubWorker:
 def run_midline_hub():
     parser = argparse.ArgumentParser(description="Unpaired Midline Hub Microservice Worker (Core 3)")
     parser.add_argument("--id", type=int, default=1)
-    parser.add_argument("--schema", type=str, default="species_org_v11.json")
+    parser.add_argument("--schema", type=str, default="species_org_v12.json")
     parser.add_argument("--dna", type=str, default="")
     parser.add_argument("--tier", type=int, default=6)
     args = parser.parse_args()
@@ -26805,8 +28435,8 @@ MAX_FOODS = 64
 MAX_BIRDS = 16
 MAX_OTHER_WORMS = 16
 MAX_MOTORS = 8
-MAX_HEMI_NODES = 1280    # Full v11 Option A (1168+) connectome signal vector width for callosal / midline rings
-MAX_HEMI_DOMAINS = 64    # Max astrocyte domains for cross-process fibrous syncytium sync
+MAX_HEMI_NODES = 2048    # Full v12 (1360+) connectome signal vector width for callosal / midline rings
+MAX_HEMI_DOMAINS = 128   # Max astrocyte domains for cross-process fibrous syncytium sync
 HEMI_META_STRIDE = 16    # Per-tick lock-free coordination, motor commands & USWS flags
 
 SENSORY_SCALARS_COUNT = 20

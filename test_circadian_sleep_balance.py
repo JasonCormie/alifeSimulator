@@ -153,6 +153,7 @@ def test_2_domain_size_invariance_and_locked_domain_isolation():
 
     for env in (env0, env6):
         env.weights.fill(0.0)
+        env.neuron_health[env.allowed_node_mask] = 1.0
         env.adenosine_pool.fill(0.0)
         env.stomach[0] = env.max_stomach
         env.circadian_phase[0] = math.pi / 2.0  # Noon
