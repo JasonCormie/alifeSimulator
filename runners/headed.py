@@ -2905,7 +2905,40 @@ def run_main_visualizer():
             arena_rect = pygame.Rect(10, 10, int(env_blueprint.width - 20), int(env_blueprint.height - 20))
             pygame.draw.rect(sim_surface, (70, 70, 90), arena_rect, 4, border_radius=10)
 
-            # 2. Food Particles
+            # 1b. Priority 4 Ecological Features (Thermal zones, Burrows, Rocks, Pebbles)
+            eo = getattr(env, 'env_objects', None)
+            fm = getattr(env, 'foods_meta', None)
+            if eo is not None and eo.shape[0] >= 31:
+                # Thermal microclimates (rows 0..5)
+                for z_i in range(6):
+                    if eo[z_i, 4] > 0.5:
+                        zx, zy, zr, dc = int(eo[z_i, 0]), int(eo[z_i, 1]), max(4, int(eo[z_i, 2])), float(eo[z_i, 3])
+                        halo = pygame.Surface((zr * 2, zr * 2), pygame.SRCALPHA)
+                        col_rgb = (255, 110, 50) if dc > 0.0 else (65, 185, 255)
+                        pygame.draw.circle(halo, (*col_rgb, 28), (zr, zr), zr)
+                        pygame.draw.circle(halo, (*col_rgb, 60), (zr, zr), int(zr * 0.55))
+                        sim_surface.blit(halo, (zx - zr, zy - zr))
+                # Safe burrows (rows 16..18)
+                for b_i in range(3):
+                    if eo[16 + b_i, 4] > 0.5:
+                        bx, by, br = int(eo[16 + b_i, 0]), int(eo[16 + b_i, 1]), max(6, int(eo[16 + b_i, 2]))
+                        pygame.draw.circle(sim_surface, (118, 96, 72), (bx, by), br)
+                        pygame.draw.circle(sim_surface, (28, 22, 18), (bx, by), max(4, int(br * 0.78)))
+                # Solid rock obstacles (rows 6..11)
+                for r_i in range(6):
+                    if eo[6 + r_i, 4] > 0.5:
+                        rx, ry, rr = int(eo[6 + r_i, 0]), int(eo[6 + r_i, 1]), max(6, int(eo[6 + r_i, 2]))
+                        pygame.draw.circle(sim_surface, (95, 98, 108), (rx, ry), rr)
+                        pygame.draw.circle(sim_surface, (145, 150, 162), (rx - max(1, rr // 4), ry - max(1, rr // 4)), max(2, int(rr * 0.52)))
+                        pygame.draw.circle(sim_surface, (55, 58, 66), (rx, ry), rr, 2)
+                # Carryable stone pebbles (rows 19..24)
+                for p_i in range(6):
+                    if eo[19 + p_i, 4] > 0.5:
+                        px, py = int(eo[19 + p_i, 0]), int(eo[19 + p_i, 1])
+                        pygame.draw.circle(sim_surface, (195, 200, 212), (px, py), 5)
+                        pygame.draw.circle(sim_surface, (105, 110, 125), (px, py), 5, 1)
+
+            # 2. Food Particles (Berries, Morphs & Hard-Shelled Nuts)
             foods_y = getattr(env, 'foods_y', [env_blueprint.height / 2] * len(env.foods_x))
             worm_y = getattr(env, 'worm_y', [env_blueprint.height / 2])[0]
             worm_angle = getattr(env, 'worm_angle', [0.0])[0]
@@ -2914,7 +2947,15 @@ def run_main_visualizer():
                 if env.foods_active[i]:
                     fx = int(env.foods_x[i])
                     fy = int(foods_y[i])
-                    pygame.draw.circle(sim_surface, (100, 255, 100), (fx, fy), 5)
+                    if fm is not None and i < len(fm) and fm[i, 0] > 1.5:
+                        # Hard-shelled nut (amber shell)
+                        pygame.draw.circle(sim_surface, (220, 155, 55), (fx, fy), 6)
+                        pygame.draw.circle(sim_surface, (125, 80, 25), (fx, fy), 6, 1)
+                    elif fm is not None and i < len(fm) and fm[i, 1] > 1.5:
+                        # Chemotype B berry (teal-green tint)
+                        pygame.draw.circle(sim_surface, (80, 235, 185), (fx, fy), 5)
+                    else:
+                        pygame.draw.circle(sim_surface, (100, 255, 100), (fx, fy), 5)
                     #pygame.draw.circle(sim_surface, (50, 150, 50), (fx, fy), 12, 2)
 
             # 3. Incubating Eggs on Canvas

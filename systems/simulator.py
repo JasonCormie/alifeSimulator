@@ -226,7 +226,10 @@ def fast_physics_step(
     scratch_db=None,
     brain_rng_state=None,
     p_struct=None,
-    cog_state=None
+    cog_state=None,
+    env_objects=None,
+    foods_meta=None,
+    sensor_meta=None
 ):
     if active_mask_buf is not None:
         active_mask = active_mask_buf
@@ -255,7 +258,8 @@ def fast_physics_step(
         bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
         env_width, env_height, 
         p_bird_kill, p_bird_aware, speed_array, sun_intensity,
-        rng_state
+        rng_state,
+        env_objects
     )            
     
     step_bots(
@@ -264,7 +268,8 @@ def fast_physics_step(
         foods_x, foods_y, foods_active, 
         birds_x, birds_y, birds_active,
         env_width, env_height, ambient_temp, env_params[1],
-        rng_state
+        rng_state,
+        env_objects
     )
 
     p_embryo = physio_dna[18]
@@ -295,7 +300,8 @@ def fast_physics_step(
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
         bite_power, has_bite_actuator, physio_dna,
         wind_x, wind_y, rng_state,
-        food_yield, raw_bird_odor
+        food_yield, raw_bird_odor,
+        env_objects, foods_meta, sensor_meta, cb_state
     )
 
     # Kinematic forward-model validation (Realized displacement vs Command):
@@ -396,6 +402,26 @@ def fast_physics_step(
             inputs[idx_stomach_cramp] = min(1.0, (0.10 - stomach_ratio) / 0.08)
         else:
             inputs[idx_stomach_cramp] = 0.0
+
+    # 3b. Delayed Enterotoxin Queue (Priority 4 Toxic Mimic Berries -> 15 s delayed visceral CTA)
+    toxin_cramp_active = False
+    if env_objects is not None:
+        for tx_i in range(4):
+            if env_objects[26 + tx_i, 2] > 0.5:
+                env_objects[26 + tx_i, 0] -= 1.0
+                if env_objects[26 + tx_i, 0] <= 0.0:
+                    env_objects[26 + tx_i, 2] = 0.0
+                    env_objects[26 + tx_i, 0] = 0.0
+                    env_objects[25, 2] = 45.0
+        if env_objects[25, 2] > 0.0:
+            env_objects[25, 2] -= 1.0
+            toxin_cramp_active = True
+            if idx_stomach_cramp >= 0:
+                inputs[idx_stomach_cramp] = max(inputs[idx_stomach_cramp], 0.92)
+            stomach[0] = max(0.0, stomach[0] - ((0.85 * food_yield) / 45.0))
+            worm_health[0] = max(0.0, worm_health[0] - (12.0 / 45.0))
+            for d_tx in range(num_domains):
+                dopamine[d_tx] *= 0.90
         
     has_tactile_array = (len(tactile_sensor_nodes) > 0 and tactile_sensor_nodes[0] >= 0)
     if not has_tactile_array:
@@ -410,11 +436,11 @@ def fast_physics_step(
         inputs[idx_pain_r] = 1.0 if pain_r else 0.0
 
     if idx_lhb_lateral >= 0:
-        inputs[idx_lhb_lateral] = 0.0
+        inputs[idx_lhb_lateral] = 0.85 if toxin_cramp_active else 0.0
     if idx_lhb_medial >= 0:
         inputs[idx_lhb_medial] = 0.0
     if idx_lhb_lateral_r >= 0:
-        inputs[idx_lhb_lateral_r] = 0.0
+        inputs[idx_lhb_lateral_r] = 0.85 if toxin_cramp_active else 0.0
     if idx_lhb_medial_r >= 0:
         inputs[idx_lhb_medial_r] = 0.0
 
@@ -886,7 +912,10 @@ def run_amortized_headless_kernel(
     scratch_db=None,
     brain_rng_state=None,
     p_struct=None,
-    cog_state=None
+    cog_state=None,
+    env_objects=None,
+    foods_meta=None,
+    sensor_meta=None
 ):
     steps_executed = 0
     is_dead = False
@@ -1021,7 +1050,10 @@ def run_amortized_headless_kernel(
             scratch_db,
             brain_rng_state,
             p_struct,
-            cog_state
+            cog_state,
+            env_objects,
+            foods_meta,
+            sensor_meta
         )
 
         step_gain = food_yield if meal_triggered else 0.0
@@ -1137,21 +1169,46 @@ def run_amortized_headless_kernel(
                     eggs_laid_count += 1
                     break
 
-        # Incubating eggs countdown & predation
+        # Incubating eggs countdown, burrow shelter & stone-cairn pebble armor against predation
         num_birds = len(birds_active)
         for e_idx in range(len(eggs_active)):
             if eggs_active[e_idx]:
                 eggs_buffer[e_idx, 0] -= 1.0
                 e_x = eggs_buffer[e_idx, 1]
                 e_y = eggs_buffer[e_idx, 2]
-                for b in range(num_birds):
-                    if birds_active[b]:
-                        dx = birds_x[b] - e_x
-                        dy = birds_y[b] - e_y
-                        if (dx * dx + dy * dy) < 625.0:
-                            eggs_buffer[e_idx, 3] -= 2.0
-                            if eggs_buffer[e_idx, 3] <= 0.0:
+                in_b_egg = False
+                peb_mult = 1.0
+                if env_objects is not None:
+                    for b_i in range(3):
+                        if env_objects[16 + b_i, 4] > 0.5:
+                            br = env_objects[16 + b_i, 2]
+                            bdx = e_x - env_objects[16 + b_i, 0]
+                            bdy = e_y - env_objects[16 + b_i, 1]
+                            if (bdx * bdx + bdy * bdy) <= (br * br):
+                                in_b_egg = True
                                 break
+                    if not in_b_egg:
+                        carried_p = int(env_objects[25, 0])
+                        near_pebs = 0
+                        for p_i in range(6):
+                            if p_i != carried_p and env_objects[19 + p_i, 4] > 0.5:
+                                pdx = e_x - env_objects[19 + p_i, 0]
+                                pdy = e_y - env_objects[19 + p_i, 1]
+                                if (pdx * pdx + pdy * pdy) <= 1024.0:
+                                    near_pebs += 1
+                        if near_pebs == 1:
+                            peb_mult = 0.50
+                        elif near_pebs >= 2:
+                            peb_mult = 0.15
+                if not in_b_egg:
+                    for b in range(num_birds):
+                        if birds_active[b]:
+                            dx = birds_x[b] - e_x
+                            dy = birds_y[b] - e_y
+                            if (dx * dx + dy * dy) < 625.0:
+                                eggs_buffer[e_idx, 3] -= (2.0 * peb_mult)
+                                if eggs_buffer[e_idx, 3] <= 0.0:
+                                    break
                 if eggs_buffer[e_idx, 3] <= 0.0:
                     eggs_active[e_idx] = False
                 elif eggs_buffer[e_idx, 0] <= 0.0:
@@ -1451,6 +1508,16 @@ class WormEnvironment:
 
         self.headless_eggs_buffer = np.zeros((32, 4), dtype=np.float64)
         self.headless_eggs_active = np.zeros(32, dtype=np.bool_)
+
+        # Priority 4 Ecological Enrichment pre-allocated tables (zero @njit allocations)
+        self.env_objects = np.zeros((32, 6), dtype=np.float64)
+        self.env_objects[25, 0] = -1.0  # carried_pebble_idx
+        self.env_objects[25, 3] = 20.0  # body_temp_c
+        self.env_objects[30, 5] = 750.0 # patch_regen_frames
+        self.foods_meta = np.zeros((self.env.num_foods, 5), dtype=np.float64)
+        self.foods_meta[:, 3] = 1.0
+        self.foods_meta[:, 4] = -1.0
+        self._init_enriched_arena(None, active_tier)
 
         # Zero-Allocation Sparse & brain_step Scratch Buffers
         max_synapses = blueprint.num_neurons * blueprint.num_neurons
@@ -1796,8 +1863,170 @@ class WormEnvironment:
         self.egg_cooldown = int(p_emb + p_juv)
         self.headless_eggs_buffer.fill(0.0)
         self.headless_eggs_active.fill(False)
+        self._init_enriched_arena(det_rng, active_tier)
 
         return self
+
+    @property
+    def carried_pebble_idx(self):
+        return int(self.env_objects[25, 0])
+
+    @property
+    def life_toxic_morph(self):
+        return int(self.env_objects[25, 1])
+
+    @property
+    def body_temp_c(self):
+        return float(self.env_objects[25, 3])
+
+    @property
+    def in_burrow(self):
+        return bool(self.env_objects[25, 4] > 0.5)
+
+    @property
+    def nuts_cracked_count(self):
+        return int(self.env_objects[25, 5])
+
+    def _init_enriched_arena(self, det_rng, active_tier):
+        """Deterministically populates Priority 4 arena features for the active curriculum tier."""
+        eo = self.env_objects
+        fm = self.foods_meta
+        eo.fill(0.0)
+        eo[25, 0] = -1.0
+        eo[25, 3] = 20.0
+        eo[30, 5] = 750.0
+        fm.fill(0.0)
+        fm[:, 3] = 1.0
+        fm[:, 4] = -1.0
+
+        n_therm = min(6, int(getattr(active_tier, "num_thermal_zones", 0)))
+        n_rocks = min(6, int(getattr(active_tier, "num_rocks", 0)))
+        n_patches = min(4, int(getattr(active_tier, "num_food_patches", 0)))
+        n_burrows = min(3, int(getattr(active_tier, "num_burrows", 0)))
+        n_pebbles = min(6, int(getattr(active_tier, "num_pebbles", 0)))
+        tox_frac = float(getattr(active_tier, "toxic_food_fraction", 0.0))
+        nut_frac = float(getattr(active_tier, "hard_nut_fraction", 0.0))
+
+        eo[30, 0] = float(n_therm)
+        eo[30, 1] = float(n_rocks)
+        eo[30, 2] = float(n_patches)
+        eo[30, 3] = float(n_burrows)
+        eo[30, 4] = float(n_pebbles)
+
+        if n_therm == 0 and n_rocks == 0 and n_patches == 0 and n_burrows == 0 and n_pebbles == 0 and tox_frac <= 0.0 and nut_frac <= 0.0:
+            return
+
+        w = float(self.env.width)
+        h = float(self.env.height)
+        sx = float(self.spawn_x[0])
+        sy = float(self.spawn_y[0])
+        rad_bound = float(self.spawn_radius) if self.spawn_radius else min(w, h) * 0.44
+
+        def _u(lo, hi):
+            return float(det_rng.uniform(lo, hi)) if det_rng is not None else random.uniform(lo, hi)
+
+        def _sample_pt(min_spawn=75.0, min_wall=55.0, avoid=None, min_sep=65.0):
+            for _ in range(40):
+                ang = _u(0.0, 2.0 * math.pi)
+                r = _u(min_spawn, max(min_spawn + 10.0, rad_bound))
+                px = max(min_wall, min(w - min_wall, sx + math.cos(ang) * r))
+                py = max(min_wall, min(h - min_wall, sy + math.sin(ang) * r))
+                if math.hypot(px - sx, py - sy) < min_spawn:
+                    continue
+                ok = True
+                if avoid is not None:
+                    for ax, ay, sep in avoid:
+                        if math.hypot(px - ax, py - ay) < (sep + min_sep):
+                            ok = False
+                            break
+                if ok:
+                    return px, py
+            return max(min_wall, min(w - min_wall, sx + min_spawn + 10.0)), max(min_wall, min(h - min_wall, sy))
+
+        # 1. Thermal microclimates (rows 0..5)
+        for z_i in range(n_therm):
+            zx, zy = _sample_pt(min_spawn=80.0, min_wall=70.0)
+            zr = _u(95.0, 125.0)
+            if z_i == 2 and n_therm >= 3:
+                # Tier 5+ hydrothermal spring: warm oasis at night, scalding midday hazard
+                delta_c = 18.0
+            elif z_i % 2 == 0:
+                delta_c = 14.0
+            else:
+                delta_c = -14.0
+            eo[z_i] = (zx, zy, zr, delta_c, 1.0, 0.0)
+
+        placed_rocks = []
+        # 2. Solid rock obstacles (rows 6..11)
+        for r_i in range(n_rocks):
+            rx, ry = _sample_pt(min_spawn=75.0, min_wall=55.0, avoid=placed_rocks, min_sep=55.0)
+            rr = _u(18.0, 26.0)
+            eo[6 + r_i] = (rx, ry, rr, rr * 0.90, 1.0, 0.0)
+            placed_rocks.append((rx, ry, rr))
+
+        placed_patches = []
+        # 3. Regenerating food patches (rows 12..15)
+        for p_i in range(n_patches):
+            px, py = _sample_pt(min_spawn=65.0, min_wall=75.0, avoid=placed_rocks, min_sep=45.0)
+            pr = _u(52.0, 65.0)
+            eo[12 + p_i] = (px, py, pr, 0.0, 1.0, 0.0)
+            placed_patches.append((px, py, pr))
+
+        # 4. Safe burrows (rows 16..18): clear of food patches and rocks
+        burrow_avoid = placed_rocks + placed_patches
+        placed_burrows = []
+        for b_i in range(n_burrows):
+            bx, by = _sample_pt(min_spawn=70.0, min_wall=65.0, avoid=burrow_avoid, min_sep=45.0)
+            br = 28.0
+            eo[16 + b_i] = (bx, by, br, 0.0, 1.0, 0.0)
+            placed_burrows.append((bx, by, br))
+
+        # 5. Carryable stone pebbles (rows 19..24)
+        for peb_i in range(n_pebbles):
+            px, py = _sample_pt(min_spawn=45.0, min_wall=45.0, avoid=placed_rocks, min_sep=22.0)
+            eo[19 + peb_i] = (px, py, 4.5, 0.0, 1.0, 0.0)
+
+        # 6. Re-cluster foods into patches & assign randomized per-life toxic flavor morphs + hard nuts
+        num_f = len(self.foods_x)
+        if n_patches > 0 and num_f > 0:
+            for f in range(num_f):
+                p_idx = f % n_patches
+                px_c, py_c, pr_c = placed_patches[p_idx]
+                ang = _u(0.0, 2.0 * math.pi)
+                rr_f = _u(8.0, pr_c)
+                fx = max(20.0, min(w - 20.0, px_c + math.cos(ang) * rr_f))
+                fy = max(20.0, min(h - 20.0, py_c + math.sin(ang) * rr_f))
+                self.foods_x[f] = fx
+                self.foods_y[f] = fy
+                fm[f, 4] = float(p_idx)
+
+        if tox_frac > 0.0 and num_f > 0:
+            if det_rng is not None:
+                tox_morph = 1 if int(det_rng.integers(0, 2)) == 0 else 2
+            else:
+                tox_morph = 1 if random.randint(0, 1) == 0 else 2
+            safe_morph = 2 if tox_morph == 1 else 1
+            eo[25, 1] = float(tox_morph)
+            n_tox = max(1, int(round(num_f * tox_frac)))
+            n_nut = int(round(num_f * nut_frac)) if nut_frac > 0.0 else 0
+            for f in range(num_f):
+                if f < n_tox:
+                    fm[f, 0] = 1.0  # toxic mimic
+                    fm[f, 1] = float(tox_morph)
+                    fm[f, 3] = 0.15
+                elif f < (n_tox + n_nut):
+                    fm[f, 0] = 2.0  # uncracked hard-shelled nut
+                    fm[f, 1] = float(safe_morph)
+                    fm[f, 3] = 1.75
+                else:
+                    fm[f, 0] = 0.0  # nutritious berry
+                    fm[f, 1] = float(safe_morph)
+                    fm[f, 3] = 1.0
+        elif nut_frac > 0.0 and num_f > 0:
+            n_nut = max(1, int(round(num_f * nut_frac)))
+            for f in range(n_nut):
+                fm[f, 0] = 2.0
+                fm[f, 3] = 1.75
 
     def evaluate_life(self, diag_logger=None, max_frames=None):
         if max_frames is None:
@@ -1941,7 +2170,10 @@ class WormEnvironment:
                 self.brain_scratch_db,
                 self.brain_rng_state,
                 self.p_struct,
-                self.cog_state
+                self.cog_state,
+                self.env_objects,
+                self.foods_meta,
+                getattr(self.blueprint, "sensor_meta", None)
             )
 
             self.frames_lived += steps_done
@@ -2160,7 +2392,10 @@ class WormEnvironment:
             self.brain_scratch_db,
             self.brain_rng_state,
             self.p_struct,
-            self.cog_state
+            self.cog_state,
+            self.env_objects,
+            self.foods_meta,
+            getattr(self.blueprint, "sensor_meta", None)
         )
 
         step_gain = self.food_yield if meal_triggered else 0.0
@@ -2261,22 +2496,43 @@ class WormEnvironment:
             self.eggs.append(new_egg)
             self.eggs_laid_total += 1
 
-        # Update Incubating Eggs and Avian Predation
+        # Update Incubating Eggs, Burrow Shelter & Stone-Cairn Pebble Armor
         for egg in self.eggs:
             if egg.hatched or egg.destroyed:
                 continue
 
             egg.timer -= 1
 
+            in_b_egg = False
+            peb_mult = 1.0
+            for b_i in range(3):
+                if self.env_objects[16 + b_i, 4] > 0.5:
+                    br = self.env_objects[16 + b_i, 2]
+                    if math.hypot(egg.x - self.env_objects[16 + b_i, 0], egg.y - self.env_objects[16 + b_i, 1]) <= br:
+                        in_b_egg = True
+                        break
+            if not in_b_egg:
+                carried_p = int(self.env_objects[25, 0])
+                near_pebs = 0
+                for p_i in range(6):
+                    if p_i != carried_p and self.env_objects[19 + p_i, 4] > 0.5:
+                        if math.hypot(egg.x - self.env_objects[19 + p_i, 0], egg.y - self.env_objects[19 + p_i, 1]) <= 32.0:
+                            near_pebs += 1
+                if near_pebs == 1:
+                    peb_mult = 0.50
+                elif near_pebs >= 2:
+                    peb_mult = 0.15
+
             # Predators attack vulnerable, unattended nests
-            for b in range(self.env.num_birds):
-                if self.birds_active[b]:
-                    dist_to_egg = math.hypot(self.birds_x[b] - egg.x, self.birds_y[b] - egg.y)
-                    if dist_to_egg < 25.0:
-                        egg.health -= 2.0
-                        if egg.health <= 0.0:
-                            egg.destroyed = True
-                            break
+            if not in_b_egg:
+                for b in range(self.env.num_birds):
+                    if self.birds_active[b]:
+                        dist_to_egg = math.hypot(self.birds_x[b] - egg.x, self.birds_y[b] - egg.y)
+                        if dist_to_egg < 25.0:
+                            egg.health -= (2.0 * peb_mult)
+                            if egg.health <= 0.0:
+                                egg.destroyed = True
+                                break
 
             # Maturation & Hatching Event
             if egg.timer <= 0 and not egg.destroyed and not egg.hatched:

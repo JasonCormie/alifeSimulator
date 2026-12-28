@@ -954,6 +954,33 @@ class OrganismBlueprint:
         self.bots_sensor_angles = np.array(bots_angles, dtype=np.float64)
         self.bots_sensor_radii = np.array(bots_radii, dtype=np.float64)
 
+        # Compact Priority 4 sensor morphology metadata: float64[(16, 4)]
+        # Rows 0..1: hot sensors [node_idx, angle_rad, radius_mult, 0.0]
+        # Rows 2..3: cold sensors [node_idx, angle_rad, radius_mult, 0.0]
+        # Rows 4..11: food sensors [node_idx, angle_rad, radius_mult, channel_id (1.0 or 2.0)]
+        # Row 15: [num_hot, num_cold, num_food, head_radius]
+        self.sensor_meta = np.zeros((16, 4), dtype=np.float64)
+        h_idx = 0
+        c_idx = 0
+        f_idx = 0
+        for s_name, config in sensors.items():
+            if s_name not in sensory:
+                continue
+            n_idx = sensory[s_name]
+            a_rad = math.radians(config.get("angle_deg", 0.0))
+            r_mult = float(config.get("radius_mult", 1.0))
+            if "TEMP_HOT" in s_name and h_idx < 2:
+                self.sensor_meta[h_idx] = (float(n_idx), a_rad, r_mult, 0.0)
+                h_idx += 1
+            elif "TEMP_COLD" in s_name and c_idx < 2:
+                self.sensor_meta[2 + c_idx] = (float(n_idx), a_rad, r_mult, 0.0)
+                c_idx += 1
+            elif "FOOD" in s_name and f_idx < 8:
+                ch_id = 2.0 if s_name.endswith("_2") else 1.0
+                self.sensor_meta[4 + f_idx] = (float(n_idx), a_rad, r_mult, ch_id)
+                f_idx += 1
+        self.sensor_meta[15] = (float(h_idx), float(c_idx), float(f_idx), float(self.head_radius))
+
         # Regional Resting Metabolic Weights (rho_r) for compartmental neuroenergetics:
         # 1.00: Motor / CPG / Brainstem / Purkinje / DCN / Renshaw
         # 0.40: Associative / Limbic / Habenula / Dentate Gyrus

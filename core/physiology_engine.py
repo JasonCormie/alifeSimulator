@@ -3911,7 +3911,7 @@ def brain_step(
             if allowed_node_mask[i_ol] and neuron_health[i_ol] > 0.0 and protected_nodes_mask[i_ol]:
                 d_ol = node_to_domain[i_ol]
                 if (not motor_domain_mask[d_ol]) and (not is_vis_domain[d_ol]) and (not is_intero_domain[d_ol]) and inputs[i_ol] > 0.15:
-                    cog_state[5, i_ol] = min(1.0, cog_state[5, i_ol] + (0.85 * acetylcholine[d_ol]))
+                    cog_state[5, i_ol] = min(1.0, cog_state[5, i_ol] + (0.85 * acetylcholine[d_ol] * inputs[i_ol]))
 
     # Endogenous NREM SO-Spindle-SWR Envelope-Hop Consolidation -> p_struct scaffold
     if is_nrem and has_cog_v12 and p_struct is not None:

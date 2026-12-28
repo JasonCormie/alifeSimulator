@@ -20,6 +20,7 @@ def _cast_shadow_ray(
     active_bot_mask=np.uint64(0),
     active_food_mask=np.uint64(0),
     use_masks=False,
+    env_objects=None,
 ):
     """
     Casts a shadow ray from surface hit point (hx, hy, hz) toward the 3D sun along
@@ -116,6 +117,21 @@ def _cast_shadow_ray(
                             if d_sq <= food_rad_sq:
                                 return 0.35
 
+    # 5. Check Rock Obstacle Shadows (cool boulder shade = 0.25)
+    if env_objects is not None:
+        for r_i in range(6):
+            if env_objects[6 + r_i, 4] > 0.5 and not (ignore_type == 6 and ignore_idx == r_i):
+                obs_r = env_objects[6 + r_i, 2]
+                obs_cz = 0.45 * obs_r
+                dx = env_objects[6 + r_i, 0] - ox
+                dy = env_objects[6 + r_i, 1] - oy
+                dz = obs_cz - oz
+                t_ca = (dx * ls_x) + (dy * ls_y) + (dz * ls_z)
+                if 0.0 < t_ca < sun_dist:
+                    d_sq = (dx * dx + dy * dy + dz * dz) - (t_ca * t_ca)
+                    if d_sq <= (obs_r * obs_r):
+                        return 0.25
+
     return 1.0
 
 
@@ -129,7 +145,8 @@ def calculate_retinotopic_vision(
     inputs,
     sun_x=500.0, sun_y=400.0, sun_intensity=1.0,
     birds_state=None,
-    bots_x=None, bots_y=None, bots_active=None, bot_radius=8.0
+    bots_x=None, bots_y=None, bots_active=None, bot_radius=8.0,
+    env_objects=None, foods_meta=None
 ):
     """
     Casts a 3D grid of rays from the organism's eye to simulate retinotopic vision.
@@ -289,6 +306,53 @@ def calculate_retinotopic_vision(
     check_foods = (vis_food_mask != np.uint64(0)) or has_food_overflow
     check_birds = (vis_bird_mask != np.uint64(0)) or has_bird_overflow
     check_bots = (vis_bot_mask != np.uint64(0)) or has_bot_overflow
+
+    # Pre-cull Priority 4 Rock Obstacles (rows 6..11) and Carryable Pebbles (rows 19..24)
+    vis_obs_mask = np.uint64(0)
+    vis_peb_mask = np.uint64(0)
+    has_burrows = False
+    carried_peb = -1
+    if env_objects is not None:
+        carried_peb = int(env_objects[25, 0])
+        for r_i in range(6):
+            if env_objects[6 + r_i, 4] > 0.5:
+                obs_r = env_objects[6 + r_i, 2]
+                lz_o = (0.45 * obs_r) - camera_z
+                lx = env_objects[6 + r_i, 0] - worm_x
+                ly = env_objects[6 + r_i, 1] - worm_y
+                ef = (lx * fwd_x) + (ly * fwd_y)
+                er = (lx * right_x) + (ly * right_y)
+                abs_er = abs(er)
+                abs_eu = abs(lz_o)
+                if (ef + (half_width * abs_er) + (half_height * abs_eu)) > 0.0:
+                    dist = math.sqrt((lx * lx) + (ly * ly) + (lz_o * lz_o))
+                    r_eff = obs_r + (dist * half_pixel_tan) + 1e-4
+                    if (abs_er - (half_width * ef)) <= (r_eff * hw_norm) and (abs_eu - (half_height * ef)) <= (r_eff * hh_norm):
+                        vis_obs_mask |= (np.uint64(1) << np.uint64(r_i))
+        for p_i in range(6):
+            if p_i != carried_peb and env_objects[19 + p_i, 4] > 0.5:
+                peb_r = env_objects[19 + p_i, 2]
+                if peb_r <= 0.0:
+                    peb_r = 4.5
+                lz_p = peb_r - camera_z
+                lx = env_objects[19 + p_i, 0] - worm_x
+                ly = env_objects[19 + p_i, 1] - worm_y
+                ef = (lx * fwd_x) + (ly * fwd_y)
+                er = (lx * right_x) + (ly * right_y)
+                abs_er = abs(er)
+                abs_eu = abs(lz_p)
+                if (ef + (half_width * abs_er) + (half_height * abs_eu)) > 0.0:
+                    dist = math.sqrt((lx * lx) + (ly * ly) + (lz_p * lz_p))
+                    r_eff = peb_r + (dist * half_pixel_tan) + 1e-4
+                    if (abs_er - (half_width * ef)) <= (r_eff * hw_norm) and (abs_eu - (half_height * ef)) <= (r_eff * hh_norm):
+                        vis_peb_mask |= (np.uint64(1) << np.uint64(p_i))
+        for b_i in range(3):
+            if env_objects[16 + b_i, 4] > 0.5:
+                has_burrows = True
+                break
+    check_obs = (vis_obs_mask != np.uint64(0))
+    check_pebs = (vis_peb_mask != np.uint64(0))
+
     sky_intensity = 0.02 + (0.98 * sun_int)
     ambient_light = 0.04 + (0.26 * sun_int)
 
@@ -603,6 +667,70 @@ def calculate_retinotopic_vision(
                                         sub_cov = cov
                                         sub_t = t_ca
 
+            # --- F. ROCK OBSTACLE DOMES (hit_type = 6) ---
+            if env_objects is not None and check_obs:
+                for r_i in range(6):
+                    if ((vis_obs_mask >> np.uint64(r_i)) & np.uint64(1)) == np.uint64(0):
+                        continue
+                    obs_r = env_objects[6 + r_i, 2]
+                    obs_cz = 0.45 * obs_r
+                    obs_r_sq = obs_r * obs_r
+                    lx = env_objects[6 + r_i, 0] - worm_x
+                    ly = env_objects[6 + r_i, 1] - worm_y
+                    lz_o = obs_cz - camera_z
+                    t_ca = (lx * dir_x) + (ly * dir_y) + (lz_o * dir_z)
+                    if t_ca > 0.0:
+                        d_sq = (lx * lx + ly * ly + lz_o * lz_o) - (t_ca * t_ca)
+                        if d_sq <= obs_r_sq:
+                            t_hc = math.sqrt(max(0.0, obs_r_sq - d_sq))
+                            t_0 = t_ca - t_hc
+                            if 0.0 < t_0 < min_t:
+                                min_t = t_0
+                                hit_type = 6
+                                hit_idx = r_i
+                                center_x = env_objects[6 + r_i, 0]
+                                center_y = env_objects[6 + r_i, 1]
+                                center_z = obs_cz
+                                hit_inv_rad = 1.0 / max(1e-4, obs_r)
+
+            # --- G. CARRYABLE STONE PEBBLES (hit_type = 7) ---
+            if env_objects is not None and check_pebs:
+                for p_i in range(6):
+                    if ((vis_peb_mask >> np.uint64(p_i)) & np.uint64(1)) == np.uint64(0):
+                        continue
+                    peb_r = env_objects[19 + p_i, 2]
+                    if peb_r <= 0.0:
+                        peb_r = 4.5
+                    peb_r_sq = peb_r * peb_r
+                    lx = env_objects[19 + p_i, 0] - worm_x
+                    ly = env_objects[19 + p_i, 1] - worm_y
+                    lz_p = peb_r - camera_z
+                    t_ca = (lx * dir_x) + (ly * dir_y) + (lz_p * dir_z)
+                    if t_ca > 0.0:
+                        d_sq = (lx * lx + ly * ly + lz_p * lz_p) - (t_ca * t_ca)
+                        if d_sq <= peb_r_sq:
+                            t_hc = math.sqrt(max(0.0, peb_r_sq - d_sq))
+                            t_0 = t_ca - t_hc
+                            if 0.0 < t_0 < min_t:
+                                min_t = t_0
+                                hit_type = 7
+                                hit_idx = p_i
+                                center_x = env_objects[19 + p_i, 0]
+                                center_y = env_objects[19 + p_i, 1]
+                                center_z = peb_r
+                                hit_inv_rad = 1.0 / max(1e-4, peb_r)
+                        elif t_ca < wall_t and t_ca < min_t:
+                            r_cone = t_ca * half_pixel_tan
+                            r_sum = peb_r + r_cone
+                            if d_sq < (r_sum * r_sum):
+                                d_perp = math.sqrt(max(0.0, d_sq))
+                                edge_taper = max(0.0, 1.0 - ((d_perp - peb_r) / max(1e-4, r_cone)))
+                                cov = math.sqrt(min(1.0, (2.0 * peb_r) / max(peb_r, r_cone)) * edge_taper)
+                                if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
+                                    sub_hit_type = 7
+                                    sub_cov = cov
+                                    sub_t = t_ca
+
             # 3. Compute Surface Normal, Solar Shadow Ray, and Reflected Luminance
             node_index = start_node_idx + ix + (iy * res_x)
             if node_index < 0 or node_index >= len(inputs):
@@ -626,14 +754,34 @@ def calculate_retinotopic_vision(
                 # Assign material reflectance (Albedo)
                 if hit_type == 1:
                     albedo = 0.25  # Uniform matte ground
+                    if env_objects is not None and has_burrows:
+                        for b_i in range(3):
+                            if env_objects[16 + b_i, 4] > 0.5:
+                                br = env_objects[16 + b_i, 2]
+                                bx_d = hx - env_objects[16 + b_i, 0]
+                                by_d = hy - env_objects[16 + b_i, 1]
+                                d2_b = (bx_d * bx_d) + (by_d * by_d)
+                                if d2_b < (br * br):
+                                    rim_r = 0.78 * br
+                                    albedo = 0.52 if d2_b >= (rim_r * rim_r) else 0.12
+                                    break
                 elif hit_type == 2:
                     albedo = 0.45  # Arena walls
                 elif hit_type == 3:
                     albedo = 0.95  # Bright food pellet
+                    if foods_meta is not None and 0 <= hit_idx < len(foods_meta):
+                        if foods_meta[hit_idx, 0] > 1.5:
+                            albedo = 0.80  # Hard-shelled nut (amber shell)
+                        elif foods_meta[hit_idx, 1] > 1.5:
+                            albedo = 0.88  # Chemotype B berry
                 elif hit_type == 4:
                     albedo = 0.30  # Avian predator
-                else:
+                elif hit_type == 5:
                     albedo = 0.60  # Peer bot organism
+                elif hit_type == 6:
+                    albedo = 0.38  # Solid rock obstacle boulder
+                else:
+                    albedo = 0.72  # Carryable stone pebble
 
                 # Vector from surface hit point to 3D Sun
                 sx_vec = sun_x - hx
@@ -659,7 +807,8 @@ def calculate_retinotopic_vision(
                             bots_x, bots_y, bots_active, bot_radius, bot_rad_sq,
                             hit_type, hit_idx,
                             bird_radius,
-                            active_bird_mask, active_bot_mask, active_food_mask, True
+                            active_bird_mask, active_bot_mask, active_food_mask, True,
+                            env_objects
                         )
                         direct_sun = 0.70 * sun_int * shadow_factor * ndotl
 
@@ -676,6 +825,9 @@ def calculate_retinotopic_vision(
                     # Overhead bird viewed from below: dark backlit silhouette against sky
                     sub_albedo = 0.30
                     sub_direct = 0.12 * sun_int
+                elif sub_hit_type == 7:
+                    sub_albedo = 0.72
+                    sub_direct = 0.48 * sun_int
                 else:
                     sub_albedo = 0.60
                     sub_direct = 0.45 * sun_int

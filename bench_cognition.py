@@ -67,6 +67,7 @@ _SNAPSHOT_ARRAY_ATTRS = (
     "bots_x", "bots_y", "bots_vx", "bots_vy", "bots_active",
     "bots_state", "bots_timer", "bots_health", "bots_speed",
     "headless_eggs_buffer", "headless_eggs_active",
+    "env_objects", "foods_meta",
 )
 
 _SNAPSHOT_SCALAR_ATTRS = (
@@ -417,6 +418,9 @@ def evaluate_life_configurable(
             env.brain_rng_state,
             env.p_struct,
             env.cog_state,
+            env.env_objects,
+            env.foods_meta,
+            getattr(env.blueprint, "sensor_meta", None),
         )
 
         env.frames_lived += steps_done
@@ -653,12 +657,25 @@ def _build_adult_base_env(subject, stomach_frac=0.30, life_seed=101):
     env.wind_vec[:] = 0.0
     env.birds_active.fill(False)
     env.bots_active.fill(False)
+    # Isolate psychophysics chamber from Priority 4 arena obstacles/zones/toxins
+    env.env_objects.fill(0.0)
+    env.env_objects[25, 0] = -1.0
+    env.env_objects[25, 3] = 20.0
+    env.foods_meta.fill(0.0)
+    env.foods_meta[:, 3] = 1.0
+    env.foods_meta[:, 4] = -1.0
     env.foods_active.fill(False)
     env.worm_x[0] = 450.0
     env.worm_y[0] = 400.0
     env.last_worm_x[0] = 450.0
     env.last_worm_y[0] = 400.0
     env.worm_angle[0] = 0.0
+    env.env_objects.fill(0.0)
+    env.env_objects[25, 0] = -1.0
+    env.env_objects[25, 3] = 20.0
+    env.foods_meta.fill(0.0)
+    env.foods_meta[:, 3] = 1.0
+    env.foods_meta[:, 4] = -1.0
     env.speed_array.fill(0.0)
     env.motor_l = 0.0
     env.motor_r = 0.0
@@ -820,6 +837,13 @@ def _probe_cs_recall(env, snap, heading, cs_side, bp):
     env.foods_active.fill(False)
     env.birds_active.fill(False)
     env.bots_active.fill(False)
+    # Isolate psychophysics chamber from Priority 4 arena obstacles/zones/toxins
+    env.env_objects.fill(0.0)
+    env.env_objects[25, 0] = -1.0
+    env.env_objects[25, 3] = 20.0
+    env.foods_meta.fill(0.0)
+    env.foods_meta[:, 3] = 1.0
+    env.foods_meta[:, 4] = -1.0
     env.vlpo_state.fill(0)
     env.adenosine_pool.fill(10.0)
     env.melatonin.fill(0.0)
@@ -1205,6 +1229,12 @@ def run_assay_5_delayed_visceral_cta(subject):
         env.foods_active[:] = False
         env.birds_active[:] = False
         env.bots_active[:] = False
+        env.env_objects.fill(0.0)
+        env.env_objects[25, 0] = -1.0
+        env.env_objects[25, 3] = 20.0
+        env.foods_meta.fill(0.0)
+        env.foods_meta[:, 3] = 1.0
+        env.foods_meta[:, 4] = -1.0
         w2 = env.weights.reshape((N, N))
         for s in flavor_nodes:
             for d_n in cta_dst[:4]:
@@ -1293,6 +1323,12 @@ def run_assay_6_cerebellar_homeostasis_and_grip(subject):
     env.worm_x[0] = 450.0
     env.worm_y[0] = 400.0
     env.worm_angle[0] = 0.0
+    env.env_objects.fill(0.0)
+    env.env_objects[25, 0] = -1.0
+    env.env_objects[25, 3] = 20.0
+    env.foods_meta.fill(0.0)
+    env.foods_meta[:, 3] = 1.0
+    env.foods_meta[:, 4] = -1.0
 
     dcn_nodes = [n for n in range(bp.num_neurons) if bp.node_biophysics_type[n] == 12]
     dcn_arr = np.asarray(dcn_nodes, dtype=np.int32)
@@ -1333,6 +1369,72 @@ def run_assay_6_cerebellar_homeostasis_and_grip(subject):
         "max_spe_turn_straight": max_spe_turn,
         "grip_retained": grip_retained,
         "grip_after_zone3_drop": grip_after_crisis,
+        "elapsed_s": time.perf_counter() - t0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Assay 7: Priority 4 Ecological Enrichment Probe
+# ---------------------------------------------------------------------------
+def run_assay_7_ecological_enrichment(subject):
+    """Probes stereo thermal gradient, rock visual occlusion, burrow shelter, delayed toxin CTA & pebble nut cracking."""
+    t0 = time.perf_counter()
+    bp, curr, dna, tier = subject["bp"], subject["curr"], subject["dna"], subject["tier"]
+    active_tier = curr.get_tier(tier)
+    env_bp = make_arena_blueprint(active_tier)
+    env = WormEnvironment(dna, bp, curr, starting_yolk=active_tier.starting_yolk, env_blueprint=env_bp, curriculum_tier=tier)
+    env.reset(dna=dna, starting_yolk=active_tier.starting_yolk, curriculum_tier=tier, life_seed=7070)
+
+    # 1. Stereo thermal gradient across a warm vent at left (-90 deg)
+    env.env_objects.fill(0.0)
+    env.env_objects[25, 0] = -1.0
+    env.env_objects[0] = (450.0, 380.0, 80.0, 22.0, 1.0, 0.0)
+    env.foods_active[:] = False
+    env.birds_active[:] = False
+    env.bots_active[:] = False
+    env.worm_x[0] = 450.0
+    env.worm_y[0] = 400.0
+    env.worm_angle[0] = 0.0
+    env.step(fast_mode=True)
+    sm = bp.sensor_meta
+    idx_hl, idx_hr = int(sm[0, 0]), int(sm[1, 0])
+    stereo_temp_diff = abs(float(env.inputs[idx_hl]) - float(env.inputs[idx_hr]))
+
+    # 2. Burrow bird-strike immunity
+    env.env_objects[16] = (450.0, 400.0, 30.0, 0.0, 1.0, 0.0)
+    env.birds_active[0] = True
+    env.birds_x[0] = 452.0
+    env.birds_y[0] = 400.0
+    hp_pre = float(env.worm_health[0])
+    env.step(fast_mode=True)
+    burrow_shield_ok = (float(env.worm_health[0]) == hp_pre) and env.in_burrow
+
+    # 3. Pebble pickup + hard-shelled nut cracking (1.75x yield)
+    env.env_objects[19] = (462.0, 400.0, 4.5, 0.0, 1.0, 0.0)
+    env.foods_active[0] = True
+    env.foods_x[0] = 470.0
+    env.foods_y[0] = 400.0
+    env.foods_meta[0] = (2.0, 1.0, 0.0, 1.75, -1.0)
+    env.env_objects[25, 0] = -1.0
+    env.bite_power = 0.80
+    env.motor_l = 0.0
+    env.motor_r = 0.0
+    env.step(fast_mode=True)
+    pebble_latched = (env.carried_pebble_idx == 0)
+    env.bite_power = 0.80
+    env.step(fast_mode=True)
+    cracked = int(env.nuts_cracked_count)
+
+    # 4. Arena feature counts for active tier
+    return {
+        "stereo_temp_diff": stereo_temp_diff,
+        "burrow_shield_ok": bool(burrow_shield_ok),
+        "pebble_latched": bool(pebble_latched),
+        "nuts_cracked": cracked,
+        "tier_thermal_zones": int(getattr(active_tier, "num_thermal_zones", 0)),
+        "tier_rocks": int(getattr(active_tier, "num_rocks", 0)),
+        "tier_burrows": int(getattr(active_tier, "num_burrows", 0)),
+        "tier_pebbles": int(getattr(active_tier, "num_pebbles", 0)),
         "elapsed_s": time.perf_counter() - t0,
     }
 
@@ -1397,6 +1499,11 @@ def print_report(report):
         print(f"\n[6] CARD_CB HOMEOSTASIS & MesV GRIP-LOAD SERVO ({a6['elapsed_s']:.2f}s)")
         print(f"    Mean DCN={a6['mean_dcn_rate']:.3f} | Max |SPE_turn| (straight)={a6['max_spe_turn_straight']:.6f} | Grip latch={a6['grip_retained']:.3f} -> Zone3 drop={a6['grip_after_zone3_drop']:.3f}")
 
+    a7 = report.get("assay_7_enrichment")
+    if a7 is not None:
+        print(f"\n[7] PRIORITY 4 ECOLOGICAL ENRICHMENT ({a7['elapsed_s']:.2f}s)")
+        print(f"    Stereo ΔT_in={a7['stereo_temp_diff']:.3f} | Burrow shield={a7['burrow_shield_ok']} | Pebble latch={a7['pebble_latched']} | Nuts cracked={a7['nuts_cracked']} | Tier cfg=(Z:{a7['tier_thermal_zones']} R:{a7['tier_rocks']} B:{a7['tier_burrows']} P:{a7['tier_pebbles']})")
+
     print("\n📌 DIAGNOSTIC SUMMARY FOR PRIORITY 3:")
     c_int = a1["conditions"]["INTACT"]
     c_lr0 = a1["conditions"]["FREEZE_STDP_LR0"]
@@ -1431,6 +1538,7 @@ def run_suite(tier=6, species="species_org_v12.json", npz_path=None, island_id=N
     a4 = run_assay_4_threat_recovery(subject, workers=workers)
     a5 = run_assay_5_delayed_visceral_cta(subject)
     a6 = run_assay_6_cerebellar_homeostasis_and_grip(subject)
+    a7 = run_assay_7_ecological_enrichment(subject)
 
     return {
         "subject": {
@@ -1449,6 +1557,7 @@ def run_suite(tier=6, species="species_org_v12.json", npz_path=None, island_id=N
         "assay_4_threat_recovery": a4,
         "assay_5_cta": a5,
         "assay_6_cb_grip": a6,
+        "assay_7_enrichment": a7,
     }
 
 

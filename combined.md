@@ -5426,6 +5426,13 @@ class CurriculumTier:
         max_stomach=None,
         food_yield=None,
         egg_cost=None,
+        num_thermal_zones=0,
+        num_rocks=0,
+        num_food_patches=0,
+        toxic_food_fraction=0.0,
+        num_burrows=0,
+        num_pebbles=0,
+        hard_nut_fraction=0.0,
     ):
         self.tier_id = tier_id
         self.name = name
@@ -5443,6 +5450,13 @@ class CurriculumTier:
         self.max_stomach = float(max_stomach) if max_stomach is not None else None
         self.food_yield = float(food_yield) if food_yield is not None else None
         self.egg_cost = float(egg_cost) if egg_cost is not None else None
+        self.num_thermal_zones = int(num_thermal_zones)
+        self.num_rocks = int(num_rocks)
+        self.num_food_patches = int(num_food_patches)
+        self.toxic_food_fraction = float(toxic_food_fraction)
+        self.num_burrows = int(num_burrows)
+        self.num_pebbles = int(num_pebbles)
+        self.hard_nut_fraction = float(hard_nut_fraction)
         self.connectome_ratio_u = 1.0
         self.radius_ratio_r = 1.0
 
@@ -5957,7 +5971,8 @@ class Curriculum:
              + self._get_hidden_slice(["HIPP_LOOP"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
-            hero_threshold=21000
+            hero_threshold=21000,
+            num_thermal_zones=2
         )
     
         # Tier 2: Spatial Boundaries & Cerebellar Forward Model (Touch + Pain + Proprioception)
@@ -5979,7 +5994,10 @@ class Curriculum:
             spawn_predators=False,
             num_birds=0,
             hero_threshold=22000,
-            wind_strength=0.5
+            wind_strength=0.5,
+            num_thermal_zones=2,
+            num_rocks=3,
+            num_food_patches=3
         )
 
         # Tier 3: Retinotopic Vision & Avian Predators (Sight + Visual Cortex)
@@ -5994,7 +6012,10 @@ class Curriculum:
             spawn_predators=True,
             num_birds=3,
             hero_threshold=23500,
-            wind_strength=1.0
+            wind_strength=1.0,
+            num_thermal_zones=2,
+            num_rocks=4,
+            num_food_patches=4
         )
 
         # Tier 4: Metabolic Awareness & Epithalamic Omission RPE (Hunger, Satiety & Lateral Habenula LHbL)
@@ -6016,7 +6037,12 @@ class Curriculum:
             spawn_predators=True,
             num_birds=4,
             hero_threshold=25000,
-            wind_strength=1.0
+            wind_strength=1.0,
+            num_thermal_zones=2,
+            num_rocks=4,
+            num_food_patches=4,
+            toxic_food_fraction=0.24,
+            num_burrows=2
         )
         
         # Tier 5: Dynamic Threats, Amygdala Fear & Medial Habenular Stress Gating (LHbM -> DRN)
@@ -6040,7 +6066,14 @@ class Curriculum:
             spawn_predators=True,
             num_birds=10,
             hero_threshold=30000,
-            wind_strength=1.0
+            wind_strength=1.0,
+            num_thermal_zones=3,
+            num_rocks=4,
+            num_food_patches=4,
+            toxic_food_fraction=0.28,
+            num_burrows=2,
+            num_pebbles=4,
+            hard_nut_fraction=0.16
         )
 		
         # Tier 6: Proto-Social Ecosystem
@@ -6064,7 +6097,14 @@ class Curriculum:
             spawn_predators=True,
             num_birds=10,
             hero_threshold=40000,
-            wind_strength=1.0
+            wind_strength=1.0,
+            num_thermal_zones=4,
+            num_rocks=4,
+            num_food_patches=4,
+            toxic_food_fraction=0.28,
+            num_burrows=2,
+            num_pebbles=5,
+            hard_nut_fraction=0.20
         )
 
     def get_tier(self, tier_id):
@@ -7422,6 +7462,93 @@ def _xorshift64_randint(rng_state, low, high):
     return r
 
 
+@njit(fastmath=True, nogil=True)
+def _is_in_burrow(px, py, env_objects):
+    """Returns True if (px, py) lies inside any active safe burrow (rows 16..18)."""
+    if env_objects is None:
+        return False
+    for b_i in range(3):
+        if env_objects[16 + b_i, 4] > 0.5:
+            br = env_objects[16 + b_i, 2]
+            dx = px - env_objects[16 + b_i, 0]
+            dy = py - env_objects[16 + b_i, 1]
+            if (dx * dx + dy * dy) <= (br * br):
+                return True
+    return False
+
+
+@njit(fastmath=True, nogil=True)
+def _seg_occluded_by_rock(ax, ay, bx, by, env_objects):
+    """Returns True if 2D segment A->B intersects any active rock obstacle (rows 6..11)."""
+    if env_objects is None:
+        return False
+    abx = bx - ax
+    aby = by - ay
+    ab_len_sq = abx * abx + aby * aby
+    if ab_len_sq < 1e-6:
+        return False
+    for r_i in range(6):
+        if env_objects[6 + r_i, 4] > 0.5:
+            rx = env_objects[6 + r_i, 0]
+            ry = env_objects[6 + r_i, 1]
+            rad = env_objects[6 + r_i, 2]
+            t = ((rx - ax) * abx + (ry - ay) * aby) / ab_len_sq
+            if t < 0.0:
+                t = 0.0
+            elif t > 1.0:
+                t = 1.0
+            cx = ax + (t * abx) - rx
+            cy = ay + (t * aby) - ry
+            if (cx * cx + cy * cy) < (rad * rad):
+                return True
+    return False
+
+
+@njit(fastmath=True, nogil=True)
+def local_temperature_at(px, py, base_ambient, sun_intensity, sun_x, sun_y, env_objects):
+    """Computes local ambient temperature with thermal zones, boulder shade, and burrow buffering."""
+    temp = base_ambient
+    if env_objects is None:
+        return temp
+    # 1. Smooth C1 raised-polynomial microclimate zones (rows 0..5)
+    for z_i in range(6):
+        if env_objects[z_i, 4] > 0.5:
+            zr = env_objects[z_i, 2]
+            if zr > 0.0:
+                dx = px - env_objects[z_i, 0]
+                dy = py - env_objects[z_i, 1]
+                d_sq = dx * dx + dy * dy
+                if d_sq < (zr * zr):
+                    u = 1.0 - (math.sqrt(d_sq) / zr)
+                    temp += env_objects[z_i, 3] * (u * u * (3.0 - 2.0 * u))
+    # 2. Cool midday boulder shadow wake (rows 6..11)
+    if sun_intensity > 0.15:
+        sx = px - sun_x
+        sy = py - sun_y
+        s_mag = math.sqrt(sx * sx + sy * sy)
+        if s_mag > 1e-4:
+            ux = sx / s_mag
+            uy = sy / s_mag
+            for r_i in range(6):
+                if env_objects[6 + r_i, 4] > 0.5:
+                    rx = env_objects[6 + r_i, 0]
+                    ry = env_objects[6 + r_i, 1]
+                    rr = env_objects[6 + r_i, 2]
+                    # Project point relative to rock onto anti-sun shadow ray
+                    ox = px - rx
+                    oy = py - ry
+                    proj = (ox * ux) + (oy * uy)
+                    if 0.0 <= proj <= (rr * 3.5):
+                        perp_sq = (ox * ox + oy * oy) - (proj * proj)
+                        if perp_sq <= (rr * rr):
+                            temp -= 5.5 * sun_intensity
+                            break
+    # 3. Safe burrow thermal buffering toward 22.5 C (rows 16..18)
+    if _is_in_burrow(px, py, env_objects):
+        temp = (0.35 * temp) + (0.65 * 22.5)
+    return temp
+
+
 # =======================================================
 # 1. PROTO-SOCIAL NPC BOT LOGIC
 # =======================================================
@@ -7429,7 +7556,8 @@ def _xorshift64_randint(rng_state, low, high):
 def step_bots(
     bots_active, bots_x, bots_y, bots_vx, bots_vy, bots_state, bots_timer, bots_speed,
     foods_x, foods_y, foods_active, birds_x, birds_y, birds_active,
-    env_width, env_height, ambient_temp, p_eat_dist, rng_state=None
+    env_width, env_height, ambient_temp, p_eat_dist, rng_state=None,
+    env_objects=None
 ):
     """
     Simulates the Proto-Social NPC ecosystem.
@@ -7552,6 +7680,21 @@ def step_bots(
 
         next_x = bots_x[b] + bots_vx[b]
         next_y = bots_y[b] + bots_vy[b]
+
+        # Rock obstacle sliding collision for conspecific bots
+        if env_objects is not None:
+            for r_i in range(6):
+                if env_objects[6 + r_i, 4] > 0.5:
+                    rx = env_objects[6 + r_i, 0]
+                    ry = env_objects[6 + r_i, 1]
+                    min_d = env_objects[6 + r_i, 2] + 8.0
+                    dx_r = next_x - rx
+                    dy_r = next_y - ry
+                    d2_r = dx_r * dx_r + dy_r * dy_r
+                    if d2_r < (min_d * min_d):
+                        d_r = math.sqrt(max(1e-6, d2_r))
+                        next_x = rx + (dx_r / d_r) * min_d
+                        next_y = ry + (dy_r / d_r) * min_d
         
         # Wall Bouncing at boundaries
         if next_x < 10.0 or next_x > env_width - 10.0:
@@ -7574,7 +7717,8 @@ def calculate_tactile_signals(
     foods_x, foods_y, foods_active,
     tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
     inputs, env_width, env_height,
-    bots_x=None, bots_y=None, bots_active=None
+    bots_x=None, bots_y=None, bots_active=None,
+    env_objects=None
 ):
     """
     Calculates physical collisions for generalized tactile sensors.
@@ -7609,6 +7753,26 @@ def calculate_tactile_signals(
                 if dist_sq < food_radius_sq: 
                     inputs[idx] = 1.0
                     break
+
+        # Check rock obstacles (1.0) and free stone pebbles (0.70)
+        if inputs[idx] == 0.0 and env_objects is not None:
+            for r_i in range(6):
+                if env_objects[6 + r_i, 4] > 0.5:
+                    rdx = sx - env_objects[6 + r_i, 0]
+                    rdy = sy - env_objects[6 + r_i, 1]
+                    rr = env_objects[6 + r_i, 2]
+                    if (rdx * rdx + rdy * rdy) < (rr * rr):
+                        inputs[idx] = 1.0
+                        break
+            if inputs[idx] == 0.0:
+                carried_p = int(env_objects[25, 0])
+                for p_i in range(6):
+                    if p_i != carried_p and env_objects[19 + p_i, 4] > 0.5:
+                        pdx = sx - env_objects[19 + p_i, 0]
+                        pdy = sy - env_objects[19 + p_i, 1]
+                        if (pdx * pdx + pdy * pdy) < 30.25:
+                            inputs[idx] = 0.70
+                            break
 
         # Gentle non-noxious conspecific social touch (enables tactile OXYTOCIN_PVN engagement)
         if inputs[idx] == 0.0 and bots_active is not None and bots_x is not None and bots_y is not None:
@@ -7664,7 +7828,8 @@ def step_predators(
     worm_x, worm_y, last_worm_x, last_worm_y, worm_health, active_mask,
     bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
     env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity,
-    rng_state=None
+    rng_state=None,
+    env_objects=None
 ):
     """
     Evaluates predator state machine and movement kinematics.
@@ -7706,6 +7871,8 @@ def step_predators(
             for w_idx in range(len(worm_x)):
                 if not active_mask[w_idx] or worm_health[w_idx] <= 0.0: 
                     continue
+                if env_objects is not None and _is_in_burrow(worm_x[w_idx], worm_y[w_idx], env_objects):
+                    continue
                 dx = worm_x[w_idx] - birds_x[b]
                 dy = worm_y[w_idx] - birds_y[b]
                 dist = math.sqrt(dx**2 + dy**2)
@@ -7735,6 +7902,8 @@ def step_predators(
             # Search active bots
             for b_idx in range(len(bots_x)):
                 if not bots_active[b_idx] or bots_health[b_idx] <= 0.0: 
+                    continue
+                if env_objects is not None and _is_in_burrow(bots_x[b_idx], bots_y[b_idx], env_objects):
                     continue
                 dx = bots_x[b_idx] - birds_x[b]
                 dy = bots_y[b_idx] - birds_y[b]
@@ -7848,7 +8017,10 @@ def calculate_olfactory_signals(
     sensor_nodes, sensor_angles, sensor_radii,
     smell_falloff, inputs,
     wind_x=0.0, wind_y=0.0, frames_lived=0,
-    raw_out=None
+    raw_out=None,
+    foods_meta=None,
+    sensor_meta=None,
+    env_objects=None
 ):
     """
     Dual-Regime Mammalian Olfactory Model (Boundary-Layer Stereo + Wind-Advected Plumes):
@@ -7870,6 +8042,13 @@ def calculate_olfactory_signals(
     wy = (wind_y / wind_mag) if has_wind else 0.0
     wind_cap = min(1.0, wind_mag) if has_wind else 0.0
 
+    use_dual_channel = (foods_meta is not None and sensor_meta is not None and num_sensors <= 8)
+    has_obs = False
+    if env_objects is not None:
+        for r_i in range(6):
+            if env_objects[6 + r_i, 4] > 0.5:
+                has_obs = True
+                break
     use_scalar_smell = (num_sensors <= 8)
     rs0 = rs1 = rs2 = rs3 = rs4 = rs5 = rs6 = rs7 = 0.0
     raw_smell = np.empty(0 if use_scalar_smell else num_sensors, dtype=np.float64)
@@ -7878,12 +8057,24 @@ def calculate_olfactory_signals(
             raw_out[s] = 0.0
     total_raw = 0.0
     valid_count = 0
+    ch1_sum = 0.0; ch1_cnt = 0
+    ch2_sum = 0.0; ch2_cnt = 0
 
     for s in range(num_sensors):
         node_idx = sensor_nodes[s]
         if node_idx < 0 or node_idx >= len(inputs):
             continue
         valid_count += 1
+        s_chan = 1.0
+        if use_dual_channel:
+            for m_i in range(8):
+                if int(sensor_meta[4 + m_i, 0]) == node_idx:
+                    s_chan = sensor_meta[4 + m_i, 3]
+                    break
+            if s_chan > 1.5:
+                ch2_cnt += 1
+            else:
+                ch1_cnt += 1
 
         world_angle = worm_angle + sensor_angles[s]
         nostril_x = worm_x + (math.cos(world_angle) * head_radius * sensor_radii[s])
@@ -7900,6 +8091,18 @@ def calculate_olfactory_signals(
                     if dist < 0.0001:
                         dist = 0.0001
                     base_intensity = 1.0 / (1.0 + (dist / max(1.0, smell_falloff)))
+
+                    if use_dual_channel and t < len(foods_meta):
+                        f_morph = foods_meta[t, 1]
+                        if f_morph > 0.5 and f_morph < 1.5:
+                            # Chemotype A: OR1-rich
+                            base_intensity *= 1.0 if s_chan < 1.5 else 0.12
+                        elif f_morph >= 1.5:
+                            # Chemotype B: OR2-rich
+                            base_intensity *= 0.12 if s_chan < 1.5 else 1.0
+
+                    if has_obs and _seg_occluded_by_rock(targets_x[t], targets_y[t], nostril_x, nostril_y, env_objects):
+                        base_intensity *= 0.22
 
                     if has_wind and dist > 110.0:
                         # Unit vector from odor source -> nostril (positive dot with wind = downwind of source)
@@ -7938,6 +8141,11 @@ def calculate_olfactory_signals(
             raw_smell[s] = s_sum
         if raw_out is not None and s < len(raw_out):
             raw_out[s] = s_sum
+        if use_dual_channel:
+            if s_chan > 1.5:
+                ch2_sum += s_sum
+            else:
+                ch1_sum += s_sum
         total_raw += s_sum
 
     if valid_count == 0 or total_raw < 1e-6:
@@ -7951,8 +8159,10 @@ def calculate_olfactory_signals(
 
     # Ambient drive via biological receptor binding kinetics (Hill equation, K_d = 0.30)
     v_amb = mean_smell / (mean_smell + 0.3)
+    ch1_mean = (ch1_sum / float(ch1_cnt)) if ch1_cnt > 0 else 0.0
+    ch2_mean = (ch2_sum / float(ch2_cnt)) if ch2_cnt > 0 else 0.0
 
-    # Lateral inhibition / Weber-Fechner contrast enhancement
+    # Lateral inhibition / Weber-Fechner contrast enhancement (per-channel when dual-channel morphs active)
     for s in range(num_sensors):
         node_idx = sensor_nodes[s]
         if 0 <= node_idx < len(inputs):
@@ -7967,8 +8177,22 @@ def calculate_olfactory_signals(
                 else: rs_val = rs7
             else:
                 rs_val = raw_smell[s]
-            rel_contrast = (rs_val - mean_smell) / mean_smell
-            val = v_amb * (1.0 + (1.5 * rel_contrast))
+            if use_dual_channel:
+                s_chan = 1.0
+                for m_i in range(8):
+                    if int(sensor_meta[4 + m_i, 0]) == node_idx:
+                        s_chan = sensor_meta[4 + m_i, 3]
+                        break
+                c_mean = ch2_mean if s_chan > 1.5 else ch1_mean
+                if c_mean < 1e-6:
+                    inputs[node_idx] = 0.0
+                    continue
+                v_c = c_mean / (c_mean + 0.3)
+                rel_contrast = (rs_val - c_mean) / c_mean
+                val = v_c * (1.0 + (1.5 * rel_contrast))
+            else:
+                rel_contrast = (rs_val - mean_smell) / mean_smell
+                val = v_amb * (1.0 + (1.5 * rel_contrast))
             if val < 0.0:
                 val = 0.0
             elif val > 1.0:
@@ -8025,7 +8249,11 @@ def physics_step(
     wind_y=0.0,
     rng_state=None,
     food_yield=500.0,
-    raw_bird_odor=None
+    raw_bird_odor=None,
+    env_objects=None,
+    foods_meta=None,
+    sensor_meta=None,
+    cb_state=None
 ):
     p_smell_falloff = env_params[0]
     p_eat_dist      = env_params[1]
@@ -8078,9 +8306,25 @@ def physics_step(
     stomach[0] = max(0.0, stomach[0] - 0.01)
 
     # ====================================================================
-    # 2. MOVEMENT (Differential Drive)
+    # 2. MOVEMENT (Differential Drive) & PEBBLE CARRY DRAG
     # ====================================================================
-    thrust = (motor_l + motor_r) * 1.5 
+    carried_peb = -1
+    if env_objects is not None:
+        carried_peb = int(env_objects[25, 0])
+        if carried_peb >= 0 and carried_peb < 6:
+            # Release pebble on Zone 3 emergency drop (cb_state[14] <= 0.05) or jaw relaxation
+            cb_released = (cb_state is not None and len(cb_state) >= 16 and cb_state[14] <= 0.05)
+            if cb_released or bite_power < 0.04:
+                env_objects[19 + carried_peb, 0] = max(14.0, min(env_width - 14.0, worm_x[0] + math.cos(worm_angle[0]) * 14.0))
+                env_objects[19 + carried_peb, 1] = max(14.0, min(env_height - 14.0, worm_y[0] + math.sin(worm_angle[0]) * 14.0))
+                env_objects[25, 0] = -1.0
+                carried_peb = -1
+                if cb_state is not None and len(cb_state) >= 16:
+                    cb_state[14] = 0.0
+
+    thrust = (motor_l + motor_r) * 1.5
+    if carried_peb >= 0:
+        thrust *= 0.90  # 10% inertial drag while carrying a pebble
     rotation = (motor_l - motor_r) * 0.1
     worm_angle[0] += rotation
     # Normalize worm angle to [-pi, pi] to prevent precision loss over time
@@ -8090,7 +8334,7 @@ def physics_step(
     next_y = worm_y[0] + math.sin(worm_angle[0]) * thrust
     
     # ====================================================================
-    # 3. BOUNDARY CLAMPING & NOCICEPTIVE BLUNT TRAUMA
+    # 3. BOUNDARY CLAMPING, ROCK SLIDING COLLISIONS & BLUNT TRAUMA
     # ====================================================================
     wall_dx = 0.0
     wall_dy = 0.0
@@ -8109,8 +8353,42 @@ def physics_step(
         next_y = env_height - 10.0
         wall_dy += 1.0
 
+    rock_hit_pain = False
+    if env_objects is not None:
+        for r_i in range(6):
+            if env_objects[6 + r_i, 4] > 0.5:
+                rx = env_objects[6 + r_i, 0]
+                ry = env_objects[6 + r_i, 1]
+                obs_r = env_objects[6 + r_i, 2]
+                min_d = obs_r + 8.0
+                dx_r = next_x - rx
+                dy_r = next_y - ry
+                d2_r = dx_r * dx_r + dy_r * dy_r
+                if d2_r < (min_d * min_d):
+                    d_r = math.sqrt(max(1e-6, d2_r))
+                    nx_r = dx_r / d_r
+                    ny_r = dy_r / d_r
+                    next_x = rx + nx_r * min_d
+                    next_y = ry + ny_r * min_d
+                    if thrust > 1.2:
+                        # Head-on ramming alignment (worm moving into rock center)
+                        align = -(math.cos(worm_angle[0]) * nx_r + math.sin(worm_angle[0]) * ny_r)
+                        if align > 0.55:
+                            rock_hit_pain = True
+                            if (nx_r * -math.sin(worm_angle[0]) + ny_r * math.cos(worm_angle[0])) >= 0.0:
+                                pain_l = True
+                            else:
+                                pain_r = True
+
     worm_x[0] = next_x
     worm_y[0] = next_y
+
+    # Update carried pebble position & burrow occupancy flag
+    if env_objects is not None:
+        if carried_peb >= 0 and carried_peb < 6:
+            env_objects[19 + carried_peb, 0] = worm_x[0] + math.cos(worm_angle[0]) * 12.0
+            env_objects[19 + carried_peb, 1] = worm_y[0] + math.sin(worm_angle[0]) * 12.0
+        env_objects[25, 4] = 1.0 if _is_in_burrow(worm_x[0], worm_y[0], env_objects) else 0.0
 
     # Motor-intent blunt trauma: trigger nociceptors on the side of head contacting wall
     if (wall_dx != 0.0 or wall_dy != 0.0) and (motor_l > 0.0 or motor_r > 0.0):
@@ -8130,7 +8408,7 @@ def physics_step(
                     pain_r = True
 
     if pain_l or pain_r:
-        worm_health[0] = max(0.0, worm_health[0] - 0.5)
+        worm_health[0] = max(0.0, worm_health[0] - (0.25 if rock_hit_pain else 0.5))
 
     # =======================================================
     # 4. MULTISENSORY TACTILE PIPELINE (Evaluated BEFORE Food Consumption)
@@ -8139,7 +8417,8 @@ def physics_step(
         worm_x[0], worm_y[0], worm_angle[0], head_radius, foods_x, foods_y, foods_active,
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
         inputs, env_width, env_height,
-        bots_x, bots_y, bots_active
+        bots_x, bots_y, bots_active,
+        env_objects
     )
 
     # Derive left/right touch flags directly from active tactile sensors
@@ -8179,7 +8458,61 @@ def physics_step(
                     touch_r = True
 
     # =======================================================
-    # 5. FOOD CONSUMPTION (Directional Bite)
+    # 4.5 PATCH REGENERATION & PEBBLE TOOL USE (PICKUP / NUT CRACKING)
+    # =======================================================
+    if env_objects is not None and foods_meta is not None:
+        # Regenerate depleted patch foods
+        for f in range(len(foods_x)):
+            if (not foods_active[f]) and f < len(foods_meta) and foods_meta[f, 2] > 0.0:
+                foods_meta[f, 2] -= 1.0
+                if foods_meta[f, 2] <= 0.0:
+                    p_i = int(foods_meta[f, 4])
+                    if 0 <= p_i < 4 and env_objects[12 + p_i, 4] > 0.5:
+                        px_c = env_objects[12 + p_i, 0]
+                        py_c = env_objects[12 + p_i, 1]
+                        pr_c = max(15.0, env_objects[12 + p_i, 2])
+                        if rng_state is not None:
+                            ang_p = _xorshift64_uniform(rng_state) * (2.0 * math.pi)
+                            rad_p = _xorshift64_uniform(rng_state) * pr_c
+                        else:
+                            ang_p = random.uniform(0.0, 2.0 * math.pi)
+                            rad_p = random.uniform(0.0, pr_c)
+                        foods_x[f] = max(20.0, min(env_width - 20.0, px_c + math.cos(ang_p) * rad_p))
+                        foods_y[f] = max(20.0, min(env_height - 20.0, py_c + math.sin(ang_p) * rad_p))
+                    foods_meta[f, 2] = 0.0
+                    foods_active[f] = True
+
+        # Tool Use 1A: Carrying a pebble near a Hard-Shelled Nut cracks it (1.75x kernel)
+        if carried_peb >= 0 and carried_peb < 6:
+            px_car = env_objects[19 + carried_peb, 0]
+            py_car = env_objects[19 + carried_peb, 1]
+            for f in range(len(foods_x)):
+                if foods_active[f] and f < len(foods_meta) and foods_meta[f, 0] > 1.5:
+                    ndx = foods_x[f] - px_car
+                    ndy = foods_y[f] - py_car
+                    if (ndx * ndx + ndy * ndy) <= 324.0:
+                        foods_meta[f, 0] = 0.0
+                        foods_meta[f, 3] = 1.75
+                        env_objects[25, 5] += 1.0
+        elif bite_power > 0.12:
+            # Empty-jawed pebble pickup in frontal mouth arc -> engages MesV grip latch cb_state[14] = 0.55
+            for p_i in range(6):
+                if env_objects[19 + p_i, 4] > 0.5:
+                    pdx = env_objects[19 + p_i, 0] - worm_x[0]
+                    pdy = env_objects[19 + p_i, 1] - worm_y[0]
+                    p_dist = math.sqrt(pdx * pdx + pdy * pdy)
+                    if p_dist < p_eat_dist:
+                        p_ang = math.atan2(pdy, pdx)
+                        p_diff = (p_ang - worm_angle[0] + math.pi) % (2.0 * math.pi) - math.pi
+                        if abs(p_diff) < 1.047:
+                            env_objects[25, 0] = float(p_i)
+                            carried_peb = p_i
+                            if cb_state is not None and len(cb_state) >= 16:
+                                cb_state[14] = 0.55
+                            break
+
+    # =======================================================
+    # 5. FOOD CONSUMPTION (Directional Bite, Mimics & Nut Anvil)
     # =======================================================
     for f in range(len(foods_x)):
         if foods_active[f]:
@@ -8196,53 +8529,185 @@ def physics_step(
                 # Frontal mouth arc (+/- 60 degrees)
                 if abs(angle_diff) < 1.047:
                     if has_bite_actuator:
-                        # Organisms with jaw actuator require active bite (> 0.08) across all ontogenetic stages
-                        # (Embryos are sustained by starting yolk reserve, preventing telekinetic feeding exploits)
                         can_eat = (bite_power > 0.08)
                     else:
-                        # Jawless organisms retain passive pharyngeal suction feeding on contact
                         can_eat = True
 
                     if can_eat:
+                        f_kind = foods_meta[f, 0] if (foods_meta is not None and f < len(foods_meta)) else 0.0
+                        f_mult = foods_meta[f, 3] if (foods_meta is not None and f < len(foods_meta)) else 1.0
+                        if f_mult <= 0.0:
+                            f_mult = 1.0
+                        f_patch = int(foods_meta[f, 4]) if (foods_meta is not None and f < len(foods_meta)) else -1
+
+                        # Tool Use 1B: Uncracked Hard-Shelled Nut (kind == 2.0)
+                        if f_kind > 1.5:
+                            cracked_anvil = False
+                            if env_objects is not None:
+                                # Nudge nut forward 5 px along heading so worm can push against a rock anvil
+                                foods_x[f] = max(18.0, min(env_width - 18.0, foods_x[f] + math.cos(worm_angle[0]) * 5.0))
+                                foods_y[f] = max(18.0, min(env_height - 18.0, foods_y[f] + math.sin(worm_angle[0]) * 5.0))
+                                for r_i in range(6):
+                                    if env_objects[6 + r_i, 4] > 0.5:
+                                        anv_r = env_objects[6 + r_i, 2] + 16.0
+                                        adx = foods_x[f] - env_objects[6 + r_i, 0]
+                                        ady = foods_y[f] - env_objects[6 + r_i, 1]
+                                        if (adx * adx + ady * ady) <= (anv_r * anv_r):
+                                            foods_meta[f, 0] = 0.0
+                                            foods_meta[f, 3] = 1.75
+                                            env_objects[25, 5] += 1.0
+                                            cracked_anvil = True
+                                            break
+                            if not cracked_anvil:
+                                continue
+                            f_kind = 0.0
+                            f_mult = 1.75
+
                         foods_active[f] = False
-                        stomach[0] = min(max_stomach, stomach[0] + food_yield)
-                
-                        # Respawn food in active donut area
-                        if rng_state is not None:
-                            respawn_angle = _xorshift64_uniform(rng_state) * (2.0 * math.pi)
-                            rx_r = 50.0 + (_xorshift64_uniform(rng_state) * max(1.0, (env_width / 2.0) - 100.0))
-                            ry_r = 50.0 + (_xorshift64_uniform(rng_state) * max(1.0, (env_height / 2.0) - 100.0))
-                            foods_x[f] = (env_width / 2.0) + math.cos(respawn_angle) * rx_r
-                            foods_y[f] = (env_height / 2.0) + math.sin(respawn_angle) * ry_r
+                        if f_kind > 0.5 and f_kind < 1.5 and env_objects is not None:
+                            # Toxic mimic berry: deceptive small immediate yield, NO DA reward burst,
+                            # enqueue 900-frame (15 s) delayed visceral malaise!
+                            stomach[0] = min(max_stomach, stomach[0] + (0.15 * food_yield))
+                            for tx_i in range(4):
+                                if env_objects[26 + tx_i, 2] < 0.5:
+                                    env_objects[26 + tx_i, 0] = 900.0
+                                    env_objects[26 + tx_i, 1] = 0.92
+                                    env_objects[26 + tx_i, 2] = 1.0
+                                    break
                         else:
-                            respawn_angle = random.uniform(0.0, 2.0 * math.pi)
-                            foods_x[f] = (env_width / 2.0) + math.cos(respawn_angle) * random.uniform(50.0, env_width / 2.0 - 50.0)
-                            foods_y[f] = (env_height / 2.0) + math.sin(respawn_angle) * random.uniform(50.0, env_height / 2.0 - 50.0)
-                        foods_active[f] = True
-                        meal_triggered = True
+                            stomach[0] = min(max_stomach, stomach[0] + (food_yield * f_mult))
+                            meal_triggered = True
+
+                        if foods_meta is not None and f_patch >= 0 and env_objects is not None:
+                            regen_f = env_objects[30, 5]
+                            foods_meta[f, 2] = regen_f if regen_f > 0.0 else 750.0
+                        else:
+                            # Respawn food in active donut area
+                            if rng_state is not None:
+                                respawn_angle = _xorshift64_uniform(rng_state) * (2.0 * math.pi)
+                                rx_r = 50.0 + (_xorshift64_uniform(rng_state) * max(1.0, (env_width / 2.0) - 100.0))
+                                ry_r = 50.0 + (_xorshift64_uniform(rng_state) * max(1.0, (env_height / 2.0) - 100.0))
+                                foods_x[f] = (env_width / 2.0) + math.cos(respawn_angle) * rx_r
+                                foods_y[f] = (env_height / 2.0) + math.sin(respawn_angle) * ry_r
+                            else:
+                                respawn_angle = random.uniform(0.0, 2.0 * math.pi)
+                                foods_x[f] = (env_width / 2.0) + math.cos(respawn_angle) * random.uniform(50.0, env_width / 2.0 - 50.0)
+                                foods_y[f] = (env_height / 2.0) + math.sin(respawn_angle) * random.uniform(50.0, env_height / 2.0 - 50.0)
+                            foods_active[f] = True
 
     # =======================================================
     # 6. MULTISENSORY OLFACTION, THERMAL & TACTILE PIPELINES
     # =======================================================
-    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, foods_x, foods_y, foods_active, food_sensor_nodes, food_sensor_angles, food_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived)
-    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, birds_x, birds_y, birds_active, bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived, raw_bird_odor)
-    calculate_olfactory_signals(worm_x[0], worm_y[0], worm_angle[0], head_radius, bots_x, bots_y, bots_active, bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii, p_smell_falloff, inputs, wind_x, wind_y, frames_lived)
+    calculate_olfactory_signals(
+        worm_x[0], worm_y[0], worm_angle[0], head_radius,
+        foods_x, foods_y, foods_active,
+        food_sensor_nodes, food_sensor_angles, food_sensor_radii,
+        p_smell_falloff, inputs, wind_x, wind_y, frames_lived,
+        None, foods_meta, sensor_meta, env_objects
+    )
+    calculate_olfactory_signals(
+        worm_x[0], worm_y[0], worm_angle[0], head_radius,
+        birds_x, birds_y, birds_active,
+        bird_sensor_nodes, bird_sensor_angles, bird_sensor_radii,
+        p_smell_falloff, inputs, wind_x, wind_y, frames_lived,
+        raw_bird_odor, None, None, env_objects
+    )
+    calculate_olfactory_signals(
+        worm_x[0], worm_y[0], worm_angle[0], head_radius,
+        bots_x, bots_y, bots_active,
+        bots_sensor_nodes, bots_sensor_angles, bots_sensor_radii,
+        p_smell_falloff, inputs, wind_x, wind_y, frames_lived,
+        None, None, None, env_objects
+    )
 
     ambient_temp = calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude)
-    effective_temp = ambient_temp
-    if ambient_temp < 20.0:
-        # Nocturnal thermoregulatory social huddling with nearby conspecific bots (<= 60 px)
-        huddle_score = 0.0
-        for hb_i in range(len(bots_x)):
-            if bots_active[hb_i]:
-                hdx = worm_x[0] - bots_x[hb_i]
-                hdy = worm_y[0] - bots_y[hb_i]
-                hdist_sq = (hdx * hdx) + (hdy * hdy)
-                if hdist_sq < 3600.0:
-                    huddle_score += (1.0 - (math.sqrt(hdist_sq) / 60.0))
-        if huddle_score > 0.0:
-            effective_temp = ambient_temp + ((20.0 - ambient_temp) * min(0.85, 0.55 * huddle_score))
-    calculate_thermal_sensors(effective_temp, inputs, hot_sensor_indices, cold_sensor_indices) 
+    has_spatial_thermal = False
+    if env_objects is not None:
+        for z_i in range(6):
+            if env_objects[z_i, 4] > 0.5:
+                has_spatial_thermal = True
+                break
+        if not has_spatial_thermal:
+            for r_i in range(6):
+                if env_objects[6 + r_i, 4] > 0.5:
+                    has_spatial_thermal = True
+                    break
+        if not has_spatial_thermal:
+            for b_i in range(3):
+                if env_objects[16 + b_i, 4] > 0.5:
+                    has_spatial_thermal = True
+                    break
+
+    if has_spatial_thermal and env_objects is not None and sensor_meta is not None:
+        body_temp_raw = local_temperature_at(worm_x[0], worm_y[0], ambient_temp, sun_intensity, sun_x, sun_y, env_objects)
+        body_temp = body_temp_raw
+        huddle_warmth = 0.0
+        if body_temp_raw < 20.0:
+            huddle_score = 0.0
+            for hb_i in range(len(bots_x)):
+                if bots_active[hb_i]:
+                    hdx = worm_x[0] - bots_x[hb_i]
+                    hdy = worm_y[0] - bots_y[hb_i]
+                    hdist_sq = (hdx * hdx) + (hdy * hdy)
+                    if hdist_sq < 3600.0:
+                        huddle_score += (1.0 - (math.sqrt(hdist_sq) / 60.0))
+            if huddle_score > 0.0:
+                huddle_warmth = (20.0 - body_temp_raw) * min(0.85, 0.55 * huddle_score)
+                body_temp = body_temp_raw + huddle_warmth
+        env_objects[25, 3] = body_temp
+
+        # Metabolic & tissue thermal stress penalties outside comfort envelope
+        if body_temp < 16.0:
+            stomach[0] = max(0.0, stomach[0] - (0.12 * (16.0 - body_temp)))
+            if body_temp < 4.0:
+                worm_health[0] = max(0.0, worm_health[0] - (0.15 * (4.0 - body_temp)))
+        elif body_temp > 33.0:
+            stomach[0] = max(0.0, stomach[0] - (0.12 * (body_temp - 33.0)))
+            if body_temp > 38.0:
+                worm_health[0] = max(0.0, worm_health[0] - (0.20 * (body_temp - 38.0)))
+
+        # Bilateral stereo thermoreceptors (TEMP_HOT_L/R, TEMP_COLD_L/R) including conspecific huddle warmth
+        n_hot = int(sensor_meta[15, 0])
+        n_cold = int(sensor_meta[15, 1])
+        for h_i in range(n_hot):
+            idx_h = int(sensor_meta[h_i, 0])
+            if 0 <= idx_h < len(inputs):
+                ang_h = worm_angle[0] + sensor_meta[h_i, 1]
+                rad_h = head_radius * sensor_meta[h_i, 2]
+                t_s = local_temperature_at(
+                    worm_x[0] + math.cos(ang_h) * rad_h,
+                    worm_y[0] + math.sin(ang_h) * rad_h,
+                    ambient_temp, sun_intensity, sun_x, sun_y, env_objects
+                ) + huddle_warmth
+                inputs[idx_h] = min(1.0, (t_s - 25.0) / 25.0) if t_s > 25.0 else 0.0
+        for c_i in range(n_cold):
+            idx_c = int(sensor_meta[2 + c_i, 0])
+            if 0 <= idx_c < len(inputs):
+                ang_c = worm_angle[0] + sensor_meta[2 + c_i, 1]
+                rad_c = head_radius * sensor_meta[2 + c_i, 2]
+                t_s = local_temperature_at(
+                    worm_x[0] + math.cos(ang_c) * rad_c,
+                    worm_y[0] + math.sin(ang_c) * rad_c,
+                    ambient_temp, sun_intensity, sun_x, sun_y, env_objects
+                ) + huddle_warmth
+                inputs[idx_c] = min(1.0, (20.0 - t_s) / 20.0) if t_s < 20.0 else 0.0
+    else:
+        effective_temp = ambient_temp
+        if ambient_temp < 20.0:
+            # Nocturnal thermoregulatory social huddling with nearby conspecific bots (<= 60 px)
+            huddle_score = 0.0
+            for hb_i in range(len(bots_x)):
+                if bots_active[hb_i]:
+                    hdx = worm_x[0] - bots_x[hb_i]
+                    hdy = worm_y[0] - bots_y[hb_i]
+                    hdist_sq = (hdx * hdx) + (hdy * hdy)
+                    if hdist_sq < 3600.0:
+                        huddle_score += (1.0 - (math.sqrt(hdist_sq) / 60.0))
+            if huddle_score > 0.0:
+                effective_temp = ambient_temp + ((20.0 - ambient_temp) * min(0.85, 0.55 * huddle_score))
+        if env_objects is not None:
+            env_objects[25, 3] = effective_temp
+        calculate_thermal_sensors(effective_temp, inputs, hot_sensor_indices, cold_sensor_indices)
 
     # Left Eye (64 nodes starting at index 0, looking 30 degrees left)
     calculate_retinotopic_vision(
@@ -8252,7 +8717,8 @@ def physics_step(
         env_width, env_height, inputs,
         sun_x, sun_y, sun_intensity,
         birds_state,
-        bots_x, bots_y, bots_active, 8.0
+        bots_x, bots_y, bots_active, 8.0,
+        env_objects, foods_meta
     )
 
     # Right Eye (64 nodes starting at index 256, looking 30 degrees right)
@@ -8263,7 +8729,8 @@ def physics_step(
         env_width, env_height, inputs,
         sun_x, sun_y, sun_intensity,
         birds_state,
-        bots_x, bots_y, bots_active, 8.0
+        bots_x, bots_y, bots_active, 8.0,
+        env_objects, foods_meta
     )
 
 
@@ -12190,7 +12657,7 @@ def brain_step(
             if allowed_node_mask[i_ol] and neuron_health[i_ol] > 0.0 and protected_nodes_mask[i_ol]:
                 d_ol = node_to_domain[i_ol]
                 if (not motor_domain_mask[d_ol]) and (not is_vis_domain[d_ol]) and (not is_intero_domain[d_ol]) and inputs[i_ol] > 0.15:
-                    cog_state[5, i_ol] = min(1.0, cog_state[5, i_ol] + (0.85 * acetylcholine[d_ol]))
+                    cog_state[5, i_ol] = min(1.0, cog_state[5, i_ol] + (0.85 * acetylcholine[d_ol] * inputs[i_ol]))
 
     # Endogenous NREM SO-Spindle-SWR Envelope-Hop Consolidation -> p_struct scaffold
     if is_nrem and has_cog_v12 and p_struct is not None:
@@ -13286,6 +13753,7 @@ def _cast_shadow_ray(
     active_bot_mask=np.uint64(0),
     active_food_mask=np.uint64(0),
     use_masks=False,
+    env_objects=None,
 ):
     """
     Casts a shadow ray from surface hit point (hx, hy, hz) toward the 3D sun along
@@ -13382,6 +13850,21 @@ def _cast_shadow_ray(
                             if d_sq <= food_rad_sq:
                                 return 0.35
 
+    # 5. Check Rock Obstacle Shadows (cool boulder shade = 0.25)
+    if env_objects is not None:
+        for r_i in range(6):
+            if env_objects[6 + r_i, 4] > 0.5 and not (ignore_type == 6 and ignore_idx == r_i):
+                obs_r = env_objects[6 + r_i, 2]
+                obs_cz = 0.45 * obs_r
+                dx = env_objects[6 + r_i, 0] - ox
+                dy = env_objects[6 + r_i, 1] - oy
+                dz = obs_cz - oz
+                t_ca = (dx * ls_x) + (dy * ls_y) + (dz * ls_z)
+                if 0.0 < t_ca < sun_dist:
+                    d_sq = (dx * dx + dy * dy + dz * dz) - (t_ca * t_ca)
+                    if d_sq <= (obs_r * obs_r):
+                        return 0.25
+
     return 1.0
 
 
@@ -13395,7 +13878,8 @@ def calculate_retinotopic_vision(
     inputs,
     sun_x=500.0, sun_y=400.0, sun_intensity=1.0,
     birds_state=None,
-    bots_x=None, bots_y=None, bots_active=None, bot_radius=8.0
+    bots_x=None, bots_y=None, bots_active=None, bot_radius=8.0,
+    env_objects=None, foods_meta=None
 ):
     """
     Casts a 3D grid of rays from the organism's eye to simulate retinotopic vision.
@@ -13555,6 +14039,53 @@ def calculate_retinotopic_vision(
     check_foods = (vis_food_mask != np.uint64(0)) or has_food_overflow
     check_birds = (vis_bird_mask != np.uint64(0)) or has_bird_overflow
     check_bots = (vis_bot_mask != np.uint64(0)) or has_bot_overflow
+
+    # Pre-cull Priority 4 Rock Obstacles (rows 6..11) and Carryable Pebbles (rows 19..24)
+    vis_obs_mask = np.uint64(0)
+    vis_peb_mask = np.uint64(0)
+    has_burrows = False
+    carried_peb = -1
+    if env_objects is not None:
+        carried_peb = int(env_objects[25, 0])
+        for r_i in range(6):
+            if env_objects[6 + r_i, 4] > 0.5:
+                obs_r = env_objects[6 + r_i, 2]
+                lz_o = (0.45 * obs_r) - camera_z
+                lx = env_objects[6 + r_i, 0] - worm_x
+                ly = env_objects[6 + r_i, 1] - worm_y
+                ef = (lx * fwd_x) + (ly * fwd_y)
+                er = (lx * right_x) + (ly * right_y)
+                abs_er = abs(er)
+                abs_eu = abs(lz_o)
+                if (ef + (half_width * abs_er) + (half_height * abs_eu)) > 0.0:
+                    dist = math.sqrt((lx * lx) + (ly * ly) + (lz_o * lz_o))
+                    r_eff = obs_r + (dist * half_pixel_tan) + 1e-4
+                    if (abs_er - (half_width * ef)) <= (r_eff * hw_norm) and (abs_eu - (half_height * ef)) <= (r_eff * hh_norm):
+                        vis_obs_mask |= (np.uint64(1) << np.uint64(r_i))
+        for p_i in range(6):
+            if p_i != carried_peb and env_objects[19 + p_i, 4] > 0.5:
+                peb_r = env_objects[19 + p_i, 2]
+                if peb_r <= 0.0:
+                    peb_r = 4.5
+                lz_p = peb_r - camera_z
+                lx = env_objects[19 + p_i, 0] - worm_x
+                ly = env_objects[19 + p_i, 1] - worm_y
+                ef = (lx * fwd_x) + (ly * fwd_y)
+                er = (lx * right_x) + (ly * right_y)
+                abs_er = abs(er)
+                abs_eu = abs(lz_p)
+                if (ef + (half_width * abs_er) + (half_height * abs_eu)) > 0.0:
+                    dist = math.sqrt((lx * lx) + (ly * ly) + (lz_p * lz_p))
+                    r_eff = peb_r + (dist * half_pixel_tan) + 1e-4
+                    if (abs_er - (half_width * ef)) <= (r_eff * hw_norm) and (abs_eu - (half_height * ef)) <= (r_eff * hh_norm):
+                        vis_peb_mask |= (np.uint64(1) << np.uint64(p_i))
+        for b_i in range(3):
+            if env_objects[16 + b_i, 4] > 0.5:
+                has_burrows = True
+                break
+    check_obs = (vis_obs_mask != np.uint64(0))
+    check_pebs = (vis_peb_mask != np.uint64(0))
+
     sky_intensity = 0.02 + (0.98 * sun_int)
     ambient_light = 0.04 + (0.26 * sun_int)
 
@@ -13869,6 +14400,70 @@ def calculate_retinotopic_vision(
                                         sub_cov = cov
                                         sub_t = t_ca
 
+            # --- F. ROCK OBSTACLE DOMES (hit_type = 6) ---
+            if env_objects is not None and check_obs:
+                for r_i in range(6):
+                    if ((vis_obs_mask >> np.uint64(r_i)) & np.uint64(1)) == np.uint64(0):
+                        continue
+                    obs_r = env_objects[6 + r_i, 2]
+                    obs_cz = 0.45 * obs_r
+                    obs_r_sq = obs_r * obs_r
+                    lx = env_objects[6 + r_i, 0] - worm_x
+                    ly = env_objects[6 + r_i, 1] - worm_y
+                    lz_o = obs_cz - camera_z
+                    t_ca = (lx * dir_x) + (ly * dir_y) + (lz_o * dir_z)
+                    if t_ca > 0.0:
+                        d_sq = (lx * lx + ly * ly + lz_o * lz_o) - (t_ca * t_ca)
+                        if d_sq <= obs_r_sq:
+                            t_hc = math.sqrt(max(0.0, obs_r_sq - d_sq))
+                            t_0 = t_ca - t_hc
+                            if 0.0 < t_0 < min_t:
+                                min_t = t_0
+                                hit_type = 6
+                                hit_idx = r_i
+                                center_x = env_objects[6 + r_i, 0]
+                                center_y = env_objects[6 + r_i, 1]
+                                center_z = obs_cz
+                                hit_inv_rad = 1.0 / max(1e-4, obs_r)
+
+            # --- G. CARRYABLE STONE PEBBLES (hit_type = 7) ---
+            if env_objects is not None and check_pebs:
+                for p_i in range(6):
+                    if ((vis_peb_mask >> np.uint64(p_i)) & np.uint64(1)) == np.uint64(0):
+                        continue
+                    peb_r = env_objects[19 + p_i, 2]
+                    if peb_r <= 0.0:
+                        peb_r = 4.5
+                    peb_r_sq = peb_r * peb_r
+                    lx = env_objects[19 + p_i, 0] - worm_x
+                    ly = env_objects[19 + p_i, 1] - worm_y
+                    lz_p = peb_r - camera_z
+                    t_ca = (lx * dir_x) + (ly * dir_y) + (lz_p * dir_z)
+                    if t_ca > 0.0:
+                        d_sq = (lx * lx + ly * ly + lz_p * lz_p) - (t_ca * t_ca)
+                        if d_sq <= peb_r_sq:
+                            t_hc = math.sqrt(max(0.0, peb_r_sq - d_sq))
+                            t_0 = t_ca - t_hc
+                            if 0.0 < t_0 < min_t:
+                                min_t = t_0
+                                hit_type = 7
+                                hit_idx = p_i
+                                center_x = env_objects[19 + p_i, 0]
+                                center_y = env_objects[19 + p_i, 1]
+                                center_z = peb_r
+                                hit_inv_rad = 1.0 / max(1e-4, peb_r)
+                        elif t_ca < wall_t and t_ca < min_t:
+                            r_cone = t_ca * half_pixel_tan
+                            r_sum = peb_r + r_cone
+                            if d_sq < (r_sum * r_sum):
+                                d_perp = math.sqrt(max(0.0, d_sq))
+                                edge_taper = max(0.0, 1.0 - ((d_perp - peb_r) / max(1e-4, r_cone)))
+                                cov = math.sqrt(min(1.0, (2.0 * peb_r) / max(peb_r, r_cone)) * edge_taper)
+                                if cov > sub_cov or (cov > 0.0 and t_ca < sub_t and cov >= sub_cov * 0.85):
+                                    sub_hit_type = 7
+                                    sub_cov = cov
+                                    sub_t = t_ca
+
             # 3. Compute Surface Normal, Solar Shadow Ray, and Reflected Luminance
             node_index = start_node_idx + ix + (iy * res_x)
             if node_index < 0 or node_index >= len(inputs):
@@ -13892,14 +14487,34 @@ def calculate_retinotopic_vision(
                 # Assign material reflectance (Albedo)
                 if hit_type == 1:
                     albedo = 0.25  # Uniform matte ground
+                    if env_objects is not None and has_burrows:
+                        for b_i in range(3):
+                            if env_objects[16 + b_i, 4] > 0.5:
+                                br = env_objects[16 + b_i, 2]
+                                bx_d = hx - env_objects[16 + b_i, 0]
+                                by_d = hy - env_objects[16 + b_i, 1]
+                                d2_b = (bx_d * bx_d) + (by_d * by_d)
+                                if d2_b < (br * br):
+                                    rim_r = 0.78 * br
+                                    albedo = 0.52 if d2_b >= (rim_r * rim_r) else 0.12
+                                    break
                 elif hit_type == 2:
                     albedo = 0.45  # Arena walls
                 elif hit_type == 3:
                     albedo = 0.95  # Bright food pellet
+                    if foods_meta is not None and 0 <= hit_idx < len(foods_meta):
+                        if foods_meta[hit_idx, 0] > 1.5:
+                            albedo = 0.80  # Hard-shelled nut (amber shell)
+                        elif foods_meta[hit_idx, 1] > 1.5:
+                            albedo = 0.88  # Chemotype B berry
                 elif hit_type == 4:
                     albedo = 0.30  # Avian predator
-                else:
+                elif hit_type == 5:
                     albedo = 0.60  # Peer bot organism
+                elif hit_type == 6:
+                    albedo = 0.38  # Solid rock obstacle boulder
+                else:
+                    albedo = 0.72  # Carryable stone pebble
 
                 # Vector from surface hit point to 3D Sun
                 sx_vec = sun_x - hx
@@ -13925,7 +14540,8 @@ def calculate_retinotopic_vision(
                             bots_x, bots_y, bots_active, bot_radius, bot_rad_sq,
                             hit_type, hit_idx,
                             bird_radius,
-                            active_bird_mask, active_bot_mask, active_food_mask, True
+                            active_bird_mask, active_bot_mask, active_food_mask, True,
+                            env_objects
                         )
                         direct_sun = 0.70 * sun_int * shadow_factor * ndotl
 
@@ -13942,6 +14558,9 @@ def calculate_retinotopic_vision(
                     # Overhead bird viewed from below: dark backlit silhouette against sky
                     sub_albedo = 0.30
                     sub_direct = 0.12 * sun_int
+                elif sub_hit_type == 7:
+                    sub_albedo = 0.72
+                    sub_direct = 0.48 * sun_int
                 else:
                     sub_albedo = 0.60
                     sub_direct = 0.45 * sun_int
@@ -14910,6 +15529,33 @@ class OrganismBlueprint:
         self.bots_sensor_nodes = np.array(bots_nodes, dtype=np.int32)
         self.bots_sensor_angles = np.array(bots_angles, dtype=np.float64)
         self.bots_sensor_radii = np.array(bots_radii, dtype=np.float64)
+
+        # Compact Priority 4 sensor morphology metadata: float64[(16, 4)]
+        # Rows 0..1: hot sensors [node_idx, angle_rad, radius_mult, 0.0]
+        # Rows 2..3: cold sensors [node_idx, angle_rad, radius_mult, 0.0]
+        # Rows 4..11: food sensors [node_idx, angle_rad, radius_mult, channel_id (1.0 or 2.0)]
+        # Row 15: [num_hot, num_cold, num_food, head_radius]
+        self.sensor_meta = np.zeros((16, 4), dtype=np.float64)
+        h_idx = 0
+        c_idx = 0
+        f_idx = 0
+        for s_name, config in sensors.items():
+            if s_name not in sensory:
+                continue
+            n_idx = sensory[s_name]
+            a_rad = math.radians(config.get("angle_deg", 0.0))
+            r_mult = float(config.get("radius_mult", 1.0))
+            if "TEMP_HOT" in s_name and h_idx < 2:
+                self.sensor_meta[h_idx] = (float(n_idx), a_rad, r_mult, 0.0)
+                h_idx += 1
+            elif "TEMP_COLD" in s_name and c_idx < 2:
+                self.sensor_meta[2 + c_idx] = (float(n_idx), a_rad, r_mult, 0.0)
+                c_idx += 1
+            elif "FOOD" in s_name and f_idx < 8:
+                ch_id = 2.0 if s_name.endswith("_2") else 1.0
+                self.sensor_meta[4 + f_idx] = (float(n_idx), a_rad, r_mult, ch_id)
+                f_idx += 1
+        self.sensor_meta[15] = (float(h_idx), float(c_idx), float(f_idx), float(self.head_radius))
 
         # Regional Resting Metabolic Weights (rho_r) for compartmental neuroenergetics:
         # 1.00: Motor / CPG / Brainstem / Purkinje / DCN / Renshaw
@@ -19480,7 +20126,40 @@ def run_main_visualizer():
             arena_rect = pygame.Rect(10, 10, int(env_blueprint.width - 20), int(env_blueprint.height - 20))
             pygame.draw.rect(sim_surface, (70, 70, 90), arena_rect, 4, border_radius=10)
 
-            # 2. Food Particles
+            # 1b. Priority 4 Ecological Features (Thermal zones, Burrows, Rocks, Pebbles)
+            eo = getattr(env, 'env_objects', None)
+            fm = getattr(env, 'foods_meta', None)
+            if eo is not None and eo.shape[0] >= 31:
+                # Thermal microclimates (rows 0..5)
+                for z_i in range(6):
+                    if eo[z_i, 4] > 0.5:
+                        zx, zy, zr, dc = int(eo[z_i, 0]), int(eo[z_i, 1]), max(4, int(eo[z_i, 2])), float(eo[z_i, 3])
+                        halo = pygame.Surface((zr * 2, zr * 2), pygame.SRCALPHA)
+                        col_rgb = (255, 110, 50) if dc > 0.0 else (65, 185, 255)
+                        pygame.draw.circle(halo, (*col_rgb, 28), (zr, zr), zr)
+                        pygame.draw.circle(halo, (*col_rgb, 60), (zr, zr), int(zr * 0.55))
+                        sim_surface.blit(halo, (zx - zr, zy - zr))
+                # Safe burrows (rows 16..18)
+                for b_i in range(3):
+                    if eo[16 + b_i, 4] > 0.5:
+                        bx, by, br = int(eo[16 + b_i, 0]), int(eo[16 + b_i, 1]), max(6, int(eo[16 + b_i, 2]))
+                        pygame.draw.circle(sim_surface, (118, 96, 72), (bx, by), br)
+                        pygame.draw.circle(sim_surface, (28, 22, 18), (bx, by), max(4, int(br * 0.78)))
+                # Solid rock obstacles (rows 6..11)
+                for r_i in range(6):
+                    if eo[6 + r_i, 4] > 0.5:
+                        rx, ry, rr = int(eo[6 + r_i, 0]), int(eo[6 + r_i, 1]), max(6, int(eo[6 + r_i, 2]))
+                        pygame.draw.circle(sim_surface, (95, 98, 108), (rx, ry), rr)
+                        pygame.draw.circle(sim_surface, (145, 150, 162), (rx - max(1, rr // 4), ry - max(1, rr // 4)), max(2, int(rr * 0.52)))
+                        pygame.draw.circle(sim_surface, (55, 58, 66), (rx, ry), rr, 2)
+                # Carryable stone pebbles (rows 19..24)
+                for p_i in range(6):
+                    if eo[19 + p_i, 4] > 0.5:
+                        px, py = int(eo[19 + p_i, 0]), int(eo[19 + p_i, 1])
+                        pygame.draw.circle(sim_surface, (195, 200, 212), (px, py), 5)
+                        pygame.draw.circle(sim_surface, (105, 110, 125), (px, py), 5, 1)
+
+            # 2. Food Particles (Berries, Morphs & Hard-Shelled Nuts)
             foods_y = getattr(env, 'foods_y', [env_blueprint.height / 2] * len(env.foods_x))
             worm_y = getattr(env, 'worm_y', [env_blueprint.height / 2])[0]
             worm_angle = getattr(env, 'worm_angle', [0.0])[0]
@@ -19489,7 +20168,15 @@ def run_main_visualizer():
                 if env.foods_active[i]:
                     fx = int(env.foods_x[i])
                     fy = int(foods_y[i])
-                    pygame.draw.circle(sim_surface, (100, 255, 100), (fx, fy), 5)
+                    if fm is not None and i < len(fm) and fm[i, 0] > 1.5:
+                        # Hard-shelled nut (amber shell)
+                        pygame.draw.circle(sim_surface, (220, 155, 55), (fx, fy), 6)
+                        pygame.draw.circle(sim_surface, (125, 80, 25), (fx, fy), 6, 1)
+                    elif fm is not None and i < len(fm) and fm[i, 1] > 1.5:
+                        # Chemotype B berry (teal-green tint)
+                        pygame.draw.circle(sim_surface, (80, 235, 185), (fx, fy), 5)
+                    else:
+                        pygame.draw.circle(sim_surface, (100, 255, 100), (fx, fy), 5)
                     #pygame.draw.circle(sim_surface, (50, 150, 50), (fx, fy), 12, 2)
 
             # 3. Incubating Eggs on Canvas
@@ -23974,7 +24661,10 @@ def fast_physics_step(
     scratch_db=None,
     brain_rng_state=None,
     p_struct=None,
-    cog_state=None
+    cog_state=None,
+    env_objects=None,
+    foods_meta=None,
+    sensor_meta=None
 ):
     if active_mask_buf is not None:
         active_mask = active_mask_buf
@@ -24003,7 +24693,8 @@ def fast_physics_step(
         bots_active, bots_x, bots_y, bots_health, bots_speed, bots_state,
         env_width, env_height, 
         p_bird_kill, p_bird_aware, speed_array, sun_intensity,
-        rng_state
+        rng_state,
+        env_objects
     )            
     
     step_bots(
@@ -24012,7 +24703,8 @@ def fast_physics_step(
         foods_x, foods_y, foods_active, 
         birds_x, birds_y, birds_active,
         env_width, env_height, ambient_temp, env_params[1],
-        rng_state
+        rng_state,
+        env_objects
     )
 
     p_embryo = physio_dna[18]
@@ -24043,7 +24735,8 @@ def fast_physics_step(
         tactile_sensor_nodes, tactile_sensor_angles, tactile_sensor_radii,
         bite_power, has_bite_actuator, physio_dna,
         wind_x, wind_y, rng_state,
-        food_yield, raw_bird_odor
+        food_yield, raw_bird_odor,
+        env_objects, foods_meta, sensor_meta, cb_state
     )
 
     # Kinematic forward-model validation (Realized displacement vs Command):
@@ -24144,6 +24837,26 @@ def fast_physics_step(
             inputs[idx_stomach_cramp] = min(1.0, (0.10 - stomach_ratio) / 0.08)
         else:
             inputs[idx_stomach_cramp] = 0.0
+
+    # 3b. Delayed Enterotoxin Queue (Priority 4 Toxic Mimic Berries -> 15 s delayed visceral CTA)
+    toxin_cramp_active = False
+    if env_objects is not None:
+        for tx_i in range(4):
+            if env_objects[26 + tx_i, 2] > 0.5:
+                env_objects[26 + tx_i, 0] -= 1.0
+                if env_objects[26 + tx_i, 0] <= 0.0:
+                    env_objects[26 + tx_i, 2] = 0.0
+                    env_objects[26 + tx_i, 0] = 0.0
+                    env_objects[25, 2] = 45.0
+        if env_objects[25, 2] > 0.0:
+            env_objects[25, 2] -= 1.0
+            toxin_cramp_active = True
+            if idx_stomach_cramp >= 0:
+                inputs[idx_stomach_cramp] = max(inputs[idx_stomach_cramp], 0.92)
+            stomach[0] = max(0.0, stomach[0] - ((0.85 * food_yield) / 45.0))
+            worm_health[0] = max(0.0, worm_health[0] - (12.0 / 45.0))
+            for d_tx in range(num_domains):
+                dopamine[d_tx] *= 0.90
         
     has_tactile_array = (len(tactile_sensor_nodes) > 0 and tactile_sensor_nodes[0] >= 0)
     if not has_tactile_array:
@@ -24158,11 +24871,11 @@ def fast_physics_step(
         inputs[idx_pain_r] = 1.0 if pain_r else 0.0
 
     if idx_lhb_lateral >= 0:
-        inputs[idx_lhb_lateral] = 0.0
+        inputs[idx_lhb_lateral] = 0.85 if toxin_cramp_active else 0.0
     if idx_lhb_medial >= 0:
         inputs[idx_lhb_medial] = 0.0
     if idx_lhb_lateral_r >= 0:
-        inputs[idx_lhb_lateral_r] = 0.0
+        inputs[idx_lhb_lateral_r] = 0.85 if toxin_cramp_active else 0.0
     if idx_lhb_medial_r >= 0:
         inputs[idx_lhb_medial_r] = 0.0
 
@@ -24634,7 +25347,10 @@ def run_amortized_headless_kernel(
     scratch_db=None,
     brain_rng_state=None,
     p_struct=None,
-    cog_state=None
+    cog_state=None,
+    env_objects=None,
+    foods_meta=None,
+    sensor_meta=None
 ):
     steps_executed = 0
     is_dead = False
@@ -24769,7 +25485,10 @@ def run_amortized_headless_kernel(
             scratch_db,
             brain_rng_state,
             p_struct,
-            cog_state
+            cog_state,
+            env_objects,
+            foods_meta,
+            sensor_meta
         )
 
         step_gain = food_yield if meal_triggered else 0.0
@@ -24885,21 +25604,46 @@ def run_amortized_headless_kernel(
                     eggs_laid_count += 1
                     break
 
-        # Incubating eggs countdown & predation
+        # Incubating eggs countdown, burrow shelter & stone-cairn pebble armor against predation
         num_birds = len(birds_active)
         for e_idx in range(len(eggs_active)):
             if eggs_active[e_idx]:
                 eggs_buffer[e_idx, 0] -= 1.0
                 e_x = eggs_buffer[e_idx, 1]
                 e_y = eggs_buffer[e_idx, 2]
-                for b in range(num_birds):
-                    if birds_active[b]:
-                        dx = birds_x[b] - e_x
-                        dy = birds_y[b] - e_y
-                        if (dx * dx + dy * dy) < 625.0:
-                            eggs_buffer[e_idx, 3] -= 2.0
-                            if eggs_buffer[e_idx, 3] <= 0.0:
+                in_b_egg = False
+                peb_mult = 1.0
+                if env_objects is not None:
+                    for b_i in range(3):
+                        if env_objects[16 + b_i, 4] > 0.5:
+                            br = env_objects[16 + b_i, 2]
+                            bdx = e_x - env_objects[16 + b_i, 0]
+                            bdy = e_y - env_objects[16 + b_i, 1]
+                            if (bdx * bdx + bdy * bdy) <= (br * br):
+                                in_b_egg = True
                                 break
+                    if not in_b_egg:
+                        carried_p = int(env_objects[25, 0])
+                        near_pebs = 0
+                        for p_i in range(6):
+                            if p_i != carried_p and env_objects[19 + p_i, 4] > 0.5:
+                                pdx = e_x - env_objects[19 + p_i, 0]
+                                pdy = e_y - env_objects[19 + p_i, 1]
+                                if (pdx * pdx + pdy * pdy) <= 1024.0:
+                                    near_pebs += 1
+                        if near_pebs == 1:
+                            peb_mult = 0.50
+                        elif near_pebs >= 2:
+                            peb_mult = 0.15
+                if not in_b_egg:
+                    for b in range(num_birds):
+                        if birds_active[b]:
+                            dx = birds_x[b] - e_x
+                            dy = birds_y[b] - e_y
+                            if (dx * dx + dy * dy) < 625.0:
+                                eggs_buffer[e_idx, 3] -= (2.0 * peb_mult)
+                                if eggs_buffer[e_idx, 3] <= 0.0:
+                                    break
                 if eggs_buffer[e_idx, 3] <= 0.0:
                     eggs_active[e_idx] = False
                 elif eggs_buffer[e_idx, 0] <= 0.0:
@@ -25199,6 +25943,16 @@ class WormEnvironment:
 
         self.headless_eggs_buffer = np.zeros((32, 4), dtype=np.float64)
         self.headless_eggs_active = np.zeros(32, dtype=np.bool_)
+
+        # Priority 4 Ecological Enrichment pre-allocated tables (zero @njit allocations)
+        self.env_objects = np.zeros((32, 6), dtype=np.float64)
+        self.env_objects[25, 0] = -1.0  # carried_pebble_idx
+        self.env_objects[25, 3] = 20.0  # body_temp_c
+        self.env_objects[30, 5] = 750.0 # patch_regen_frames
+        self.foods_meta = np.zeros((self.env.num_foods, 5), dtype=np.float64)
+        self.foods_meta[:, 3] = 1.0
+        self.foods_meta[:, 4] = -1.0
+        self._init_enriched_arena(None, active_tier)
 
         # Zero-Allocation Sparse & brain_step Scratch Buffers
         max_synapses = blueprint.num_neurons * blueprint.num_neurons
@@ -25544,8 +26298,170 @@ class WormEnvironment:
         self.egg_cooldown = int(p_emb + p_juv)
         self.headless_eggs_buffer.fill(0.0)
         self.headless_eggs_active.fill(False)
+        self._init_enriched_arena(det_rng, active_tier)
 
         return self
+
+    @property
+    def carried_pebble_idx(self):
+        return int(self.env_objects[25, 0])
+
+    @property
+    def life_toxic_morph(self):
+        return int(self.env_objects[25, 1])
+
+    @property
+    def body_temp_c(self):
+        return float(self.env_objects[25, 3])
+
+    @property
+    def in_burrow(self):
+        return bool(self.env_objects[25, 4] > 0.5)
+
+    @property
+    def nuts_cracked_count(self):
+        return int(self.env_objects[25, 5])
+
+    def _init_enriched_arena(self, det_rng, active_tier):
+        """Deterministically populates Priority 4 arena features for the active curriculum tier."""
+        eo = self.env_objects
+        fm = self.foods_meta
+        eo.fill(0.0)
+        eo[25, 0] = -1.0
+        eo[25, 3] = 20.0
+        eo[30, 5] = 750.0
+        fm.fill(0.0)
+        fm[:, 3] = 1.0
+        fm[:, 4] = -1.0
+
+        n_therm = min(6, int(getattr(active_tier, "num_thermal_zones", 0)))
+        n_rocks = min(6, int(getattr(active_tier, "num_rocks", 0)))
+        n_patches = min(4, int(getattr(active_tier, "num_food_patches", 0)))
+        n_burrows = min(3, int(getattr(active_tier, "num_burrows", 0)))
+        n_pebbles = min(6, int(getattr(active_tier, "num_pebbles", 0)))
+        tox_frac = float(getattr(active_tier, "toxic_food_fraction", 0.0))
+        nut_frac = float(getattr(active_tier, "hard_nut_fraction", 0.0))
+
+        eo[30, 0] = float(n_therm)
+        eo[30, 1] = float(n_rocks)
+        eo[30, 2] = float(n_patches)
+        eo[30, 3] = float(n_burrows)
+        eo[30, 4] = float(n_pebbles)
+
+        if n_therm == 0 and n_rocks == 0 and n_patches == 0 and n_burrows == 0 and n_pebbles == 0 and tox_frac <= 0.0 and nut_frac <= 0.0:
+            return
+
+        w = float(self.env.width)
+        h = float(self.env.height)
+        sx = float(self.spawn_x[0])
+        sy = float(self.spawn_y[0])
+        rad_bound = float(self.spawn_radius) if self.spawn_radius else min(w, h) * 0.44
+
+        def _u(lo, hi):
+            return float(det_rng.uniform(lo, hi)) if det_rng is not None else random.uniform(lo, hi)
+
+        def _sample_pt(min_spawn=75.0, min_wall=55.0, avoid=None, min_sep=65.0):
+            for _ in range(40):
+                ang = _u(0.0, 2.0 * math.pi)
+                r = _u(min_spawn, max(min_spawn + 10.0, rad_bound))
+                px = max(min_wall, min(w - min_wall, sx + math.cos(ang) * r))
+                py = max(min_wall, min(h - min_wall, sy + math.sin(ang) * r))
+                if math.hypot(px - sx, py - sy) < min_spawn:
+                    continue
+                ok = True
+                if avoid is not None:
+                    for ax, ay, sep in avoid:
+                        if math.hypot(px - ax, py - ay) < (sep + min_sep):
+                            ok = False
+                            break
+                if ok:
+                    return px, py
+            return max(min_wall, min(w - min_wall, sx + min_spawn + 10.0)), max(min_wall, min(h - min_wall, sy))
+
+        # 1. Thermal microclimates (rows 0..5)
+        for z_i in range(n_therm):
+            zx, zy = _sample_pt(min_spawn=80.0, min_wall=70.0)
+            zr = _u(95.0, 125.0)
+            if z_i == 2 and n_therm >= 3:
+                # Tier 5+ hydrothermal spring: warm oasis at night, scalding midday hazard
+                delta_c = 18.0
+            elif z_i % 2 == 0:
+                delta_c = 14.0
+            else:
+                delta_c = -14.0
+            eo[z_i] = (zx, zy, zr, delta_c, 1.0, 0.0)
+
+        placed_rocks = []
+        # 2. Solid rock obstacles (rows 6..11)
+        for r_i in range(n_rocks):
+            rx, ry = _sample_pt(min_spawn=75.0, min_wall=55.0, avoid=placed_rocks, min_sep=55.0)
+            rr = _u(18.0, 26.0)
+            eo[6 + r_i] = (rx, ry, rr, rr * 0.90, 1.0, 0.0)
+            placed_rocks.append((rx, ry, rr))
+
+        placed_patches = []
+        # 3. Regenerating food patches (rows 12..15)
+        for p_i in range(n_patches):
+            px, py = _sample_pt(min_spawn=65.0, min_wall=75.0, avoid=placed_rocks, min_sep=45.0)
+            pr = _u(52.0, 65.0)
+            eo[12 + p_i] = (px, py, pr, 0.0, 1.0, 0.0)
+            placed_patches.append((px, py, pr))
+
+        # 4. Safe burrows (rows 16..18): clear of food patches and rocks
+        burrow_avoid = placed_rocks + placed_patches
+        placed_burrows = []
+        for b_i in range(n_burrows):
+            bx, by = _sample_pt(min_spawn=70.0, min_wall=65.0, avoid=burrow_avoid, min_sep=45.0)
+            br = 28.0
+            eo[16 + b_i] = (bx, by, br, 0.0, 1.0, 0.0)
+            placed_burrows.append((bx, by, br))
+
+        # 5. Carryable stone pebbles (rows 19..24)
+        for peb_i in range(n_pebbles):
+            px, py = _sample_pt(min_spawn=45.0, min_wall=45.0, avoid=placed_rocks, min_sep=22.0)
+            eo[19 + peb_i] = (px, py, 4.5, 0.0, 1.0, 0.0)
+
+        # 6. Re-cluster foods into patches & assign randomized per-life toxic flavor morphs + hard nuts
+        num_f = len(self.foods_x)
+        if n_patches > 0 and num_f > 0:
+            for f in range(num_f):
+                p_idx = f % n_patches
+                px_c, py_c, pr_c = placed_patches[p_idx]
+                ang = _u(0.0, 2.0 * math.pi)
+                rr_f = _u(8.0, pr_c)
+                fx = max(20.0, min(w - 20.0, px_c + math.cos(ang) * rr_f))
+                fy = max(20.0, min(h - 20.0, py_c + math.sin(ang) * rr_f))
+                self.foods_x[f] = fx
+                self.foods_y[f] = fy
+                fm[f, 4] = float(p_idx)
+
+        if tox_frac > 0.0 and num_f > 0:
+            if det_rng is not None:
+                tox_morph = 1 if int(det_rng.integers(0, 2)) == 0 else 2
+            else:
+                tox_morph = 1 if random.randint(0, 1) == 0 else 2
+            safe_morph = 2 if tox_morph == 1 else 1
+            eo[25, 1] = float(tox_morph)
+            n_tox = max(1, int(round(num_f * tox_frac)))
+            n_nut = int(round(num_f * nut_frac)) if nut_frac > 0.0 else 0
+            for f in range(num_f):
+                if f < n_tox:
+                    fm[f, 0] = 1.0  # toxic mimic
+                    fm[f, 1] = float(tox_morph)
+                    fm[f, 3] = 0.15
+                elif f < (n_tox + n_nut):
+                    fm[f, 0] = 2.0  # uncracked hard-shelled nut
+                    fm[f, 1] = float(safe_morph)
+                    fm[f, 3] = 1.75
+                else:
+                    fm[f, 0] = 0.0  # nutritious berry
+                    fm[f, 1] = float(safe_morph)
+                    fm[f, 3] = 1.0
+        elif nut_frac > 0.0 and num_f > 0:
+            n_nut = max(1, int(round(num_f * nut_frac)))
+            for f in range(n_nut):
+                fm[f, 0] = 2.0
+                fm[f, 3] = 1.75
 
     def evaluate_life(self, diag_logger=None, max_frames=None):
         if max_frames is None:
@@ -25689,7 +26605,10 @@ class WormEnvironment:
                 self.brain_scratch_db,
                 self.brain_rng_state,
                 self.p_struct,
-                self.cog_state
+                self.cog_state,
+                self.env_objects,
+                self.foods_meta,
+                getattr(self.blueprint, "sensor_meta", None)
             )
 
             self.frames_lived += steps_done
@@ -25908,7 +26827,10 @@ class WormEnvironment:
             self.brain_scratch_db,
             self.brain_rng_state,
             self.p_struct,
-            self.cog_state
+            self.cog_state,
+            self.env_objects,
+            self.foods_meta,
+            getattr(self.blueprint, "sensor_meta", None)
         )
 
         step_gain = self.food_yield if meal_triggered else 0.0
@@ -26009,22 +26931,43 @@ class WormEnvironment:
             self.eggs.append(new_egg)
             self.eggs_laid_total += 1
 
-        # Update Incubating Eggs and Avian Predation
+        # Update Incubating Eggs, Burrow Shelter & Stone-Cairn Pebble Armor
         for egg in self.eggs:
             if egg.hatched or egg.destroyed:
                 continue
 
             egg.timer -= 1
 
+            in_b_egg = False
+            peb_mult = 1.0
+            for b_i in range(3):
+                if self.env_objects[16 + b_i, 4] > 0.5:
+                    br = self.env_objects[16 + b_i, 2]
+                    if math.hypot(egg.x - self.env_objects[16 + b_i, 0], egg.y - self.env_objects[16 + b_i, 1]) <= br:
+                        in_b_egg = True
+                        break
+            if not in_b_egg:
+                carried_p = int(self.env_objects[25, 0])
+                near_pebs = 0
+                for p_i in range(6):
+                    if p_i != carried_p and self.env_objects[19 + p_i, 4] > 0.5:
+                        if math.hypot(egg.x - self.env_objects[19 + p_i, 0], egg.y - self.env_objects[19 + p_i, 1]) <= 32.0:
+                            near_pebs += 1
+                if near_pebs == 1:
+                    peb_mult = 0.50
+                elif near_pebs >= 2:
+                    peb_mult = 0.15
+
             # Predators attack vulnerable, unattended nests
-            for b in range(self.env.num_birds):
-                if self.birds_active[b]:
-                    dist_to_egg = math.hypot(self.birds_x[b] - egg.x, self.birds_y[b] - egg.y)
-                    if dist_to_egg < 25.0:
-                        egg.health -= 2.0
-                        if egg.health <= 0.0:
-                            egg.destroyed = True
-                            break
+            if not in_b_egg:
+                for b in range(self.env.num_birds):
+                    if self.birds_active[b]:
+                        dist_to_egg = math.hypot(self.birds_x[b] - egg.x, self.birds_y[b] - egg.y)
+                        if dist_to_egg < 25.0:
+                            egg.health -= (2.0 * peb_mult)
+                            if egg.health <= 0.0:
+                                egg.destroyed = True
+                                break
 
             # Maturation & Hatching Event
             if egg.timer <= 0 and not egg.destroyed and not egg.hatched:

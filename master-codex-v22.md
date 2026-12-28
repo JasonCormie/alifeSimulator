@@ -915,3 +915,34 @@ Synthesizing four NotebookLM Deep Research reports (*Cerebellar Homeostasis and 
 * **`mPFC ↔ MD` Working Memory (`Gene 40`):** `GluN2B/STSP` recurrent state (`cog_state[3..4]`) persists through Zone 2 freezing (gated by associative `D2` No-Go) and flushes immediately on Zone 3 crisis (`pain_signal > 0.05` or `lc_state[0] > 3.0`).
 * **Opponent Valence, Delayed Visceral CTA (`Gene 41`) & `MesV` Grip Servo:** Rebound-gated `lhb_burst_now` (`refractory_timers <= 1.5` & `dopamine < 0.22`, excluding `10 Hz` tonic pacemaking) drives soft-bounded (`1.25`) one-shot aversive LTP onto `BLA_RSPO2 / STRIATUM_D2 / STRIATUM_TS` paired with `STRIATUM_D1` eCB-LTD. Novel ingestive bouts stamp `flavor_tag` (`cog_state[5]`, decay `0.99963`, scaled by `0.85 * ACh`) for `20 s` delayed `STOMACH_CRAMP` `elPBN-CGRP` CTA (`novel >> familiar`). `TRIGEMINAL_GRIP` (`b_type 26`, `MesV/Su5/Sup5Phox2b`) maintains moderate jaw-load latch (`cb_state[14]`) with `Su5` overload braking and immediate Zone 3 emergency drop.
 
+---
+
+## **Part 27: Priority 4 Progressive Ecological Enrichment (`core/curriculum.py`, `core/physics_engine.py`, `core/vision_engine.py`, `systems/simulator.py`)**
+
+To place genuine evolutionary selection pressure on `v12`'s spatial memory, stereo thermoreception, delayed visceral CTA, cerebellar forward model, and `MesV` trigeminal grip circuits without breaking `v12`'s zero-allocation `@njit` design or MMO backward compatibility (deferred to Priority 5), all ecological features live in compact fixed-size arrays (`OrganismBlueprint.sensor_meta` `float64[(16,4)]`, `WormEnvironment.env_objects` `float64[(32,6)]`, `WormEnvironment.foods_meta` `float64[(N_food,5)]`) with optional `=None` kernel parameters.
+
+### **27.1 Progressive Curriculum Staging (`T0 → T6`)**
+* **Tier 0:** Clean chemotaxis baseline (`0` zones, rocks, patches, toxins, burrows, pebbles).
+* **Tier 1 (`TEMP_HOT/COLD`, `SCN`):** `2` spatial thermal microclimates (`+14°C` geothermal vent, `-14°C` frost pocket) + bilateral stereo thermoreception.
+* **Tier 2 (`TOUCH/PAIN`, `CARD_CB`, `TRIGEMINAL_GRIP`):** `2` thermal zones, `3` solid rock obstacles (sliding collision, whisker touch, ramming pain, `0.22×` olfactory wake attenuation), `3` depleting/regenerating food patches (`750f` cooldown).
+* **Tier 3 (`EYE_L/R`, `V1`, `PFC_BG`, `3` birds):** `2` thermal zones, `4` rocks (3D raycast occluders `hit_type 6`, `0.25` shadow rays, `-5.5°C * sun_intensity` midday shade cooling), `4` patches.
+* **Tier 4 (`STOMACH_CRAMP`, `LHB_LATERAL`, `INSULA_PBN`, `4` birds):** Adds `0.24` delayed toxic mimic berries with **per-life randomized flavor morphs** (`life_toxic_morph ∈ {1, 2}`) and `2` safe burrows (bird-strike immunity, egg shelter, `22.5°C` thermal buffering).
+* **Tier 5 (`AMYGDALA`, `SMELL_BIRD`, `STRIATUM_TS`, `10` birds):** `3` thermal zones (adding `+18°C` hydrothermal spring: warm oasis at night, scalding midday hazard), `4` rocks, `4` patches, `0.28` toxic mimics, `2` burrows, `4` carryable pebbles, `0.16` hard-shelled nuts (`1.75× food_yield`).
+* **Tier 6 (`SMELL_BOTS`, `OXYTOCIN_PVN`, `5` bots, `10` birds):** `4` thermal zones (`2` warm/hot + `2` cold), `4` rocks, `4` patches, `0.28` toxic mimics, `2` burrows, `5` carryable pebbles, `0.20` hard-shelled nuts, plus conspecific bot boulder sliding.
+
+### **27.2 Randomized Delayed-CTA Mimics & Dual-Channel Olfaction**
+* Each life draws `life_toxic_morph ∈ {1, 2}` (`Chemotype A`: `OR1`-rich, `Chemotype B`: `OR2`-rich). `calculate_olfactory_signals` applies morph affinities (`1.0` vs `0.12`) and Hill + Weber-Fechner lateral contrast **separately** inside `OR1` and `OR2` channels.
+* `core/physiology_engine.py` stamps `flavor_tag` proportionally (`0.85 * ACh * inputs[i_ol]`) so ingestion selectively tags the active receptor channel.
+* Toxic mimics yield only `0.15 × food_yield` with **no** `meal_triggered` DA burst and enqueue a **`900`-frame (`15.0 s`) delayed enterotoxin timer** (`env_objects[26..29]`). Expiry triggers a `45`-frame visceral malaise bout driving `STOMACH_CRAMP = 0.92`, `idx_lhb_lateral = 0.85`, DA suppression, `-0.85 * food_yield` stomach drain, and `-12.0` HP loss.
+
+### **27.3 Dual-Use Carryable Pebbles (`MesV` Grip Servo `cb_state[14]`)**
+* Biting (`bite_power > 0.12`) a free pebble in the frontal mouth arc latches it (`carried_pebble_idx`, `cb_state[14] = 0.55`, `10%` carry drag). Zone 3 pain/predator crisis, sleep onset, or jaw relaxation (`bite_power < 0.04`) immediately drops the pebble.
+* **Nut Cracking (`1.75×` yield):** Carrying a pebble within `18 px` of an uncracked nut (`kind == 2.0`), OR biting/nudging an uncracked nut within `obs_r + 16.0` of a rock boulder anvil, cracks it into an edible kernel (`kind -> 0.0, yield_mult = 1.75`).
+* **Stone-Cairn Egg Armor:** Eggs inside a burrow take `0.0` bird damage; eggs outside burrows take **`0.50×`** damage with `1` nearby free pebble (`<= 32 px`) and **`0.15×`** damage with `2+` pebbles.
+
+### **27.4 Vision, Rendering & Psychophysics Isolation**
+* `core/vision_engine.py` adds rock domes (`hit_type 6`, albedo `0.38`, `0.25` shadow factor), free pebbles (`hit_type 7`, albedo `0.72`, skipping carried pebble), burrow ground contrast (rim `0.52` / pit `0.12`), and nut/morph albedos (`0.80` amber nut, `0.95` / `0.88` morph berries).
+* `runners/headed.py` renders translucent thermal halos, mineral-rimmed burrows, shaded boulders, pebbles, amber nuts, and morph-tinted berries.
+* `bench_cognition.py` isolates single-cue Assays 2–6 by clearing `env_objects`/`foods_meta`, evaluates the full enriched ecosystem in Assay 1 (bit-identical `evaluate_life_configurable`), and adds **Assay 7** (ecological enrichment probe).
+
+

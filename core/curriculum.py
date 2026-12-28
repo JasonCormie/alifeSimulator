@@ -23,6 +23,13 @@ class CurriculumTier:
         max_stomach=None,
         food_yield=None,
         egg_cost=None,
+        num_thermal_zones=0,
+        num_rocks=0,
+        num_food_patches=0,
+        toxic_food_fraction=0.0,
+        num_burrows=0,
+        num_pebbles=0,
+        hard_nut_fraction=0.0,
     ):
         self.tier_id = tier_id
         self.name = name
@@ -40,6 +47,13 @@ class CurriculumTier:
         self.max_stomach = float(max_stomach) if max_stomach is not None else None
         self.food_yield = float(food_yield) if food_yield is not None else None
         self.egg_cost = float(egg_cost) if egg_cost is not None else None
+        self.num_thermal_zones = int(num_thermal_zones)
+        self.num_rocks = int(num_rocks)
+        self.num_food_patches = int(num_food_patches)
+        self.toxic_food_fraction = float(toxic_food_fraction)
+        self.num_burrows = int(num_burrows)
+        self.num_pebbles = int(num_pebbles)
+        self.hard_nut_fraction = float(hard_nut_fraction)
         self.connectome_ratio_u = 1.0
         self.radius_ratio_r = 1.0
 
@@ -554,7 +568,8 @@ class Curriculum:
              + self._get_hidden_slice(["HIPP_LOOP"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
-            hero_threshold=21000
+            hero_threshold=21000,
+            num_thermal_zones=2
         )
     
         # Tier 2: Spatial Boundaries & Cerebellar Forward Model (Touch + Pain + Proprioception)
@@ -576,7 +591,10 @@ class Curriculum:
             spawn_predators=False,
             num_birds=0,
             hero_threshold=22000,
-            wind_strength=0.5
+            wind_strength=0.5,
+            num_thermal_zones=2,
+            num_rocks=3,
+            num_food_patches=3
         )
 
         # Tier 3: Retinotopic Vision & Avian Predators (Sight + Visual Cortex)
@@ -591,7 +609,10 @@ class Curriculum:
             spawn_predators=True,
             num_birds=3,
             hero_threshold=23500,
-            wind_strength=1.0
+            wind_strength=1.0,
+            num_thermal_zones=2,
+            num_rocks=4,
+            num_food_patches=4
         )
 
         # Tier 4: Metabolic Awareness & Epithalamic Omission RPE (Hunger, Satiety & Lateral Habenula LHbL)
@@ -613,7 +634,12 @@ class Curriculum:
             spawn_predators=True,
             num_birds=4,
             hero_threshold=25000,
-            wind_strength=1.0
+            wind_strength=1.0,
+            num_thermal_zones=2,
+            num_rocks=4,
+            num_food_patches=4,
+            toxic_food_fraction=0.24,
+            num_burrows=2
         )
         
         # Tier 5: Dynamic Threats, Amygdala Fear & Medial Habenular Stress Gating (LHbM -> DRN)
@@ -637,7 +663,14 @@ class Curriculum:
             spawn_predators=True,
             num_birds=10,
             hero_threshold=30000,
-            wind_strength=1.0
+            wind_strength=1.0,
+            num_thermal_zones=3,
+            num_rocks=4,
+            num_food_patches=4,
+            toxic_food_fraction=0.28,
+            num_burrows=2,
+            num_pebbles=4,
+            hard_nut_fraction=0.16
         )
 		
         # Tier 6: Proto-Social Ecosystem
@@ -661,7 +694,14 @@ class Curriculum:
             spawn_predators=True,
             num_birds=10,
             hero_threshold=40000,
-            wind_strength=1.0
+            wind_strength=1.0,
+            num_thermal_zones=4,
+            num_rocks=4,
+            num_food_patches=4,
+            toxic_food_fraction=0.28,
+            num_burrows=2,
+            num_pebbles=5,
+            hard_nut_fraction=0.20
         )
 
     def get_tier(self, tier_id):
