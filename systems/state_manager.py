@@ -411,9 +411,11 @@ def _extract_dot_gen(nid):
 
 
 def _dot_execution_phase(nid):
-    """Sub-generation ordering: normal events (0) -> Tournament (1) -> post-Tournament winner/reseed (2)."""
+    """Sub-generation ordering: normal events (0) -> Tournament (1) -> post-Tournament winner/reseed (2) -> Heroic Winner (3)."""
     if not nid:
         return 0
+    if nid.startswith("hero_"):
+        return 3
     if nid.startswith(("doom_reseed_", "doom_winner_")):
         return 2
     if nid.startswith("doom_"):
@@ -517,11 +519,11 @@ def _write_lineage_dot(tier_dot_file, nodes, edges, islands=None):
             f.write('        <TR>\n')
             f.write('          <TD BGCOLOR="white">Box: Asexual (micro/std/macro)</TD>\n')
             f.write('          <TD BGCOLOR="lightyellow">Double Gold Border: Vault Peak (Strict Up)</TD>\n')
-            f.write('          <TD BGCOLOR="#e8edf2">Double Slate Border: Vault Dethrone (H2H)</TD>\n')
+            f.write('          <TD BGCOLOR="gold"><B>Gold Double-Oct: Heroic Winner</B></TD>\n')
             f.write('          <TD BGCOLOR="lightcoral">Red: Stagnation Rollback</TD>\n')
             f.write('        </TR>\n')
             f.write('        <TR>\n')
-            f.write('          <TD COLSPAN="4" BGCOLOR="white"><FONT COLOR="dodgerblue3">--&gt; sex</FONT> | <FONT COLOR="darkmagenta">--&gt; graft</FONT> | <FONT COLOR="indigo">=&gt; winner</FONT> | <FONT COLOR="darkorange3">=&gt; repop</FONT></TD>\n')
+            f.write('          <TD COLSPAN="4" BGCOLOR="white"><FONT COLOR="dodgerblue3">--&gt; sex</FONT> | <FONT COLOR="darkmagenta">--&gt; graft</FONT> | <FONT COLOR="indigo">=&gt; winner</FONT> | <FONT COLOR="darkorange3">=&gt; repop</FONT> | <FONT COLOR="darkgoldenrod4"><B>=&gt; HEROIC WINNER</B></FONT></TD>\n')
             f.write('        </TR>\n')
             f.write('      </TABLE>\n')
             f.write('    >];\n')
@@ -699,6 +701,7 @@ def save_and_log_state(
     dethrone_streak=0,
     last_benchmark_gen=0,
     hof_archive=None,
+    vault_node_id=None,
 ):
     """
     Saves the DNA, the visual Graphviz tree, and full session memory atomically.
@@ -748,6 +751,8 @@ def save_and_log_state(
         state['island_wave_idx'] = int(island_wave_idx)
     if hof_archive is not None:
         state['hof_archive'] = list(hof_archive)[:12]
+    if vault_node_id is not None:
+        state['vault_node_id'] = str(vault_node_id)
 
     state_tmp_file = f"{tier_state_file}.tmp"
     with open(state_tmp_file, "wb") as f:
@@ -899,6 +904,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
     dethrone_streak = 0
     last_benchmark_gen = 0
     hof_archive = []
+    vault_node_id = None
     if seed is None:
         seed = getattr(curriculum, 'seed', getattr(blueprint, 'topology_seed', getattr(blueprint, 'seed', None)))
 
@@ -941,6 +947,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             islands = _upgrade_islands(raw_islands, blueprint, len(expected_dna))
             island_wave_idx = int(state.get('island_wave_idx', 0))
         hof_archive = _upgrade_hof_archive(state.get('hof_archive', []), blueprint, len(expected_dna))
+        vault_node_id = state.get('vault_node_id', None)
 
         # 3. Restore modern vs. legacy state, guarding against unearned inherited hurdles in .npz
         has_modern_ceiling = ('absolute_ceiling_score' in state and state['absolute_ceiling_score'] is not None)
@@ -1107,6 +1114,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             'dethrone_streak': dethrone_streak,
             'last_benchmark_gen': last_benchmark_gen,
             'hof_archive': hof_archive,
+            'vault_node_id': vault_node_id,
         }
 
     return (

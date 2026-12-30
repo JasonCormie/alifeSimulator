@@ -321,6 +321,7 @@ def save_wrapper(state):
         dethrone_streak=state.get('dethrone_streak', 0),
         last_benchmark_gen=state.get('last_benchmark_gen', 0),
         hof_archive=state.get('hof_archive'),
+        vault_node_id=state.get('vault_node_id'),
     )
     if state.get('event_op') in ('val_init', 'val_periodic'):
         return

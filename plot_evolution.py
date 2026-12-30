@@ -96,6 +96,7 @@ def _parse_lineage_dot(dot_file):
     tournaments = []    # list of (gen, winner, target)
     peaks = []          # list of (gen, isl_id, score, op)
     dethrones = []      # list of (gen, isl_id, score, op)
+    hero_winner = None  # optional (gen, score)
     seed_gens = []
 
     with open(dot_file, "r") as f:
@@ -110,6 +111,11 @@ def _parse_lineage_dot(dot_file):
             if not m_g:
                 continue
             gen = int(m_g.group(1))
+
+            if nid.startswith("hero_"):
+                m_sc_h = _SCORE_RE.search(line)
+                hero_winner = (gen, int(m_sc_h.group(1)) if m_sc_h else 0)
+                continue
 
             if re.match(r'^i\d+_seed_', nid):
                 seed_gens.append(gen)
@@ -188,6 +194,7 @@ def _parse_lineage_dot(dot_file):
         "tournaments": tournaments,
         "peaks": peaks,
         "dethrones": dethrones,
+        "hero_winner": hero_winner,
     }
 
 

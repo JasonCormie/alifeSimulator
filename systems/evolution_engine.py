@@ -413,6 +413,108 @@ class UniversalEvolutionEngine:
         suffix = role.split('_', 1)[1].upper() if '_' in role else role.upper()
         return f"I{idx}:BR_{suffix}"
 
+    @staticmethod
+    def _extract_existing_dot_nids(dot_nodes):
+        nids = []
+        nid_re = re.compile(r'^\s*"([^"]+)"')
+        for line in (dot_nodes or []):
+            m = nid_re.match(line)
+            if m:
+                nids.append(m.group(1))
+        return nids
+
+    @classmethod
+    def _origin_label_from_nid(cls, src_nid, islands=None):
+        if not src_nid:
+            return "Vault"
+        m_isl = re.search(r'(?:^i|_i)(\d+)_', str(src_nid))
+        if m_isl and isinstance(islands, list):
+            idx = int(m_isl.group(1))
+            for isl in islands:
+                if int(isl.get('id', -1)) == idx:
+                    return cls._island_tag(isl)
+            return f"I{idx}"
+        if m_isl:
+            return f"I{m_isl.group(1)}"
+        if str(src_nid).startswith("elite_"):
+            return "I0:ELITE"
+        if str(src_nid).startswith("waste_"):
+            return "WASTE"
+        return "Vault"
+
+    def _resolve_vault_node_id(
+        self, absolute_best_dna, absolute_ceiling_score,
+        islands, hof_archive, dot_nodes, current_node_id,
+        tracked_vault_nid=None,
+    ):
+        existing = set(self._extract_existing_dot_nids(dot_nodes))
+        if tracked_vault_nid and str(tracked_vault_nid) in existing:
+            return str(tracked_vault_nid)
+
+        if isinstance(absolute_best_dna, np.ndarray):
+            for entry in reversed(hof_archive or []):
+                e_nid = str(entry.get('node_id', ''))
+                e_dna = entry.get('dna', None)
+                if e_nid in existing and isinstance(e_dna, np.ndarray) and np.array_equal(e_dna, absolute_best_dna):
+                    return e_nid
+            for isl in (islands or []):
+                i_nid = str(isl.get('node_id', ''))
+                if i_nid in existing:
+                    if isinstance(isl.get('dna'), np.ndarray) and np.array_equal(isl['dna'], absolute_best_dna):
+                        return i_nid
+                    if isinstance(isl.get('anchor_dna'), np.ndarray) and np.array_equal(isl['anchor_dna'], absolute_best_dna):
+                        return i_nid
+                for se in reversed(isl.get('ancestry_stack') or []):
+                    if len(se) >= 2 and str(se[1]) in existing and isinstance(se[0], np.ndarray) and np.array_equal(se[0], absolute_best_dna):
+                        return str(se[1])
+
+        nid_re = re.compile(r'^\s*"([^"]+)"')
+        score_re = re.compile(r'Score (\d+)')
+        ceil_int = int(absolute_ceiling_score or 0)
+        latest_peak_nid = None
+        for line in reversed(dot_nodes or []):
+            m = nid_re.match(line)
+            if not m:
+                continue
+            nid = m.group(1)
+            if nid.startswith("hero_"):
+                continue
+            is_vault_milestone = ("PEAK " in line) or ("peripheries=2" in line) or nid.startswith("doom_winner_")
+            if is_vault_milestone:
+                if latest_peak_nid is None:
+                    latest_peak_nid = nid
+                m_sc = score_re.search(line)
+                if ceil_int > 0 and m_sc and int(m_sc.group(1)) == ceil_int:
+                    return nid
+        if latest_peak_nid is not None:
+            return latest_peak_nid
+
+        if islands and str(islands[0].get('node_id', '')) in existing:
+            return str(islands[0]['node_id'])
+        if current_node_id and str(current_node_id) in existing:
+            return str(current_node_id)
+        return None
+
+    def _emit_heroic_winner_dot(
+        self, generation, absolute_ceiling_score, src_nid,
+        dot_nodes, dot_edges, islands=None,
+    ):
+        existing = self._extract_existing_dot_nids(dot_nodes)
+        for nid in existing:
+            if nid.startswith("hero_"):
+                return nid
+        hero_nid = f"hero_{int(generation)}"
+        origin_lbl = self._origin_label_from_nid(src_nid, islands=islands)
+        hurdle_str = f"\\n(Hero Hurdle {int(self.hero_threshold)})" if self.hero_threshold else ""
+        dot_nodes.append(
+            f'"{hero_nid}" [shape=doubleoctagon, label="HEROIC WINNER\\nVault Champion ({origin_lbl})\\nGen {int(generation)} | Score {int(absolute_ceiling_score or 0)}{hurdle_str}", fillcolor="gold", fontcolor="black", color="darkgoldenrod4", peripheries=2, penwidth=3.0];'
+        )
+        if src_nid and str(src_nid) in set(existing):
+            dot_edges.append(
+                f'"{src_nid}" -> "{hero_nid}" [label="HEROIC WINNER", style=bold, color="darkgoldenrod4", fontcolor="darkgoldenrod4", penwidth=2.8];'
+            )
+        return hero_nid
+
     def _init_or_restore_islands(
         self, state, generation, best_dna, absolute_best_dna, absolute_ceiling_score,
         local_target_score, best_score, local_stagnation_counter, current_rollback_count,
@@ -989,6 +1091,10 @@ class UniversalEvolutionEngine:
                     force_vault_overwrite=vault_broken,
                     event_island=island,
                     event_op=("vault_break" if vault_broken else winner_tag),
+                    vault_dna=absolute_best_dna,
+                    ceiling_score=absolute_ceiling_score,
+                    doom_val=doom_counter,
+                    vault_nid=(island['node_id'] if vault_broken else None),
                 )
                 island['lineage_total'], island['lineage_count'] = 0.0, 0
         else:
@@ -1071,6 +1177,10 @@ class UniversalEvolutionEngine:
                                 force_vault_overwrite=True,
                                 event_island=island,
                                 event_op="vault_break",
+                                vault_dna=absolute_best_dna,
+                                ceiling_score=absolute_ceiling_score,
+                                doom_val=doom_counter,
+                                vault_nid=island['node_id'],
                             )
                 elif anc0_mean > 0.0 and cur_mean < (0.88 * anc0_mean) and a_t < -2.0:
                     reseeded = self._call_mutate(ref_i0_anc, scale="standard", supports_scale=mutate_supports_scale)
@@ -1143,8 +1253,23 @@ class UniversalEvolutionEngine:
             _isl.setdefault('peak_target_since_rollback', int(_isl.get('local_target_score', 0)))
             _isl.setdefault('drift_steps_since_anchor', 0)
         vault_ref_est = [int(absolute_ceiling_score or 0)]
+        vault_node_id = [
+            self._resolve_vault_node_id(
+                absolute_best_dna, absolute_ceiling_score,
+                islands, hof_archive, dot_nodes, current_node_id,
+                tracked_vault_nid=state.get('vault_node_id'),
+            )
+        ]
 
-        def persist_island_state(batch_best=None, force_vault_overwrite=False, event_island=None, event_op=None):
+        def persist_island_state(
+            batch_best=None, force_vault_overwrite=False, event_island=None, event_op=None,
+            vault_dna=None, ceiling_score=None, doom_val=None, vault_nid=None,
+        ):
+            if vault_nid is not None:
+                vault_node_id[0] = str(vault_nid)
+            eff_vault_dna = vault_dna if vault_dna is not None else absolute_best_dna
+            eff_ceiling = ceiling_score if ceiling_score is not None else absolute_ceiling_score
+            eff_doom = doom_val if doom_val is not None else doom_counter
             elite = islands[0]
             ev_isl = event_island if event_island is not None else elite
             ev_avg = int(ev_isl['lineage_total'] / ev_isl['lineage_count']) if ev_isl['lineage_count'] > 0 else 0
@@ -1160,9 +1285,9 @@ class UniversalEvolutionEngine:
                 'best_dna': elite['dna'],
                 'lineage_total': elite['lineage_total'],
                 'lineage_count': elite['lineage_count'],
-                'absolute_best_dna': absolute_best_dna,
-                'absolute_ceiling_score': absolute_ceiling_score,
-                'doom_counter': doom_counter,
+                'absolute_best_dna': eff_vault_dna,
+                'absolute_ceiling_score': eff_ceiling,
+                'doom_counter': eff_doom,
                 'rollback_count': elite['rollback_count'],
                 'lineage_age': elite['age'],
                 'islands': islands,
@@ -1175,6 +1300,7 @@ class UniversalEvolutionEngine:
                 'event_lineage_avg': ev_avg,
                 'event_op': str(event_op or 'save'),
                 'hof_archive': hof_archive,
+                'vault_node_id': vault_node_id[0],
             }
             if batch_best is not None:
                 payload['batch_best_score'] = batch_best
@@ -1328,6 +1454,8 @@ class UniversalEvolutionEngine:
                             node_color = "lightgreen"
                         elif isl['role'] == 'branch_a':
                             node_color = "lightskyblue"
+                        elif isl['role'] == 'wasteland':
+                            node_color = "plum"
                         else:
                             node_color = "khaki"
                         dot_nodes.append(
@@ -1345,6 +1473,8 @@ class UniversalEvolutionEngine:
                                 f'"{mate_node}" -> "{new_node_id}" [label="sex", style=dashed, color="dodgerblue3", fontcolor="dodgerblue3", penwidth=1.8, constraint=false];'
                             )
                     isl['node_id'] = new_node_id
+                    if vault_ev:
+                        vault_node_id[0] = new_node_id
 
                     istack = isl['ancestry_stack']
                     last_milestone_target = istack[-1][3] if len(istack) > 0 else None
@@ -1710,6 +1840,8 @@ class UniversalEvolutionEngine:
                                     f'"{best_child_mate_node}" -> "{w_node_id}" [label="sex", style=dashed, color="dodgerblue3", fontcolor="dodgerblue3", penwidth=1.8, constraint=false];'
                                 )
                             island['node_id'] = w_node_id
+                            if vault_event:
+                                vault_node_id[0] = w_node_id
 
                         print(
                             f"Gen {generation} [{tag}] | ☢️ STEPPING STONE ({best_child_tag}): "
@@ -2473,8 +2605,20 @@ class UniversalEvolutionEngine:
                 # =========================================================
                 if doom_counter > self.max_doom_patience:
                     if self.hero_threshold and absolute_ceiling_score >= self.hero_threshold:
+                        hero_src_nid = self._resolve_vault_node_id(
+                            absolute_best_dna, absolute_ceiling_score,
+                            islands, hof_archive, dot_nodes, current_node_id,
+                            tracked_vault_nid=vault_node_id[0],
+                        )
+                        self._emit_heroic_winner_dot(
+                            generation, absolute_ceiling_score, hero_src_nid,
+                            dot_nodes, dot_edges, islands=islands,
+                        )
                         print("\n🌟 HERO INSTANTIATED! Saving final state and gracefully powering down cluster...")
-                        persist_island_state()
+                        persist_island_state(
+                            batch_best=int(absolute_ceiling_score),
+                            event_op="hero_winner",
+                        )
                         pool.shutdown(wait=False, cancel_futures=True)
                         sys.exit(0)
 
@@ -2663,6 +2807,8 @@ class UniversalEvolutionEngine:
                         f'"{doom_node_id}" -> "{winner_anchor_id}" [label="winner -> I0", style=bold, color="indigo", fontcolor="indigo", penwidth=2.2];'
                     )
                     elite['node_id'] = winner_anchor_id
+                    if vault_replaced or winner_cid == -1:
+                        vault_node_id[0] = winner_anchor_id
                     elite['ancestry_stack'].clear()
                     elite['ancestry_stack'].append((
                         elite['dna'].copy(), winner_anchor_id, 0.0, int(recalibrated_target), int(recalibrated_target), 0
@@ -2828,6 +2974,11 @@ class UniversalEvolutionEngine:
                                             absolute_best_dna = best_cand_isl['dna'].copy()
                                             absolute_ceiling_score = int(new_r_ceil)
                                             vault_rescued = True
+                                            prev_r_avg = best_cand_isl['lineage_total'] / best_cand_isl['lineage_count'] if best_cand_isl['lineage_count'] > 0 else 0.0
+                                            _emit_core_milestone_dot(
+                                                best_cand_isl, int(r_info_2['cand_tm']), "vault_rescue", None,
+                                                True, False, 0.0, prev_r_avg
+                                            )
                                             self._update_hof_archive(hof_archive, absolute_best_dna, best_cand_isl['node_id'], int(r_info_2['cand_tm']), generation)
                                             print(
                                                 f"Gen {generation} | 🚑 [VAULT RESCUE 2-STAGE] Promoted [{self._island_tag(best_cand_isl)}] into Vault! "
@@ -2839,6 +2990,11 @@ class UniversalEvolutionEngine:
                                         absolute_ceiling_score = max(int(round(old_ceil * 0.97)), int(g_tms[1])) if old_ceil > 0 else int(g_tms[1])
                                         vault_ref_est[0] = int(g_tms[1])
                                         vault_rescued = True
+                                        prev_r_avg = best_cand_isl['lineage_total'] / best_cand_isl['lineage_count'] if best_cand_isl['lineage_count'] > 0 else 0.0
+                                        _emit_core_milestone_dot(
+                                            best_cand_isl, int(g_tms[1]), "vault_rescue", None,
+                                            True, False, 0.0, prev_r_avg
+                                        )
                                         self._update_hof_archive(hof_archive, absolute_best_dna, best_cand_isl['node_id'], int(g_tms[1]), generation)
                                         panel_lbl = f"Guard-{len(rescue_seeds)}" if self.vault_guard_seeds is not None else f"Fresh-{len(rescue_seeds)}"
                                         print(
@@ -3507,8 +3663,17 @@ class UniversalEvolutionEngine:
                     # EVENT A: LINEAGE DOOMED
                     if doom_counter > self.max_doom_patience:       
                         if self.hero_threshold and absolute_ceiling_score >= self.hero_threshold:
+                            hero_src_single = self._resolve_vault_node_id(
+                                absolute_best_dna, absolute_ceiling_score,
+                                None, None, dot_nodes, current_node_id,
+                                tracked_vault_nid=state.get('vault_node_id'),
+                            )
+                            self._emit_heroic_winner_dot(
+                                generation, absolute_ceiling_score, hero_src_single,
+                                dot_nodes, dot_edges, islands=None,
+                            )
                             print("\n🌟 HERO INSTANTIATED! Saving final state and gracefully powering down cluster...")
-                            persist_state()
+                            persist_state(batch_best=int(absolute_ceiling_score))
                             pool.shutdown(wait=False, cancel_futures=True)
                             sys.exit(0)
                             
