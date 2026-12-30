@@ -675,6 +675,93 @@ def _write_lineage_dot(tier_dot_file, nodes, edges, islands=None):
     os.replace(dot_tmp_file, tier_dot_file)
 
 
+def _pack_sparse_dna(dna):
+    """Losslessly compresses a dense 1D DNA numpy array into sparse (int32 idx, float64 val)."""
+    if not isinstance(dna, np.ndarray) or dna.ndim != 1:
+        return dna
+    nz_idx = np.flatnonzero(dna).astype(np.int32)
+    return {
+        '__sparse_dna__': True,
+        'length': int(len(dna)),
+        'dtype': str(dna.dtype),
+        'idx': nz_idx,
+        'val': np.ascontiguousarray(dna[nz_idx]),
+    }
+
+
+def _unpack_sparse_dna(obj):
+    """Restores a sparse-encoded DNA dict back to an exact dense 1D numpy array (passes legacy dense through)."""
+    if isinstance(obj, dict) and obj.get('__sparse_dna__', False):
+        length = int(obj['length'])
+        dtype = np.dtype(obj.get('dtype', 'float64'))
+        dense = np.zeros(length, dtype=dtype)
+        idx = obj['idx']
+        if len(idx) > 0:
+            dense[idx] = obj['val']
+        return dense
+    return obj
+
+
+def _pack_stack_sparse(stack):
+    """Returns a new list with entry[0] sparse-packed without mutating caller objects."""
+    packed = []
+    for entry in stack:
+        if entry is None:
+            continue
+        packed.append((_pack_sparse_dna(entry[0]),) + tuple(entry[1:]))
+    return packed
+
+
+def _pack_islands_sparse(islands):
+    """Returns shallow-copied island dicts with DNA arrays sparse-packed without mutating caller state."""
+    packed_islands = []
+    for isl in islands:
+        if not isinstance(isl, dict):
+            packed_islands.append(isl)
+            continue
+        isl_copy = dict(isl)
+        if 'dna' in isl_copy:
+            isl_copy['dna'] = _pack_sparse_dna(isl_copy['dna'])
+        if 'anchor_dna' in isl_copy:
+            isl_copy['anchor_dna'] = _pack_sparse_dna(isl_copy['anchor_dna'])
+        if isinstance(isl_copy.get('ancestry_stack', None), list):
+            isl_copy['ancestry_stack'] = _pack_stack_sparse(isl_copy['ancestry_stack'])
+        packed_islands.append(isl_copy)
+    return packed_islands
+
+
+def _pack_hof_sparse(hof_archive):
+    """Returns shallow-copied Hall-of-Fame entries with DNA sparse-packed without mutating caller state."""
+    packed = []
+    for entry in hof_archive:
+        if isinstance(entry, dict) and 'dna' in entry:
+            e_copy = dict(entry)
+            e_copy['dna'] = _pack_sparse_dna(entry['dna'])
+            packed.append(e_copy)
+        else:
+            packed.append(entry)
+    return packed
+
+
+def _stacks_match(stack_a, stack_b):
+    """Fast structural equality check to avoid duplicating islands[0]['ancestry_stack'] at top-level."""
+    if stack_a is stack_b:
+        return True
+    if not isinstance(stack_a, list) or not isinstance(stack_b, list) or len(stack_a) != len(stack_b):
+        return False
+    for ea, eb in zip(stack_a, stack_b):
+        if ea is None or eb is None or len(ea) != len(eb):
+            return False
+        if tuple(ea[1:]) != tuple(eb[1:]):
+            return False
+        if isinstance(ea[0], np.ndarray) and isinstance(eb[0], np.ndarray):
+            if ea[0] is not eb[0] and not np.array_equal(ea[0], eb[0]):
+                return False
+        elif ea[0] != eb[0]:
+            return False
+    return True
+
+
 def save_and_log_state(
     generation,
     best_score,
@@ -723,19 +810,29 @@ def save_and_log_state(
     _write_lineage_dot(tier_dot_file, nodes, edges, islands=islands)
 
     # 2. Serialize evolutionary memory state (separating active search from earned vault)
+    # Losslessly sparse-pack all 1D DNA arrays inside tier_*_state.pkl (888 MB -> ~12 MB)
+    # while leaving tier_*_best.npz dense and backward-compatible.
     target_score_to_save = int(local_target_score if local_target_score is not None else best_score)
     local_best_to_save = int(local_best_score if local_best_score is not None else best_score)
     earned_ceiling = int(absolute_ceiling_score) if absolute_ceiling_score is not None else None
+    ancestry_list = list(ancestry)
+    ancestry_from_island0 = (
+        islands is not None
+        and len(islands) > 0
+        and isinstance(islands[0], dict)
+        and _stacks_match(ancestry_list, islands[0].get('ancestry_stack', None))
+    )
     state = {
         'generation': generation,
         'best_score': local_best_to_save,
         'local_target_score': target_score_to_save,
         'stagnation_counter': stag_counter,
-        'ancestry_stack': list(ancestry),
+        'ancestry_stack': [] if ancestry_from_island0 else _pack_stack_sparse(ancestry_list),
+        'ancestry_from_island0': bool(ancestry_from_island0),
         'current_node_id': node_id,
         'dot_nodes': nodes,
         'dot_edges': edges,
-        'active_dna': dna,
+        'active_dna': _pack_sparse_dna(dna),
         'lineage_total': lineage_total,
         'lineage_count': lineage_count,
         'seed': int(seed) if seed is not None else None,
@@ -747,10 +844,10 @@ def save_and_log_state(
         'last_benchmark_gen': max(0, int(last_benchmark_gen)),
     }
     if islands is not None:
-        state['islands'] = islands
+        state['islands'] = _pack_islands_sparse(islands)
         state['island_wave_idx'] = int(island_wave_idx)
     if hof_archive is not None:
-        state['hof_archive'] = list(hof_archive)[:12]
+        state['hof_archive'] = _pack_hof_sparse(list(hof_archive)[:12])
     if vault_node_id is not None:
         state['vault_node_id'] = str(vault_node_id)
 
@@ -834,7 +931,8 @@ def _upgrade_stack(ancestry_stack, blueprint, expected_len):
     for entry in ancestry_stack:
         if entry is None:
             continue
-        anc_dna = _upgrade_physio_tail_if_compatible(entry[0], blueprint, expected_len)
+        anc_dna = _unpack_sparse_dna(entry[0])
+        anc_dna = _upgrade_physio_tail_if_compatible(anc_dna, blueprint, expected_len)
         if isinstance(anc_dna, np.ndarray) and len(anc_dna) == expected_len:
             valid_stack.append((anc_dna,) + tuple(entry[1:]))
     if len(valid_stack) != len(ancestry_stack):
@@ -851,12 +949,14 @@ def _upgrade_islands(islands, blueprint, expected_len):
         if not isinstance(isl, dict) or 'dna' not in isl:
             return None
         isl_copy = dict(isl)
-        isl_dna = _upgrade_physio_tail_if_compatible(isl_copy['dna'], blueprint, expected_len)
+        isl_dna = _unpack_sparse_dna(isl_copy['dna'])
+        isl_dna = _upgrade_physio_tail_if_compatible(isl_dna, blueprint, expected_len)
         if not isinstance(isl_dna, np.ndarray) or len(isl_dna) != expected_len:
             return None
         isl_copy['dna'] = isl_dna.copy()
-        if isinstance(isl_copy.get('anchor_dna', None), np.ndarray):
-            anc_dna = _upgrade_physio_tail_if_compatible(isl_copy['anchor_dna'], blueprint, expected_len)
+        raw_anc = _unpack_sparse_dna(isl_copy.get('anchor_dna', None))
+        if isinstance(raw_anc, np.ndarray):
+            anc_dna = _upgrade_physio_tail_if_compatible(raw_anc, blueprint, expected_len)
             if isinstance(anc_dna, np.ndarray) and len(anc_dna) == expected_len:
                 isl_copy['anchor_dna'] = anc_dna.copy()
             else:
@@ -875,7 +975,8 @@ def _upgrade_hof_archive(hof_archive, blueprint, expected_len, max_size=12):
     for entry in hof_archive:
         if not isinstance(entry, dict) or 'dna' not in entry:
             continue
-        e_dna = _upgrade_physio_tail_if_compatible(entry['dna'], blueprint, expected_len)
+        e_dna = _unpack_sparse_dna(entry['dna'])
+        e_dna = _upgrade_physio_tail_if_compatible(e_dna, blueprint, expected_len)
         if not isinstance(e_dna, np.ndarray) or len(e_dna) != expected_len:
             continue
         upgraded.append({
@@ -946,6 +1047,8 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
         if isinstance(raw_islands, list):
             islands = _upgrade_islands(raw_islands, blueprint, len(expected_dna))
             island_wave_idx = int(state.get('island_wave_idx', 0))
+            if state.get('ancestry_from_island0', False) and islands and len(islands) > 0:
+                ancestry_stack = list(islands[0].get('ancestry_stack', []))
         hof_archive = _upgrade_hof_archive(state.get('hof_archive', []), blueprint, len(expected_dna))
         vault_node_id = state.get('vault_node_id', None)
 
@@ -961,7 +1064,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             dethrone_streak = max(0, int(state.get('dethrone_streak', 0)))
             last_benchmark_gen = max(0, int(state.get('last_benchmark_gen', 0)))
 
-            active_cand = state.get('active_dna', None)
+            active_cand = _unpack_sparse_dna(state.get('active_dna', None))
             if isinstance(active_cand, np.ndarray):
                 active_cand = _upgrade_physio_tail_if_compatible(active_cand, blueprint, len(expected_dna))
             if isinstance(active_cand, np.ndarray) and len(active_cand) == len(expected_dna):

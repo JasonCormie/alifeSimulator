@@ -332,6 +332,7 @@ def test_5_burrow_immunity_pebble_tool_use_and_egg_armor():
 
 def test_6_headed_offscreen_render_smoke():
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
     import pygame
     pygame.init()
     bp, _, env = _make_env(tier=6, life_seed=404)
@@ -354,6 +355,49 @@ def test_6_headed_offscreen_render_smoke():
     print("✅ test_6_headed_offscreen_render_smoke passed")
 
 
+def test_7_non_overlapping_thermal_zones():
+    """Verify Hot & Cold thermal microclimates never overlap across 150 seeds, Tiers 1..6, and corner spawns."""
+    bp = OrganismBlueprint("species_org_v12.json", seed=42)
+    curr = Curriculum(blueprint=bp, seed=42)
+    dna = generate_dna(bp, curr, target_tier=6, seed=42)
+    env_bp = EnvironmentBlueprint(width=900.0, height=800.0, num_foods=25, num_birds=0)
+    env = WormEnvironment(dna, bp, curr, starting_yolk=1000.0, env_blueprint=env_bp, curriculum_tier=6)
+
+    checked_pairs = 0
+    for seed in range(150):
+        tier = 1 + (seed % 6)
+        t_cfg = curr.get_tier(tier)
+        env.reset(dna=dna, starting_yolk=t_cfg.starting_yolk, curriculum_tier=tier, life_seed=10000 + seed)
+        # Also test corner spawn placement on every 5th seed
+        if seed % 5 == 0:
+            corner_x, corner_y = [(55.0, 55.0), (845.0, 55.0), (55.0, 745.0), (845.0, 745.0)][(seed // 5) % 4]
+            rng = np.random.default_rng(20000 + seed)
+            env.spawn_x[0] = corner_x
+            env.spawn_y[0] = corner_y
+            env._init_enriched_arena(rng, t_cfg)
+
+        active_zones = []
+        for i in range(6):
+            if env.env_objects[i, 4] > 0.5:
+                active_zones.append((
+                    float(env.env_objects[i, 0]),
+                    float(env.env_objects[i, 1]),
+                    float(env.env_objects[i, 2]),
+                ))
+        for i in range(len(active_zones)):
+            xi, yi, ri = active_zones[i]
+            for j in range(i + 1, len(active_zones)):
+                xj, yj, rj = active_zones[j]
+                dist = math.hypot(xi - xj, yi - yj)
+                assert dist >= ri + rj, (
+                    f"Thermal overlap! seed={seed} tier={tier} z{i}=({xi:.1f},{yi:.1f},r={ri:.1f}) "
+                    f"z{j}=({xj:.1f},{yj:.1f},r={rj:.1f}) dist={dist:.2f} < {ri + rj:.2f}"
+                )
+                checked_pairs += 1
+    assert checked_pairs > 150, f"Expected >150 thermal zone pairs checked, got {checked_pairs}"
+    print(f"✅ test_7_non_overlapping_thermal_zones passed ({checked_pairs} pairs checked, 0 overlaps)")
+
+
 if __name__ == "__main__":
     test_1_progressive_staging_and_crn_determinism()
     test_2_thermal_microclimates_shade_burrow_and_stereo()
@@ -361,4 +405,5 @@ if __name__ == "__main__":
     test_4_randomized_flavor_morphs_dual_odor_and_delayed_cta()
     test_5_burrow_immunity_pebble_tool_use_and_egg_armor()
     test_6_headed_offscreen_render_smoke()
+    test_7_non_overlapping_thermal_zones()
     print("ALL PRIORITY 4 ENVIRONMENTAL ENRICHMENT TESTS PASSED!")

@@ -30,8 +30,8 @@
 
 The **Neuro-Glial Artificial Life Engine** departs fundamentally from conventional Machine Learning paradigms. Instead of optimizing loss functions via backpropagation or reinforcement learning gradients, it simulates biologically constrained organisms navigating continuous 2D/3D physics environments.
 
-Organisms run on **Blueprint `v11`** (`species_org_v11.json` — 1,168 neurons across 47 astrocyte domains and 6 physical 2.5D cards) governed by a **38-Gene Unified Physiology Genome** (`physio_dna[0..37]`):
-* **14-Type Heterogeneous Biophysics (`PROFILE_MAP` 0–13):** Canonical LIF, Analog Retinotopic Photoreceptors, Starburst Amacrine Cells (SACs), Dentate Gyrus Granule Cells, Hilar Mossy Cells (EIF), Bursting CPG Pacemakers, Superior Colliculus Looming/Premotor/Omnipause Neurons, Lateral Habenula Anti-Reward Rebound Cells, Cerebellar UBCs, Dual-Spike Purkinje Cells, DCN Forward-Model Comparators, and Ventral-Horn Renshaw Interneurons.
+Organisms run on **Blueprint `v12`** (`species_org_v12.json` — `1,360` neurons across `75` astrocyte domains and `7` physical 2.5D cards including ventral `CARD_MIDLINE` and dorsal mezzanine `CARD_PFC_BG`) governed by a **42-Gene Unified Physiology Genome** (`physio_dna[0..41]`):
+* **27-Type Heterogeneous Biophysics (`PROFILE_MAP` `0–26`):** Canonical LIF, Analog Retinotopic Photoreceptors, Starburst Amacrine Cells (SACs), Dentate Gyrus Granule Cells, Hilar Mossy Cells (EIF), Bursting CPG Pacemakers, Superior Colliculus Looming/Premotor/Omnipause Neurons, Lateral Habenula Anti-Reward Rebound Cells, Cerebellar UBCs, Dual-Spike Purkinje Cells, DCN Forward-Model Comparators, Ventral-Horn Renshaw Interneurons, Hippocampal Spatial Loop (`PoS_HD`/`MEC_GRID`/`CA3`/`CA1`/`SUBICULUM`), `mPFC–MD` WM, `D1/D2/TS` Striatum, `BG_GATING`, `INSULA_PBN` CTA, and `MesV` `TRIGEMINAL_GRIP_SERVO`.
 * **Astrocytic Syncytium & Glial Capitalism:** A compartmentalized tripartite glial network that audits synaptic eligibility, allocates finite ATP from the gut, imposes "trophic starvation" on inactive circuits, shuttles D-serine/lactate/GABA, and drives NREM-exclusive glymphatic clearance.
 * **Biophysically Local & Retrograde Plasticity:** Neo-Hebbian STDP, Synaptic Tagging & Capture (STC), BCM D-serine metaplasticity, symmetric Vogels/Froemke homeostatic inhibitory STDP (iSTDP), retrograde Nitric Oxide (NO) & 2-AG endocannabinoid signaling (DSI/DSE/eCB-LTD), conjunctive cerebellar PF-CF LTD, and NREM SHY downscaling.
 * **Multi-System Neuromodulation (ARAS & Neuroendocrine):** Volume transmission of Dopamine (reward/LTP), bipartite Serotonin ($\text{5-HT}_{1\text{A}}$ impulse control vs. $\text{5-HT}_{2\text{A}}$ crisis gain & REBUS), Locus Coeruleus Norepinephrine (Aston–Jones utility arbitration, NET/OCT3 clearance, biphasic Cx43 phosphoregulation), Acetylcholine, Histamine, GABA, Oxytocin, Epithalamic Lateral Habenula anti-reward bursts, and dual circadian + metabolic Orexin.
@@ -50,8 +50,8 @@ Evolution progresses through a **7-Tier Phylogenetic Curriculum** (`Tiers 0–6`
 * **Decoupled Dual Loops:** Fast electrical spiking (`brain_step`, 6 sub-frames per network tick) is decoupled from slow batched astrocytic diffusion (`syncytium_step`).
 
 ### 2. Strict Biological Guardrails
-* **Dale's Principle & Zero Autapses:** Neurons retain fixed excitatory (`+1.0`) or inhibitory (`-1.0`) polarity for life (100% bilaterally mirrored in `v11`), and diagonal self-connections are strictly zeroed.
-* **Anatomical Masking & Blood-Brain Barrier (`_generate_blood_brain_barrier`):** Enforces 14-type biophysical connectivity isolation:
+* **Dale's Principle & Zero Autapses:** Neurons retain fixed excitatory (`+1.0`) or inhibitory (`-1.0`) polarity for life (100% bilaterally mirrored in `v12`), and diagonal self-connections are strictly zeroed.
+* **Anatomical Masking & Blood-Brain Barrier (`_generate_blood_brain_barrier`):** Enforces 27-type biophysical connectivity isolation (Rules `1–22`):
   - `HILAR_MOSSY_CELL` (Type 4) connects strictly to/from `DG_GRANULE_CELL` (Type 3) plus myelinated `CORE3_L <-> CORE3_R` VHC/DHC commissural relays; direct `DG -> DG` recurrence is severed (`0.0`).
   - `ANALOG_PHOTORECEPTOR` (Type 1) projects strictly to ipsilateral `SAC_DUAL_TRANSMITTER` (Type 2).
   - `CPG_BURST_OSCILLATOR` (Type 5) cannot project into Hippocampus or Retinas, and drives locomotion strictly through evolved connectome pathways.
@@ -62,7 +62,7 @@ Evolution progresses through a **7-Tier Phylogenetic Curriculum** (`Tiers 0–6`
 * **Olfactory Divisive Normalization & Domain-Local Inhibition:** Multi-source plume concentrations undergo Hill receptor compression ($K_d = 0.30$) and $1.5\times$ periglomerular lateral contrast shunting, paired with domain-local `domain_inhibition[d]` and dithered rate coding for faint scents.
 * **Split TRP Thermodynamics (`10°C–30°C`):** `TRPV1` heat (`>25°C`) and `TRPM8` cold (`<20°C`) bracket a silent `20°C–25°C` Thermoneutral Zone costing zero calcium/ATP, with living-sensor filtering into the VLPO thermal sleep gate.
 * **Compartmentalized Glial Syncytia & Local Ambient GABA:** Retinal Müller glia, Hippocampal Glia Limitans, Cerebellar Bergmann glia, and Locomotor CPG glia form insulated compartments linked across hemispheres only by 4 plastic fibrous callosal bridges (`V1`, `OLF`, `CORE3`, `AMYGDALA`). `ambient_gaba` is strictly local (`diff_gaba = 0`, capped at `10.0`), and bilateral Amygdala panic gates via `fear_domains_mask` without paralyzing motor/reflex/retinal circuits.
-* **6-Card 2.5D Bilateral Topology (`species_org_v11.json`):** A pure bilateral $16 \times 16$ Motherboard (`8L / 8R`), ventral sub-motherboard `CARD_MIDLINE` ($Z=-1.0$, exact `X=7.5` centerline for unpaired midline hubs), and 4 vertical dorsal PCI daughterboards (`CARD_VIS_L`, `CARD_VIS_R`, `CARD_COG_DG`, `CARD_CB`) yielding an exact `536 / 536 / 96` (`HEMISPHERE_L` / `HEMISPHERE_R` / `MIDLINE_HUB`) microservice split with deterministic `tau_callosum` conduction delays.
+* **7-Card 2.5D Bilateral Topology (`species_org_v12.json`):** A pure bilateral $16 \times 16$ Motherboard (`8L / 8R`), ventral sub-motherboard `CARD_MIDLINE` ($Z=-1.0$, exact `X=7.5` centerline), dorsal mezzanine `CARD_PFC_BG` ($Z=+1.0$, `18` domains), and 4 vertical dorsal PCI daughterboards (`CARD_VIS_L`, `CARD_VIS_R`, `CARD_COG_DG` `16×7×3`, `CARD_CB`) yielding a `632 / 632 / 96` (`HEMISPHERE_L` / `HEMISPHERE_R` / `MIDLINE_HUB`) microservice split with deterministic `tau_callosum` conduction delays.
 * **Strict Genomic Purity:** Zero hardcoded trait fallbacks—ontogenetic durations (`physio_dna[18..19]`) and all 38 physiological genes flow directly from the organism's genome, with automatic legacy tail-upgrading on load.
 
 ---
@@ -94,9 +94,9 @@ pip install numpy scipy numba pygame matplotlib PyQt6 pytest
 ```
 
 ### 4. Verify Installation
-Run the test suite with `pytest` (configured via [pytest.ini](file:///home/jason/projects/alife/pytest.ini)):
+Run tests sequentially with `python3` (do **not** invoke `pytest` across all files in one process due to shared Numba/module state):
 ```bash
-pytest test_species_org_v11.py test_juvenile_bite_feeding.py test_circadian_sleep_balance.py
+for f in test_species_org_v12.py test_priority4_environment_enrichment.py test_juvenile_bite_feeding.py test_circadian_sleep_balance.py; do python3 "$f" || exit 1; done
 ```
 
 ---
@@ -115,16 +115,17 @@ pytest test_species_org_v11.py test_juvenile_bite_feeding.py test_circadian_slee
 ├── pytest.ini                 # Pytest discovery configuration
 ├── master-codex-v22.md        # Single authoritative biological codex & decision log
 ├── glossary.md                # Scientific glossary of all biological systems
-├── species_org_v11.json       # Active 6-card 2.5D bilateral blueprint (1,168 nodes, 47 domains)
-├── species_org_v10.json       # Legacy 5-card 2.5D blueprint (retained for regression tests)
+├── bench_cognition.py         # Non-invasive 7-assay cognitive & enrichment benchmark
+├── generate_printouts.py      # 7-sheet B&W printable domain maps & PDF compiler
+├── species_org_v12.json       # Active 7-card 2.5D bilateral blueprint (1,360 nodes, 75 domains)
 ├── core/                      # High-performance Numba JIT simulation kernels
-│   ├── physics_engine.py      # Kinematics, collisions, predators, TRP thermals, olfaction
-│   ├── physiology_engine.py   # 14-type spiking, STDP/iSTDP, astrocytes, ARAS, sleep, CB
-│   ├── vision_engine.py       # Analytical 3D raycasting, shadows & retinal phototransduction
-│   ├── curriculum.py          # 7-tier phylogenetic unlocks, stratified pools & hurdles
-│   └── genetics.py            # DNA generation, prior-tier attenuated mutation & crossover
+│   ├── physics_engine.py      # Kinematics, collisions, predators, TRP thermals, olfaction, Priority 4 ecology
+│   ├── physiology_engine.py   # 27-type spiking, STDP/iSTDP, BTSP, SWR, PFC/BG, CTA, grip, astrocytes, sleep
+│   ├── vision_engine.py       # Analytical 3D raycasting, shadows, boulders/burrows/nuts & retinal transduction
+│   ├── curriculum.py          # 7-tier phylogenetic unlocks, stratified pools, Priority 4 staging & hurdles
+│   └── genetics.py            # Sparse DNA generation, Itô log-normal mutation & domain-block crossover
 ├── models/                    # Structural blueprints & schemas (Pure data)
-│   ├── organism.py            # OrganismBlueprint, BBB masking, syncytium, 38-gene bounds
+│   ├── organism.py            # OrganismBlueprint, BBB masking (Rules 1–22), syncytium, 42-gene bounds
 │   └── environment.py         # EnvironmentBlueprint, 3,000f solar cycle, 10–30°C thermal cycle
 ├── runners/                   # Primary execution harnesses
 │   ├── headless.py            # Multi-threaded evolutionary trainer & seed screener
@@ -152,15 +153,15 @@ pytest test_species_org_v11.py test_juvenile_bite_feeding.py test_circadian_slee
 
 Lineages evolve through 7 escalating phylogenetic milestones defined in [core/curriculum.py](file:///home/jason/projects/alife/core/curriculum.py):
 
-| Tier | Name | Key Hardware Unlocked | Predators | Score / Hero Hurdle |
-|:---:|:---|:---|:---:|:---:|
-| **0** | **PHASE 0: FORAGER** | `SMELL_FOOD_L/R`, `TOUCH_M_L/R`, `OUT_L/R/BITE`, initial 30% slices of olfactory, premotor, reflex & motor interneurons (stratified ventral-horn inhibitors) | 0 | 500 / 20,000 |
-| **1** | **PHASE 1: GAIT OPTIMIZATION & Circadian time sense** | `CPG_PACEMAKER`, `SCN_CLOCK`, `TEMP_HOT/COLD_L/R`, initial 30% of `PULSE`, `CORE1/2/3`, `THERMAL_L/R` | 0 | 1,000 / 21,000 |
-| **2** | **PHASE 2: BUMPER CARS** | `TOUCH_L/R`, `PAIN_L/R`, `SOMA1` OPNs, Cerebellar Forward Model (`CARD_CB`: `VESTIB_PROPRIO_L/R`, `IO_CLIMBING_L/R`, 40% `CB_*`) | 0 | 1,500 / 22,000 |
-| **3** | **PHASE 3: SIGHT & SKY** | Both `8×8` compound retinas (`EYE_L`, `EYE_R`), 40% `VISUAL_CORTEX_L/R` (+ `SAC`/`SSC` aliases) | 3 birds | 1,750 / 23,500 |
-| **4** | **PHASE 4: RESOURCE MANAGEMENT** | `HUNGER_HYPOTHALAMUS`, `SATED`, `STOMACH_CRAMP`, `PAIN_INT`, paired `LHB_LATERAL_L/R` anti-reward omission hubs | 4 birds | 2,000 / 25,000 |
-| **5** | **PHASE 5: THE PREY** | Paired `AMYGDALA_BLA_L/R`, `AMYGDALA_CEA_L/R`, paired `LHB_MEDIAL_L/R` + `IPN_MIDLINE`, avian odor (`SMELL_BIRD_L/R`) | 10 birds | 3,000 / 30,000 |
-| **6** | **PHASE 6: FRIENDS** | Conspecific odor (`SMELL_BOTS_L/R`), `OXYTOCIN_PVN`, remaining hidden interneurons across all 47 domains | Active | 7,000+ |
+| Tier | Name | Key Hardware Unlocked | Predators | Priority 4 Ecology | Score / Hero Hurdle |
+|:---:|:---|:---|:---:|:---|:---:|
+| **0** | **PHASE 0: FORAGER** | `SMELL_FOOD_L/R`, `TOUCH_M_L/R`, `OUT_L/R/BITE`, initial 30% slices of olfactory, premotor, reflex & motor interneurons | 0 | Clean baseline | 500 / 20,000 |
+| **1** | **PHASE 1: GAIT OPTIMIZATION & Circadian time sense** | `CPG_PACEMAKER`, `SCN_CLOCK`, `TEMP_HOT/COLD_L/R`, `PULSE`, `CORE1/2/3`, `THERMAL_L/R` | 0 | 2 non-overlapping thermal zones (`±14°C`) | 1,000 / 21,000 |
+| **2** | **PHASE 2: BUMPER CARS** | `TOUCH_L/R`, `PAIN_L/R`, `SOMA1` OPNs, `CARD_CB` (`VESTIB_PROPRIO`, `IO_CLIMBING`, `CB_*`) | 0 | 2 thermal, 3 rocks, 3 patches (`750f`) | 1,500 / 22,000 |
+| **3** | **PHASE 3: SIGHT & SKY** | Both `8×8` compound retinas (`EYE_L/R`), `VISUAL_CORTEX_L/R` (+ `SAC`/`SSC`) | 3 birds | 2 thermal, 4 rock occluders, 4 patches | 1,750 / 23,500 |
+| **4** | **PHASE 4: RESOURCE MANAGEMENT** | `HUNGER`, `SATED`, `STOMACH_CRAMP`, `PAIN_INT`, `LHB_LATERAL_L/R` | 4 birds | +`0.24` toxic mimics (`900f` CTA), 2 burrows | 2,000 / 25,000 |
+| **5** | **PHASE 5: THE PREY** | `AMYGDALA_BLA/CEA_L/R`, `LHB_MEDIAL_L/R`, `IPN_MIDLINE`, `SMELL_BIRD_L/R` | 10 birds | 3 thermal (+`18°C`), 4 pebbles, `0.16` nuts (`1.75×`) | 3,000 / 30,000 |
+| **6** | **PHASE 6: FRIENDS** | `SMELL_BOTS_L/R`, `OXYTOCIN_PVN`, remaining hidden interneurons across all 75 domains | 10 birds | 4 thermal, 5 pebbles, `0.20` nuts, 5 bots | 7,000+ |
 
 ---
 
@@ -185,7 +186,7 @@ Each candidate is evaluated over **5 independent stochastic lives** using `trimm
 
 #### OPTIONS
 * `--tier <int>` — Curriculum tier to train (`0`–`6`). Defaults to `0`.
-* `--species <path>` — Path to species JSON blueprint schema. Defaults to `species_org_v11.json`.
+* `--species <path>` — Path to species JSON blueprint schema. Defaults to `species_org_v12.json`.
 * `--seed <int>` — Deterministic lineage seed for Tier 0 initialization and phylogenetic inheritance. If omitted, inherits persisted lineage seed or rolls a random seed.
 * `--screen-seeds <int>` — Pre-flight diagnostic mode: runs `<5ms` algebraic graph audits (`audit_tier0_seed`) across `N` random candidate seeds (checking projection bandwidth, GABAergic balance, bilateral sensorimotor paths, and ventral-horn inhibition) and prints a ranked leaderboard without starting evolution.
 * `--telemetry` — Enables verbose diagnostic telemetry logging to `diagnostic_telemetry.csv`.
@@ -197,7 +198,7 @@ Each candidate is evaluated over **5 independent stochastic lives** using `trimm
 
 #### EXAMPLES
 ```bash
-# Train Tier 0 with default v11 blueprint and deterministic seed
+# Train Tier 0 with default v12 blueprint and deterministic seed
 python -m runners.headless --tier 0 --seed 148047
 
 # Screen 25 random candidate seeds for Tier 0 structural viability
@@ -220,11 +221,11 @@ python -m runners.headed [--tier TIER] [--species SPECIES_PATH] [--seed SEED] [-
 ```
 
 #### DESCRIPTION
-Loads a saved tier champion (or initializes a baseline organism) in a strictly read-only graphical PyGame sandbox. Renders arena kinematics alongside the **6-Card 2.5D Isometric Brain Visualizer** (`CARD_VIS_L`, `CARD_VIS_R`, `CARD_COG_DG`, `CARD_CB`, ventral `CARD_MIDLINE`, and 16-pin connector Ghost Slots), retinotopic heatmaps, astrocyte syncytium chemical pods, and an active-domain Borbély–Daan Process S/C sleep HUD (`BI-NREM`, `BI-REM`, `USWS:L`, `USWS:R`).
+Loads a saved tier champion (or initializes a baseline organism) in a strictly read-only graphical PyGame sandbox. Renders arena kinematics (including Priority 4 thermal halos, boulders, burrows, pebbles, nuts & toxic mimic berries) alongside the **7-Card 2.5D Isometric & Flat Brain Visualizer** (`CARD_VIS_L`, `CARD_VIS_R`, `CARD_COG_DG`, `CARD_CB`, ventral `CARD_MIDLINE`, dorsal mezzanine `CARD_PFC_BG`, and 16-pin connector Ghost Slots), retinotopic heatmaps, astrocyte syncytium chemical pods, and an active-domain Borbély–Daan Process S/C sleep HUD (`BI-NREM`, `BI-REM`, `USWS:L`, `USWS:R`).
 
 #### OPTIONS
 * `--tier <int>` — Curriculum tier environment to visualize (`0`–`6`). Defaults to `0`.
-* `--species <path>` — Path to species JSON blueprint. Defaults to `species_org_v11.json`.
+* `--species <path>` — Path to species JSON blueprint. Defaults to `species_org_v12.json`.
 * `--seed <int>` — Optional lineage seed override (defaults to persisted tier/ancestor seed).
 * `--three-panel` — Boot directly into Three-Panel Anatomical Display mode.
 * `--shm-monitor <id>` — Attach as a zero-copy observer to an external organism running in POSIX shared memory (`/dev/shm`).
@@ -237,6 +238,7 @@ Loads a saved tier champion (or initializes a baseline organism) in a strictly r
 | **`3`** | **Toggle `CARD_COG_DG`** | Toggles Cognitive Dentate Gyrus card (or 3-panel display in 2D mode). |
 | **`4`** | **Toggle `CARD_CB`** | Toggles Cerebellar Forward-Model card (`CARD_CB`) between active 3D view and Ghost Slot. |
 | **`5`** | **Toggle `CARD_MIDLINE`** | Toggles ventral sub-motherboard `CARD_MIDLINE` between active view and Ghost Vias. |
+| **`6`** | **Toggle `CARD_PFC_BG`** | Toggles dorsal mezzanine `CARD_PFC_BG` (`Z=+1.0`) between active view and Ghost Slot. |
 | **`M`** | **Motherboard X-Ray** | Toggles semi-translucent motherboard floor to inspect ventral `CARD_MIDLINE` below. |
 | **`0`** | **Motherboard Zoom / Collapse** | Collapses all daughterboards to inspect subcortical chassis & slot traffic. |
 | **`Q` / `E`** | **Orbit Camera (90°)** | Rotates the 3D isometric camera 90° CCW (`Q`) or 90° CW (`E`). |
@@ -248,7 +250,7 @@ Loads a saved tier champion (or initializes a baseline organism) in a strictly r
 
 #### EXAMPLES
 ```bash
-# Visualize Tier 0 champion in 2.5D isometric mode (default v11 blueprint)
+# Visualize Tier 0 champion in 2.5D isometric mode (default v12 blueprint)
 python -m runners.headed --tier 0
 
 # Attach zero-copy monitor to live POSIX SHM organism #1
@@ -272,19 +274,19 @@ Performs structural and biological verification on saved champion genomes:
 * Synaptic weight distribution and network sparsity (>80–90%).
 * Dale's Principle compliance (zero sign inversions) and zero-diagonal autapse verification.
 * Cajal's wiring economy (Grey Matter radial cutoff vs. White Matter Euclidean distance tax).
-* All 38 Unified Physiology Genome values (`physio_dna[0..37]`).
+* All 42 Unified Physiology Genome values (`physio_dna[0..41]`).
 * Biophysics profile connectivity isolation, Blood-Brain Barrier integrity, and Motor Actuator Isolation (verifying zero illegal outgoing motor synapses).
 
 #### OPTIONS
 * `--tier <int>` — Curriculum tier champion to inspect (`champions/tier_{tier}_best.npz`). Defaults to `0`.
-* `--species <path>` — Path to species JSON blueprint (auto-detects dimension mismatches; pass `--species species_org_v11.json` for `v11` champions).
+* `--species <path>` — Path to species JSON blueprint (auto-detects dimension mismatches; defaults to `species_org_v12.json`).
 * `--file <path>` — Explicit path to a `.npz` genome file (overrides `--tier`).
 * `--seed <int>` — Lineage seed override for blueprint generation.
 
 #### EXAMPLES
 ```bash
-python inspect_dna.py --tier 0 --species species_org_v11.json --seed 148047
-python inspect_dna.py --file champions/tier_2_best.npz --species species_org_v11.json
+python inspect_dna.py --tier 0 --species species_org_v12.json --seed 839149
+python inspect_dna.py --file champions/tier_2_best.npz --species species_org_v12.json
 ```
 
 ---
@@ -339,7 +341,7 @@ python client.py [--id ID] [--dna DNA_PATH] [--schema SCHEMA_PATH] [--server IP]
 Connects an autonomous organism to `server.py`, computes client-side stereoscopic olfaction and 6 biological sub-frames per network tick, averages motor spikes into analog intents, and persists intra-lifetime learned weights back to its local `.npz` file on exit ("Saving the Soul").
 
 #### OPTIONS
-* `--id <int>` (default `1`), `--dna <path>` (default `champions/tier_0_best.npz`), `--schema <path>` (default `species_org_v1.json`; pass `species_org_v11.json` for `v11`), `--server <ip>` (default `127.0.0.1`), `--port <int>` (default `5555`), `--tier <int>` (default `0`).
+* `--id <int>` (default `1`), `--dna <path>` (default `champions/tier_0_best.npz`), `--schema <path>` (default `species_org_v12.json`), `--server <ip>` (default `127.0.0.1`), `--port <int>` (default `5555`), `--tier <int>` (default `0`).
 
 ---
 
@@ -354,10 +356,10 @@ python client_gateway.py [--id ID] [--schema SCHEMA_PATH] [--server IP] [--port 
 ```
 
 #### DESCRIPTION
-Pairs with `partitions/hemisphere_worker.py` (`--side L|R`) and `partitions/midline_hub.py` via zero-copy lock-free POSIX shared memory ring buffers (`systems/ipc_shm.py`) to run 1,168-node `species_org_v11.json` organisms across 3 dedicated CPU cores with deterministic tick-for-tick parity against single-process headless training.
+Pairs with `partitions/hemisphere_worker.py` (`--side L|R`) and `partitions/midline_hub.py` via zero-copy lock-free POSIX shared memory ring buffers (`systems/ipc_shm.py`) to run `1,360`-node `species_org_v12.json` organisms across 3 dedicated CPU cores with deterministic tick-for-tick parity against single-process headless training.
 
 #### OPTIONS
-* `--id <int>` (default `1`), `--schema <path>` (default `species_org_v11.json`), `--server <ip>` (default `127.0.0.1`), `--port <int>` (default `5555`).
+* `--id <int>` (default `1`), `--schema <path>` (default `species_org_v12.json`), `--server <ip>` (default `127.0.0.1`), `--port <int>` (default `5555`).
 
 ---
 
@@ -405,19 +407,19 @@ Prompts for confirmation `(y/N)` before deleting `champions/`, `history/history_
 
 ## Verification & Testing
 
-Run the full automated verification suite via `pytest` (configured in [pytest.ini](file:///home/jason/projects/alife/pytest.ini)):
+Run the automated verification suite sequentially using `python3` (avoid running all suites inside a single `pytest` process):
 
 ```bash
-# Run the entire test suite
-pytest
+# Run all test suites sequentially
+for f in test_*.py; do echo "=== $f ==="; python3 "$f" || exit 1; done
 
 # Run targeted subsystem suites
-pytest test_species_org_v11.py test_hemispheric_rules.py test_hemispheric_partitions_parity.py
-pytest test_spinal_motor_inhibition.py test_circadian_sleep_balance.py test_sleep_satiety_dynamics.py
+python3 test_species_org_v12.py && python3 test_priority4_environment_enrichment.py && python3 test_island_evolution_and_crossover.py
 ```
 
 ### Representative Verification Suites
-* `test_species_org_v11.py` & `test_hemispheric_rules.py`: Verify the 6-card 2.5D bilateral blueprint (`N=1,168`, 47 domains, ventral `CARD_MIDLINE`), `tau_callosum` ring buffers, splenial seam, Robo3.2 ratchet, and SC ecological crossing rules.
+* `test_species_org_v12.py` & `test_hemispheric_rules.py`: Verify the 7-card 2.5D bilateral blueprint (`N=1,360`, `75` domains, `CARD_MIDLINE`, `CARD_PFC_BG`), flat/iso `CARD_COG_DG` & `CARD_PFC_BG` layouts, `tau_callosum` ring buffers, splenial seam, Robo3.2 ratchet, and SC ecological crossing rules.
+* `test_priority4_environment_enrichment.py`: Verifies non-overlapping Hot/Cold thermal zones, boulders, patches, randomized delayed-CTA mimics, burrows, pebbles/nuts, and `bench_cognition.py` Assay 7.
 * `test_hemispheric_partitions_parity.py` & `test_hemispheric_syncytium_usws.py`: Verify deterministic tick-for-tick parity between single-process simulation and 3-worker POSIX SHM microservices plus USWS syncytium gating.
 * `test_spinal_motor_inhibition.py`: Verifies inverted ventral-horn E:I stoichiometry, Renshaw interneurons (`Type 13`), mammalian `30%` spinal DSI, divisive shunting, and Vogels/Froemke iSTDP.
 * `test_circadian_sleep_balance.py`, `test_sleep_satiety_dynamics.py` & `test_vlpo_circadian_relay.py`: Verify the `3,000`-frame Borbély Process S × Daan 5-harmonic Process C model, trans-palpebral dawn bleed, hysteretic REM, NREM-exclusive glymphatics, and Phillips–Kedziora USWS.
@@ -430,5 +432,5 @@ pytest test_spinal_motor_inhibition.py test_circadian_sleep_balance.py test_slee
 
 ## Reference Documentation
 
-* **[Master Codex (v22.0)](master-codex-v22.md):** Single authoritative biological blueprint, zero-allocation C-conventions, 38-gene specification, neurochemistry equations, and the Part 23 Anti-Looping Architectural Decision Log.
+* **[Master Codex (v22.0)](master-codex-v22.md):** Single authoritative biological blueprint, zero-allocation C-conventions, 42-gene specification, neurochemistry equations, Priority 4 ecology, and the Part 23 Anti-Looping Architectural Decision Log.
 * **[Scientific Glossary](glossary.md):** Exhaustive reference of all neurological, physiological, and metabolic mechanisms implemented across the engine.

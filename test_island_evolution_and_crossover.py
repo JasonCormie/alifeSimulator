@@ -2231,6 +2231,49 @@ def test_drift_prevention_margins_fluke_clamp_and_option_a_watchdog():
     print("  PASS")
 
 
+def test_heroic_winner_dot_emission_and_parsing():
+    print("Running test_heroic_winner_dot_emission_and_parsing...")
+    import plot_evolution
+
+    eng = UniversalEvolutionEngine(
+        evaluate_fn=lambda d, life_seeds=None: 0,
+        mutate_fn=lambda d, scale="standard": d.copy(),
+        load_state_fn=lambda: _make_legacy_state(np.zeros(2)),
+        save_state_fn=lambda p: None,
+        hero_threshold=20000,
+        num_islands=4,
+    )
+    dot_nodes = [
+        '"champ_i1_57220" [label="I1:BR_A\\nGen 57220\\nScore 82824", fillcolor="lightgreen"];'
+    ]
+    dot_edges = []
+    hero_nid = eng._emit_heroic_winner_dot(71224, 82824, "champ_i1_57220", dot_nodes, dot_edges)
+    assert hero_nid == "hero_71224"
+    assert any("doubleoctagon" in n and "HEROIC WINNER" in n and 'fillcolor="gold"' in n for n in dot_nodes)
+    assert any('"champ_i1_57220" -> "hero_71224"' in e and "HEROIC WINNER" in e for e in dot_edges)
+
+    # Idempotency: calling again returns existing hero node without duplicate
+    hero_nid2 = eng._emit_heroic_winner_dot(71225, 83000, "champ_i1_57220", dot_nodes, dot_edges)
+    assert hero_nid2 == "hero_71224"
+    assert sum(1 for n in dot_nodes if '"hero_' in n) == 1
+
+    # Parser verification via plot_evolution._parse_lineage_dot
+    with tempfile.NamedTemporaryFile("w", suffix=".dot", delete=False) as tf:
+        tf.write("digraph Lineage {\n")
+        for n in dot_nodes:
+            tf.write(f"  {n}\n")
+        for e in dot_edges:
+            tf.write(f"  {e}\n")
+        tf.write("}\n")
+        dot_path = tf.name
+    try:
+        parsed = plot_evolution._parse_lineage_dot(dot_path)
+        assert parsed["hero_winner"] == (71224, 82824), f"Unexpected hero_winner: {parsed['hero_winner']}"
+    finally:
+        os.unlink(dot_path)
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_multiscale_mutation_scaling_and_masks()
     test_domain_block_and_wasteland_graft_crossover()
@@ -2251,4 +2294,5 @@ if __name__ == "__main__":
     test_branch_b_9life_paired_hill_climber_no_ema_lockup()
     test_elite_soft_stagnation_hurdle_decay_and_default_no_dethrone()
     test_drift_prevention_margins_fluke_clamp_and_option_a_watchdog()
-    print("\nALL 19 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")
+    test_heroic_winner_dot_emission_and_parsing()
+    print("\nALL 20 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")

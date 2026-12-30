@@ -851,6 +851,122 @@ def mutate_plastic_subarray_ito(
     return w_sub
 
 
+def _get_tier_genetics_cache(blueprint, curriculum, target_tier):
+    """
+    Caches immutable per-(blueprint, target_tier) topology, spatial, sign, and
+    sanitization masks on `curriculum` to eliminate ~120 MB of redundant full-matrix
+    allocations per child during mutate_dna, crossover_dna, and homeostasis.
+    """
+    N = blueprint.num_neurons
+    num_synapses = N * N
+    active_tier = curriculum.get_tier(target_tier)
+    plastic_nodes = active_tier.unlocked_nodes
+    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
+    key = (
+        id(blueprint),
+        int(target_tier),
+        int(N),
+        len(plastic_nodes),
+        len(allowed_nodes),
+        float(blueprint.r_max),
+    )
+    cache_map = getattr(curriculum, "_tier_genetics_cache", None)
+    if cache_map is None:
+        cache_map = {}
+        setattr(curriculum, "_tier_genetics_cache", cache_map)
+    cached = cache_map.get(key)
+    if cached is not None:
+        return cached
+
+    allowed_mask_1d = np.zeros(N, dtype=bool)
+    if len(allowed_nodes) > 0:
+        allowed_mask_1d[allowed_nodes] = True
+    plastic_mask_1d = np.zeros(N, dtype=bool)
+    if len(plastic_nodes) > 0:
+        plastic_mask_1d[plastic_nodes] = True
+
+    tier_valid_2d = np.outer(allowed_mask_1d, allowed_mask_1d)
+    anatomy_2d_f = blueprint.flat_anatomy_mask.reshape((N, N))
+    anatomy_2d = anatomy_2d_f > 0.0
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+    is_local = (blueprint.neuron_type == 0).reshape((N, 1))
+    spatial_valid_2d = ~(is_local & (dist_2d > blueprint.r_max))
+
+    valid_2d = tier_valid_2d & anatomy_2d & spatial_valid_2d
+    sanitization_mask_2d = anatomy_2d_f * tier_valid_2d.astype(np.float64)
+    sanitization_mask_2d[~spatial_valid_2d] = 0.0
+    if hasattr(blueprint, 'idx_eye_l') and 0 <= blueprint.idx_eye_l < N:
+        valid_2d[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = False
+        sanitization_mask_2d[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
+    if hasattr(blueprint, 'idx_eye_r') and 0 <= blueprint.idx_eye_r < N:
+        valid_2d[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = False
+        sanitization_mask_2d[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
+
+    touches_plastic_2d = plastic_mask_1d[:, None] | plastic_mask_1d[None, :]
+    plastic_valid_2d = valid_2d & touches_plastic_2d
+    legacy_valid_2d = valid_2d & (~touches_plastic_2d)
+
+    valid_plastic_idx = np.flatnonzero(plastic_valid_2d.ravel())
+    legacy_valid_idx = np.flatnonzero(legacy_valid_2d.ravel())
+
+    signs_1d = np.repeat(blueprint.node_signs, N)
+    signs_2d = blueprint.node_signs.reshape((N, 1))
+    clip_lo_2d = np.where(signs_2d < 0.0, -2.0, 0.0)
+    clip_hi_2d = np.where(signs_2d > 0.0, 2.0, 0.0)
+
+    lsets = _get_limbic_and_intero_node_sets(blueprint)
+    limbic_node_mask = np.zeros(N, dtype=bool)
+    if lsets['all_limbic']:
+        limbic_node_mask[list(lsets['all_limbic'])] = True
+
+    node_in_vis = np.zeros(N, dtype=bool)
+    if hasattr(blueprint, 'visual_domains_mask') and hasattr(blueprint, 'astrocyte_domains'):
+        vis_dom_mask = blueprint.visual_domains_mask
+        for d_i, d_nodes in enumerate(blueprint.astrocyte_domains):
+            if d_i < len(vis_dom_mask) and vis_dom_mask[d_i]:
+                node_in_vis[d_nodes] = True
+
+    def _compute_spatial_weights(flat_idx):
+        if len(flat_idx) == 0:
+            return np.empty(0, dtype=np.float64)
+        src_p = flat_idx // N
+        dst_p = flat_idx % N
+        if hasattr(blueprint, 'node_biophysics_type'):
+            src_bt = blueprint.node_biophysics_type[src_p]
+            dst_bt = blueprint.node_biophysics_type[dst_p]
+            is_wm = (blueprint.neuron_type[src_p] == 1) & (src_bt != 1) & (src_bt != 10)
+            is_vis_src = (src_bt == 6) | (node_in_vis[src_p] & (dst_bt == 7))
+            is_vis_fasc = is_wm & is_vis_src
+        else:
+            is_wm = (blueprint.neuron_type[src_p] == 1)
+            is_vis_fasc = np.zeros(len(flat_idx), dtype=bool)
+        is_fasc = is_vis_fasc | (is_wm & (limbic_node_mask[src_p] | limbic_node_mask[dst_p]))
+        d_sub = blueprint.distance_buffer[flat_idx]
+        return np.where(
+            is_fasc,
+            0.05 / (1.0 + 0.08 * d_sub),
+            np.where(is_wm, 0.05 / (1.0 + 0.08 * (d_sub * d_sub)), 0.06)
+        )
+
+    entry = {
+        'N': N,
+        'num_synapses': num_synapses,
+        'plastic_valid_2d': plastic_valid_2d,
+        'sanitization_mask_2d': sanitization_mask_2d,
+        'valid_plastic_idx': valid_plastic_idx,
+        'spatial_w_p': _compute_spatial_weights(valid_plastic_idx),
+        'signs_valid_plastic': signs_1d[valid_plastic_idx],
+        'valid_plastic_ones': np.ones(len(valid_plastic_idx), dtype=bool),
+        'legacy_valid_idx': legacy_valid_idx,
+        'legacy_sprout_base': _compute_spatial_weights(legacy_valid_idx),
+        'signs_legacy_valid': signs_1d[legacy_valid_idx],
+        'clip_lo_2d': clip_lo_2d,
+        'clip_hi_2d': clip_hi_2d,
+    }
+    cache_map[key] = entry
+    return entry
+
+
 def apply_turrigiano_homeostasis(
     dna, blueprint, curriculum, target_tier, target_exc_l1=None, target_inh_l1=None
 ):
@@ -870,23 +986,8 @@ def apply_turrigiano_homeostasis(
     if len(plastic_nodes) == 0 or len(allowed_nodes) == 0:
         return out_dna
 
-    allowed_mask = np.zeros(N, dtype=bool)
-    allowed_mask[allowed_nodes] = True
-    plastic_node_mask = np.zeros(N, dtype=bool)
-    plastic_node_mask[plastic_nodes] = True
-
-    tier_valid = np.outer(allowed_mask, allowed_mask)
-    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N)) > 0.0
-    dist_2d = blueprint.distance_buffer.reshape((N, N))
-    is_local = (blueprint.neuron_type == 0).reshape(N, 1)
-    spatial_valid = ~(is_local & (dist_2d > blueprint.r_max))
-    touches_plastic = plastic_node_mask[:, None] | plastic_node_mask[None, :]
-    plastic_valid = tier_valid & anatomy_2d & spatial_valid & touches_plastic
-
-    if hasattr(blueprint, 'idx_eye_l') and 0 <= blueprint.idx_eye_l < N:
-        plastic_valid[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = False
-    if hasattr(blueprint, 'idx_eye_r') and 0 <= blueprint.idx_eye_r < N:
-        plastic_valid[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = False
+    cache = _get_tier_genetics_cache(blueprint, curriculum, target_tier)
+    plastic_valid = cache['plastic_valid_2d']
 
     signs = blueprint.node_signs
     exc_mask = plastic_valid & (signs[:, None] > 0.0) & (brain != 0.0)
@@ -934,149 +1035,62 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     physio_mult = prof["physio_mult"]
 
     # 1. SPLIT: Separate Synapses from Physiology
-    num_synapses = blueprint.num_neurons * blueprint.num_neurons
+    N = blueprint.num_neurons
+    num_synapses = N * N
     synapses_1d = dna[:num_synapses].copy()
     physio_dna = dna[num_synapses:].copy()
     if len(physio_dna) < len(blueprint.physio_start):
         physio_dna = np.concatenate((physio_dna, blueprint.physio_start[len(physio_dna):].copy()))
-    
-    # --- PHASE 1: CHAOS (Apply Mutations) ---
-    
-    # 1. EXTRACT INTRINSIC POLARITY (Dale's Principle)
-    signs_1d = np.repeat(blueprint.node_signs, blueprint.num_neurons)
 
-    # ====================================================================
-    # 2. PROPORTIONAL PHYLOGENETIC FREEZING
-    # ====================================================================
-    active_tier = curriculum.get_tier(target_tier)
-    plastic_nodes = active_tier.unlocked_nodes
-
-    # Create a boolean mask identifying synapses connected to NEW nodes
-    is_new_node_synapse = np.zeros(num_synapses, dtype=bool)
-    for node in plastic_nodes:
-        is_new_node_synapse[node * blueprint.num_neurons : (node + 1) * blueprint.num_neurons] = True # Outgoing
-        is_new_node_synapse[node :: blueprint.num_neurons] = True # Incoming
-    
-    # Define two separate mutation rates (Critical Period vs. Adult Plasticity)
+    # --- PHASE 1: CHAOS (Apply Mutations using Cached Tier Masks) ---
+    cache = _get_tier_genetics_cache(blueprint, curriculum, target_tier)
     base_rate = curriculum.get_active_mutation_rate(target_tier)
     mutation_rate = min(0.95, base_rate * rate_mult)
-    legacy_mutation_rate = min(0.50, base_rate * 0.05 * legacy_rate_mult) # Old brain mutates at 5% speed (scaled)
-    
-    # Generate random chance arrays for legacy (prior-tier) region
-    base_rate = curriculum.get_active_mutation_rate(target_tier)
-    mutation_rate = min(0.95, base_rate * rate_mult)
-    legacy_mutation_rate = min(0.50, base_rate * 0.05 * legacy_rate_mult) # Old brain mutates at 5% speed (scaled)
+    legacy_mutation_rate = min(0.50, base_rate * 0.05 * legacy_rate_mult)
 
-    # Precompute anatomical/tier/spatial valid mask for current-tier Ito log-normal plasticity
-    N = blueprint.num_neurons
-    allowed_nodes_arr = curriculum.get_all_unlocked_nodes_up_to(target_tier)
-    allowed_node_mask_1d = np.zeros(N, dtype=bool)
-    if len(allowed_nodes_arr) > 0:
-        allowed_node_mask_1d[allowed_nodes_arr] = True
-    tier_valid_2d = np.outer(allowed_node_mask_1d, allowed_node_mask_1d)
-    anatomy_2d_m = blueprint.flat_anatomy_mask.reshape((N, N)) > 0.0
-    dist_2d_m = blueprint.distance_buffer.reshape((N, N))
-    is_local_m = (blueprint.neuron_type == 0).reshape(N, 1)
-    valid_2d_m = tier_valid_2d & anatomy_2d_m & (~(is_local_m & (dist_2d_m > blueprint.r_max)))
-    if hasattr(blueprint, 'idx_eye_l') and 0 <= blueprint.idx_eye_l < N:
-        valid_2d_m[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = False
-    if hasattr(blueprint, 'idx_eye_r') and 0 <= blueprint.idx_eye_r < N:
-        valid_2d_m[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = False
-    valid_plastic_idx = np.flatnonzero(valid_2d_m.ravel() & is_new_node_synapse)
-
-    lsets = _get_limbic_and_intero_node_sets(blueprint)
-    limbic_node_mask = np.zeros(N, dtype=bool)
-    if lsets['all_limbic']:
-        limbic_node_mask[list(lsets['all_limbic'])] = True
-
+    valid_plastic_idx = cache['valid_plastic_idx']
     if len(valid_plastic_idx) > 0:
-        src_p = valid_plastic_idx // N
-        dst_p = valid_plastic_idx % N
-        if hasattr(blueprint, 'node_biophysics_type'):
-            src_btype_p = blueprint.node_biophysics_type[src_p]
-            dst_btype_p = blueprint.node_biophysics_type[dst_p]
-            is_wm_p = (blueprint.neuron_type[src_p] == 1) & (src_btype_p != 1) & (src_btype_p != 10)
-            is_vis_src_p = (src_btype_p == 6)
-            if hasattr(blueprint, 'visual_domains_mask') and hasattr(blueprint, 'astrocyte_domains'):
-                vis_dom_mask = blueprint.visual_domains_mask
-                node_in_vis = np.zeros(N, dtype=bool)
-                for d_i, d_nodes in enumerate(blueprint.astrocyte_domains):
-                    if d_i < len(vis_dom_mask) and vis_dom_mask[d_i]:
-                        node_in_vis[d_nodes] = True
-                is_vis_src_p = is_vis_src_p | (node_in_vis[src_p] & (dst_btype_p == 7))
-            is_vis_fasc_p = is_wm_p & is_vis_src_p
-        else:
-            is_wm_p = (blueprint.neuron_type[src_p] == 1)
-            is_vis_fasc_p = np.zeros(len(valid_plastic_idx), dtype=bool)
-        is_fasc_p = is_vis_fasc_p | (is_wm_p & (limbic_node_mask[src_p] | limbic_node_mask[dst_p]))
-        d_p = blueprint.distance_buffer[valid_plastic_idx]
-        spatial_w_p = np.where(
-            is_fasc_p,
-            0.05 / (1.0 + 0.08 * d_p),
-            np.where(is_wm_p, 0.05 / (1.0 + 0.08 * (d_p * d_p)), 0.06)
-        )
         w_p = synapses_1d[valid_plastic_idx].copy()
-        s_p = signs_1d[valid_plastic_idx]
-        v_p = np.ones(len(valid_plastic_idx), dtype=bool)
-        mutate_plastic_subarray_ito(w_p, s_p, v_p, prof, mutation_rate, spatial_weights_sub=spatial_w_p)
+        mutate_plastic_subarray_ito(
+            w_p,
+            cache['signs_valid_plastic'],
+            cache['valid_plastic_ones'],
+            prof,
+            mutation_rate,
+            spatial_weights_sub=cache['spatial_w_p'],
+        )
         synapses_1d[valid_plastic_idx] = w_p
 
-    # Legacy (prior-tier ~is_new_node_synapse) mutation path preserved verbatim
-    legacy_mask_rolls = (np.random.rand(num_synapses) < legacy_mutation_rate) & (~is_new_node_synapse)
-    was_active = (synapses_1d != 0.0)
-    legacy_active_mask = legacy_mask_rolls & was_active
-    dormant_mut_mask = legacy_mask_rolls & (~was_active)
+    # Legacy (prior-tier) mutation path restricted strictly to anatomically/spatially valid slots
+    # (mathematically equivalent to rolling full N*N before Phase 2 sanitization, without 14.8 MB rand)
+    legacy_valid_idx = cache['legacy_valid_idx']
+    n_legacy_valid = len(legacy_valid_idx)
+    if n_legacy_valid > 0 and legacy_mutation_rate > 0.0:
+        leg_hit_pos = np.flatnonzero(np.random.rand(n_legacy_valid) < legacy_mutation_rate)
+        if len(leg_hit_pos) > 0:
+            hit_flat_idx = legacy_valid_idx[leg_hit_pos]
+            hit_w = synapses_1d[hit_flat_idx]
+            active_sub = (hit_w != 0.0)
+            n_leg_act = int(np.sum(active_sub))
+            if n_leg_act > 0:
+                synapses_1d[hit_flat_idx[active_sub]] += np.random.uniform(-legacy_amp, legacy_amp, n_leg_act)
 
-    num_legacy_active = int(np.sum(legacy_active_mask))
-    if num_legacy_active > 0:
-        # Prior-tier circuits only take reduced-amplitude perturbations when they pass the legacy gate
-        synapses_1d[legacy_active_mask] += np.random.uniform(-legacy_amp, legacy_amp, num_legacy_active)
+            dormant_sub_pos = leg_hit_pos[~active_sub]
+            if len(dormant_sub_pos) > 0:
+                sprout_prob = np.minimum(0.95, sprout_mult * cache['legacy_sprout_base'][dormant_sub_pos])
+                win_mask = np.random.rand(len(dormant_sub_pos)) < sprout_prob
+                if np.any(win_mask):
+                    win_sub_pos = dormant_sub_pos[win_mask]
+                    win_flat_idx = legacy_valid_idx[win_sub_pos]
+                    sprout_mag = np.random.uniform(0.004, 0.018, len(win_flat_idx))
+                    synapses_1d[win_flat_idx] = sprout_mag * cache['signs_legacy_valid'][win_sub_pos]
 
-    # Sparse distance-guided de-novo synaptogenesis on dormant legacy (w == 0) slots
-    dormant_indices = np.flatnonzero(dormant_mut_mask)
-    if len(dormant_indices) > 0:
-        src_nodes = dormant_indices // blueprint.num_neurons
-        dst_nodes = dormant_indices % blueprint.num_neurons
-        if hasattr(blueprint, 'node_biophysics_type'):
-            src_btype = blueprint.node_biophysics_type[src_nodes]
-            dst_btype = blueprint.node_biophysics_type[dst_nodes]
-            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1) & (src_btype != 1) & (src_btype != 10)
-            is_vis_src = (src_btype == 6)
-            if hasattr(blueprint, 'visual_domains_mask') and hasattr(blueprint, 'astrocyte_domains'):
-                vis_dom_mask = blueprint.visual_domains_mask
-                node_in_vis = np.zeros(blueprint.num_neurons, dtype=bool)
-                for d_i, d_nodes in enumerate(blueprint.astrocyte_domains):
-                    if d_i < len(vis_dom_mask) and vis_dom_mask[d_i]:
-                        node_in_vis[d_nodes] = True
-                is_vis_src = is_vis_src | (node_in_vis[src_nodes] & (dst_btype == 7))
-            is_visual_fascicle = is_myelinated_wm & is_vis_src
-        else:
-            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1)
-            is_visual_fascicle = np.zeros(len(dormant_indices), dtype=bool)
-        is_limbic_fascicle = is_myelinated_wm & (limbic_node_mask[src_nodes] | limbic_node_mask[dst_nodes])
-        is_fascicle = is_visual_fascicle | is_limbic_fascicle
-        d_dorm = blueprint.distance_buffer[dormant_indices]
-        sprout_prob = np.minimum(
-            0.95,
-            sprout_mult * np.where(
-                is_fascicle,
-                0.05 / (1.0 + 0.08 * d_dorm),
-                np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
-            )
-        )
-        sprout_winners = dormant_indices[np.random.rand(len(dormant_indices)) < sprout_prob]
-        if len(sprout_winners) > 0:
-            sprout_mag = np.random.uniform(0.004, 0.018, len(sprout_winners))
-            synapses_1d[sprout_winners] = sprout_mag * signs_1d[sprout_winners]
-    
     # ====================================================================
-    # 4. ENFORCE DALE'S PRINCIPLE (The Boundary Wall)
+    # 4. ENFORCE DALE'S PRINCIPLE & PHASE 2 SANITIZATION (In-Place)
     # ====================================================================
-    pos_mask = signs_1d > 0
-    neg_mask = signs_1d < 0
-    
-    synapses_1d[pos_mask] = np.clip(synapses_1d[pos_mask], 0.0, 2.0)
-    synapses_1d[neg_mask] = np.clip(synapses_1d[neg_mask], -2.0, 0.0)
+    brain_matrix = synapses_1d.reshape((N, N))
+    np.clip(brain_matrix, cache['clip_lo_2d'], cache['clip_hi_2d'], out=brain_matrix)
+    brain_matrix *= cache['sanitization_mask_2d']
 
     # 5. MUTATE PHYSIOLOGY (Tier-Gated Plasticity & physio_start Homeostatic Anchor)
     # - Future-tier genes (unlock_tier > target_tier): locked at 0% mutation (zero neutral drift)
@@ -1090,10 +1104,6 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     is_debut_gene = (unlock_tiers == target_tier)
     is_legacy_gene = (unlock_tiers < target_tier)
 
-    # Decouple physiological gene mutation probability from synaptic mutation_rate:
-    # Unlike the direct synaptic matrix (which expands 50x+ across tiers and uses mammalian
-    # quarter-power rate scaling to prevent mutational meltdown), physio_dna has a fixed
-    # 38-gene length and must keep consistent debut-tier (20%) and legacy-tier (1%) plasticity.
     base_physio_chance = min(0.95, float(getattr(curriculum, 'base_mutation_rate', 0.1)) * 2.0 * physio_mult)
     gene_chances = np.where(
         is_debut_gene,
@@ -1107,8 +1117,6 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     gene_ranges = blueprint.physio_max[:num_physio] - blueprint.physio_min[:num_physio]
     physio_dna += np.random.normal(0.0, 1.0, num_physio) * physio_sigma * gene_ranges * physio_mask
 
-    # Homeostatic pressure: anchor mutated genes toward biological baseline (physio_start)
-    # instead of skewed arithmetic midpoints (physio_min + physio_max) / 2.
     if hasattr(blueprint, 'physio_start') and len(blueprint.physio_start) >= num_physio:
         homeostatic_anchor = blueprint.physio_start[:num_physio]
     else:
@@ -1116,35 +1124,8 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     physio_dna -= (physio_dna - homeostatic_anchor) * pull_strength * physio_mask
     physio_dna = np.clip(physio_dna, blueprint.physio_min[:num_physio], blueprint.physio_max[:num_physio])
 
-    # --- PHASE 2: SANITIZATION (Apply Masks) ---
-    brain_matrix = synapses_1d.reshape((blueprint.num_neurons, blueprint.num_neurons))
-    
-    # A. Enforce Anatomy Stencil
-    anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
-    brain_matrix *= anatomy_2d
-
-    # ---> NEW: THE RETINA SHIELD <---
-    if hasattr(blueprint, 'idx_eye_l'):
-        brain_matrix[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
-    if hasattr(blueprint, 'idx_eye_r'):
-        brain_matrix[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
-    
-    # B. Enforce Spatial Wiring Limits (Grey Matter)
-    dist_2d = blueprint.distance_buffer.reshape((blueprint.num_neurons, blueprint.num_neurons))
-    is_local = (blueprint.neuron_type == 0).reshape(blueprint.num_neurons, 1)
-    spatial_invalid = is_local & (dist_2d > blueprint.r_max)
-    brain_matrix[spatial_invalid] = 0.0
-    
-    # C. Enforce Tier Mask (Phylogenetic Silencer)
-    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
-    tier_mask_2d = np.zeros((blueprint.num_neurons, blueprint.num_neurons))
-    if len(allowed_nodes) > 0:
-        tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
-            
-    brain_matrix *= tier_mask_2d
-    
     # 6. RECOMBINE AND RETURN
-    return np.concatenate((brain_matrix.flatten(), physio_dna))
+    return np.concatenate((synapses_1d, physio_dna))
 
 
 def crossover_dna(dna_a, dna_b, blueprint, curriculum, target_tier, mode="domain_block", polygenic_blend=0.10, rng=None):
@@ -1262,28 +1243,9 @@ def crossover_dna(dna_a, dna_b, blueprint, curriculum, target_tier, mode="domain
 
     physio_child = np.clip(physio_child, blueprint.physio_min[:num_physio], blueprint.physio_max[:num_physio])
 
-    # Enforce Dale's Principle, Anatomy Stencil, Retina Shield, Grey Matter r_max, and Tier Mask
-    signs_2d = blueprint.node_signs.reshape((N, 1))
-    pos_rows = (signs_2d > 0.0)
-    neg_rows = (signs_2d < 0.0)
-    child_mat = np.where(pos_rows, np.clip(child_mat, 0.0, 2.0), np.where(neg_rows, np.clip(child_mat, -2.0, 0.0), 0.0))
+    # Enforce Dale's Principle, Anatomy Stencil, Retina Shield, Grey Matter r_max, and Tier Mask (Cached)
+    cache = _get_tier_genetics_cache(blueprint, curriculum, target_tier)
+    np.clip(child_mat, cache['clip_lo_2d'], cache['clip_hi_2d'], out=child_mat)
+    child_mat *= cache['sanitization_mask_2d']
 
-    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
-    child_mat *= anatomy_2d
-
-    if hasattr(blueprint, 'idx_eye_l'):
-        child_mat[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
-    if hasattr(blueprint, 'idx_eye_r'):
-        child_mat[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
-
-    dist_2d = blueprint.distance_buffer.reshape((N, N))
-    is_local = (blueprint.neuron_type == 0).reshape((N, 1))
-    child_mat[is_local & (dist_2d > blueprint.r_max)] = 0.0
-
-    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
-    tier_mask_2d = np.zeros((N, N), dtype=np.float64)
-    if len(allowed_nodes) > 0:
-        tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
-    child_mat *= tier_mask_2d
-
-    return np.concatenate((child_mat.flatten(), physio_child))
+    return np.concatenate((child_mat.ravel(), physio_child))

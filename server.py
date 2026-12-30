@@ -39,7 +39,7 @@ TIMEOUT_SECONDS = 15.0
 EGG_INCUBATION_FRAMES = 250
 EGG_MAX_HEALTH = 50.0
 
-@njit(fastmath=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def multiplayer_physics_step(
     intent_cache, client_num_motors,
     thruster_l_mask, thruster_r_mask,

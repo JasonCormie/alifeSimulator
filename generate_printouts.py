@@ -1,18 +1,19 @@
 #!/home/jason/.venvs/worm/bin/python
 """
-ALIFE Neuro-Glial Architecture Printout Generator (Blueprint v11 Option A — Ventral Midline Hub)
+ALIFE Neuro-Glial Architecture Printout Generator (Blueprint v12 — Full Neuro-Glial Cognition 2.5D)
 Generates high-contrast, publication-grade black & white printable 300-DPI domain maps
-for all 6 physical 2.5D cards:
+for all 7 physical 2.5D cards (1,360 neurons, 75 astrocyte domains, 42 physio_dna genes):
   Sheet 1: CARD_VIS_L   (8x8x4 Left Retino-Tectal Laminar Sandwich, 256 nodes)
   Sheet 2: CARD_VIS_R   (8x8x4 Right Retino-Tectal Laminar Sandwich, 256 nodes)
-  Sheet 3: CARD_COG_DG  (16x6x3 Bilateral Hippocampal Sandwich, 256 nodes)
-  Sheet 4: MOTHERBOARD  (16x16 Pure Bilateral 8-West L / 8-East R Chassis, 256 nodes)
-  Sheet 5: CARD_MIDLINE (5x16 Ventral Sub-Motherboard Midline Hub Z=-1.0, 80 nodes)
-  Sheet 6: CARD_CB      (16x4 Bilateral Cerebellum + Midline Vermis, 64 nodes + v11 Summary)
-plus a combined 6-page printable PDF.
+  Sheet 3: CARD_COG_DG  (16x7x3 Bilateral Hippocampal Spatial Loop Sandwich, 256 nodes, 16 domains)
+  Sheet 4: MOTHERBOARD  (16x16 Pure Bilateral 8-West L / 8-East R Chassis, 256 nodes, 14 domains)
+  Sheet 5: CARD_MIDLINE (5x16 Ventral Sub-Motherboard Midline Hub Z=-1.0, 80 nodes, 7 domains)
+  Sheet 6: CARD_PFC_BG  (16x12 Dorsal Mezzanine PFC / Thalamus / BG / CTA / Grip Z=+1.0, 192 nodes, 18 domains)
+  Sheet 7: CARD_CB      (16x4 Bilateral Cerebellum + Midline Vermis, 64 nodes, 12 domains + v12 Summary)
+plus a combined 7-page printable PDF.
 
 Usage:
-    ~/.venvs/worm/bin/python generate_printouts.py [--species species_org_v12.json]
+    python3 generate_printouts.py [--species species_org_v12.json]
 """
 
 import os
@@ -42,11 +43,10 @@ def _style_table(table, header_color="#E0E0E0"):
 
 def _draw_footer(fig, sheet_tag, spec_note=None):
     left_note = spec_note or (
-        "PRINTABLE SPECIFICATION: 100% High-Contrast Black & White | "
-        "Filled Black Circle = Labeled Sensor/Intero/Motor | Double Ring = Splenial Seam / WM"
+        "100% B&W Print | Filled Black = Labeled Sensor/Intero/Motor | Double Ring = Splenial/WM"
     )
-    fig.text(0.035, 0.010, left_note, fontsize=5.5, style="italic")
-    fig.text(0.965, 0.010, f"{sheet_tag} — ALIFE Blueprint v11 (Option A)", fontsize=5.5, ha="right", style="italic")
+    fig.text(0.035, 0.010, left_note, fontsize=5.3, style="italic")
+    fig.text(0.965, 0.010, f"{sheet_tag} | ALIFE v12 (7 Cards, 75 Domains, 1,360 N)", fontsize=5.3, ha="right", style="italic")
 
 
 def _render_visual_sandwich_sheet(bp: OrganismBlueprint, side: str, out_dir: str):
@@ -67,10 +67,10 @@ def _render_visual_sandwich_sheet(bp: OrganismBlueprint, side: str, out_dir: str
     fig = plt.figure(figsize=(8.5, 11), dpi=300)
     fig.patch.set_facecolor("white")
 
-    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v11 — PRINTABLE BRAIN ARCHITECTURE MAP",
+    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v12 — PRINTABLE BRAIN ARCHITECTURE MAP",
                  fontsize=11.2, fontweight="bold", fontfamily="sans-serif", y=0.980)
     plt.figtext(0.5, 0.957,
-                f"SHEET {sheet_num} OF 6: [{card_name}] {'LEFT' if is_left else 'RIGHT'} RETINO-TECTAL 8×8×4 LAMINAR SANDWICH",
+                f"SHEET {sheet_num} OF 7: [{card_name}] {'LEFT' if is_left else 'RIGHT'} RETINO-TECTAL 8×8×4 LAMINAR SANDWICH",
                 fontsize=9.6, fontweight="bold", ha="center")
     plt.figtext(0.5, 0.941,
                 f"Partition: {part_label} | 4 Parallel 8×8 Blades (256 Neurons) | {edge_label}",
@@ -162,7 +162,7 @@ def _render_visual_sandwich_sheet(bp: OrganismBlueprint, side: str, out_dir: str
     table.scale(1.0, 1.50)
     _style_table(table)
 
-    _draw_footer(fig, f"SHEET {sheet_num} OF 6")
+    _draw_footer(fig, f"SHEET {sheet_num} OF 7")
     fname = os.path.join(out_dir, f"{card_name.lower()}_domain_map.png")
     fig.savefig(fname, dpi=300, facecolor="white")
     plt.close(fig)
@@ -171,64 +171,62 @@ def _render_visual_sandwich_sheet(bp: OrganismBlueprint, side: str, out_dir: str
 
 
 def _render_cog_dg_sheet(bp: OrganismBlueprint, out_dir: str):
-    """Sheet 3 of 6: CARD_COG_DG Bilateral Hippocampal 3D Laminar Sandwich (256 neurons: 512..767)."""
+    """Sheet 3 of 7: CARD_COG_DG v12 16-Domain Bilateral Hippocampal Spatial Loop (256 neurons: 512..767)."""
     grid = np.zeros((16, 16), dtype=int)
-    for n in range(512, 768):
-        if n >= 672:
-            off = n - 672
-            r, c = 5 + (off // 16), off % 16
-        elif n >= 592:
-            off = n - 592
-            r, c = off // 16, off % 16
-        else:
-            off = n - 512
-            r, c = 11 + (off // 16), off % 16
-        grid[r, c] = n
+    cog_rows = [
+        ("SUBICULUM", 0, 1, "Y=0, Z=6", "#E5E5E5", "..", "Subiculum Readout (Type 18) → mPFC/LS/NAc"),
+        ("CA1",       1, 2, "Y=-1, Z=6..7", "#F4F4F4", "//", "CA1 Comparator (Type 17) — BTSP 2.5s (Gene 38)"),
+        ("CA3",       3, 2, "Y=-2, Z=4..5", "#DCDCDC", "\\\\", "CA3 Autoassoc (Type 16) — VHC/DHC Bridge & SWR Replay"),
+        ("MEC_GRID",  5, 2, "Y=-1, Z=4..5", "#EFEFEF", "xx", "MEC Grid Torus (Type 15) — Couey E–I (No E→E)"),
+        ("POS_HD",    7, 1, "Y=0, Z=4", "#F8F8F8", "", "Postsubicular HD Ring (Type 14) — Cosine Heading"),
+        ("CORE3",     8, 2, "Y=-2, Z=1..2", "#E2E2E2", "\\\\", "Hilar Mossy Cells (Type 4, EIF) — VHC/DHC Bridge"),
+        ("CORE2",    10, 3, "Y=-1, Z=1..3", "#F6F6F6", "++", "abGC Granule Cells (Type 3) — Fissure Isolated"),
+        ("CORE1",    13, 3, "Y=0, Z=1..3", "#EAEAEA", "..", "Mature DG Granule (Type 3, Zn2+) — Fissure Isolated"),
+    ]
+    for prefix, r0, r_cnt, _, _, _, _ in cog_rows:
+        for suffix, c0 in (("_L", 0), ("_R", 8)):
+            nodes = bp.named_domains.get(prefix + suffix, [])
+            for k, n_idx in enumerate(nodes):
+                grid[r0 + (k // 8), c0 + (k % 8)] = n_idx
 
     fig = plt.figure(figsize=(8.5, 11), dpi=300)
     fig.patch.set_facecolor("white")
 
-    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v11 — PRINTABLE BRAIN ARCHITECTURE MAP",
+    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v12 — PRINTABLE BRAIN ARCHITECTURE MAP",
                  fontsize=11.2, fontweight="bold", fontfamily="sans-serif", y=0.980)
-    plt.figtext(0.5, 0.957, "SHEET 3 OF 6: [CARD_COG_DG] BILATERAL HIPPOCAMPAL 3D LAMINAR SANDWICH",
-                fontsize=9.6, fontweight="bold", ha="center")
+    plt.figtext(0.5, 0.957, "SHEET 3 OF 7: [CARD_COG_DG] 16-DOMAIN BILATERAL HIPPOCAMPAL SPATIAL LOOP",
+                fontsize=9.4, fontweight="bold", ha="center")
     plt.figtext(0.5, 0.941,
-                "Partitions: HEMISPHERE_L (C0..C7, 128) | Hippocampal Fissure | HEMISPHERE_R (C8..C15, 128) | NORTH SLOT BUS (16 PINS)",
-                fontsize=7.3, ha="center", style="italic")
+                "Partitions: HEMISPHERE_L (C0..C7, 128) | Fissure X=7.5 | HEMISPHERE_R (C8..C15, 128) | NORTH SLOT BUS (16×7×3)",
+                fontsize=7.2, ha="center", style="italic")
     plt.figtext(0.5, 0.927,
-                "3 Laminar Blades: CORE2_L/R (Y=-2, Z=1..5) | CORE3_L/R (Y=-1, Z=1..6, VHC/DHC Commissure) | CORE1_L/R (Y=0, Z=1..5)",
-                fontsize=7.1, ha="center", color="#222222")
+                "Blade Y=0: CORE1/PoS/SUB | Blade Y=-1: CORE2/MEC/CA1 | Blade Y=-2: CORE3/CA3 (Commissural VHC/DHC Bridges)",
+                fontsize=7.0, ha="center", color="#222222")
 
-    ax = fig.add_axes([0.15, 0.37, 0.69, 0.51])
+    ax = fig.add_axes([0.13, 0.435, 0.65, 0.455])
     ax.set_facecolor("white")
     ax.set_xlim(-0.5, 15.5)
     ax.set_ylim(15.5, -0.5)
 
-    domains = [
-        ("CORE2_L", (0, 4), (0, 7), "Y=-2, Z=1..5", "white", "++", "HEMI_L", "Adult-Born Granule Cells (Type 3, abGC) — Fissure Isolated"),
-        ("CORE2_R", (0, 4), (8, 15), "Y=-2, Z=1..5", "#F9F9F9", "++", "HEMI_R", "Adult-Born Granule Cells (Type 3, abGC) — Fissure Isolated"),
-        ("CORE3_L", (5, 10), (0, 7), "Y=-1, Z=1..6", "#EAEAEA", "\\\\", "HEMI_L", "Hilar Mossy Cells (Type 4, EIF) — VHC/DHC Commissure + Bridge"),
-        ("CORE3_R", (5, 10), (8, 15), "Y=-1, Z=1..6", "#E2E2E2", "\\\\", "HEMI_R", "Hilar Mossy Cells (Type 4, EIF) — VHC/DHC Commissure + Bridge"),
-        ("CORE1_L", (11, 15), (0, 7), "Y=0, Z=1..5", "#F4F4F4", "..", "HEMI_L", "Mature DG Granule Cells (Type 3, Zn2+) — Fissure Isolated"),
-        ("CORE1_R", (11, 15), (8, 15), "Y=0, Z=1..5", "#ECECEC", "..", "HEMI_R", "Mature DG Granule Cells (Type 3, Zn2+) — Fissure Isolated"),
-    ]
-
-    for _, (r0, r1), (c0, c1), _, fill, hatch, _, _ in domains:
-        ax.add_patch(patches.Rectangle(
-            (c0 - 0.45, r0 - 0.45), (c1 - c0 + 1) - 0.1, (r1 - r0 + 1) - 0.1,
-            facecolor=fill, hatch=hatch, edgecolor="black", lw=1.4, zorder=1
-        ))
-
-    ax.text(15.65, 2.0, "◀ CORE2_L/R (abGC)\n   [Y=-2, Z=1..5]\n   Fissure Severed", fontsize=6.0, fontweight="bold", va="center")
-    ax.text(15.65, 7.5, "◀ CORE3_L/R (HILUS)\n   [Y=-1, Z=1..6]\n   VHC/DHC Bridge", fontsize=6.0, fontweight="bold", va="center")
-    ax.text(15.65, 13.0, "◀ CORE1_L/R (DG)\n   [Y=0, Z=1..5]\n   Fissure Severed", fontsize=6.0, fontweight="bold", va="center")
+    for prefix, r0, r_cnt, plane, fill, hatch, _ in cog_rows:
+        r1 = r0 + r_cnt - 1
+        for suffix, (c0, c1) in (("_L", (0, 7)), ("_R", (8, 15))):
+            shade = fill if suffix == "_L" else ("#EDEDED" if fill == "#F4F4F4" else fill)
+            ax.add_patch(patches.Rectangle(
+                (c0 - 0.45, r0 - 0.45), (c1 - c0 + 1) - 0.1, (r1 - r0 + 1) - 0.1,
+                facecolor=shade, hatch=hatch, edgecolor="black", lw=1.25, zorder=1
+            ))
+        ym = (r0 + r1) / 2.0
+        tag_extra = " ★" if prefix in ("CA3", "CORE3") else ""
+        ax.text(15.70, ym, f"◀ {prefix}{tag_extra} [{plane}]", fontsize=5.0, fontweight="bold", va="center")
 
     ax.axvline(7.42, color="black", lw=1.5, zorder=2.6)
     ax.axvline(7.58, color="black", lw=1.5, zorder=2.6)
-    ax.text(3.5, -0.60, "HEMISPHERE_L (X=0..7)", fontsize=6.2, fontweight="bold", ha="center", va="bottom")
-    ax.text(11.5, -0.60, "HEMISPHERE_R (X=8..15)", fontsize=6.2, fontweight="bold", ha="center", va="bottom")
-    ax.text(7.5, 7.5, "VHC/DHC\nCOMMISSURE", fontsize=4.8, fontweight="bold", ha="center", va="center",
-            bbox=dict(boxstyle="square,pad=0.15", fc="white", ec="black", lw=0.8), zorder=6)
+    ax.text(3.5, -0.60, "HEMISPHERE_L (X=0..7)", fontsize=6.0, fontweight="bold", ha="center", va="bottom")
+    ax.text(11.5, -0.60, "HEMISPHERE_R (X=8..15)", fontsize=6.0, fontweight="bold", ha="center", va="bottom")
+    for yc_lbl, txt_c in ((3.5, "CA3 BRIDGE"), (8.5, "VHC/DHC")):
+        ax.text(7.5, yc_lbl, txt_c, fontsize=4.0, fontweight="bold", ha="center", va="center",
+                bbox=dict(boxstyle="square,pad=0.10", fc="white", ec="black", lw=0.7), zorder=6)
 
     for g in range(17):
         ax.axvline(g - 0.5, color="#D0D0D0", lw=0.45, ls=":", zorder=2)
@@ -238,43 +236,46 @@ def _render_cog_dg_sheet(bp: OrganismBlueprint, out_dir: str):
         for c in range(16):
             n_idx = grid[r, c]
             if bp.neuron_type[n_idx] == 1:
-                ax.add_patch(patches.Circle((c, r), 0.39, facecolor="none", edgecolor="black", lw=1.0, zorder=2.8))
-            ax.add_patch(patches.Circle((c, r), 0.31, facecolor="white", edgecolor="black", lw=0.75, zorder=3))
-            ax.text(c, r, str(n_idx), fontsize=4.5, ha="center", va="center", color="black", zorder=4)
+                ax.add_patch(patches.Circle((c, r), 0.39, facecolor="none", edgecolor="black", lw=0.95, zorder=2.8))
+            ax.add_patch(patches.Circle((c, r), 0.30, facecolor="white", edgecolor="black", lw=0.70, zorder=3))
+            ax.text(c, r, str(n_idx), fontsize=4.3, ha="center", va="center", color="black", zorder=4)
 
     ax.set_xticks(range(16))
-    ax.set_xticklabels([f"C{c}" for c in range(16)], fontsize=5.3)
+    ax.set_xticklabels([f"C{c}" for c in range(16)], fontsize=5.1)
     ax.set_yticks(range(16))
-    row_labels = (
-        [f"R{r} (Y=-2 Z={r+1})" for r in range(5)]
-        + [f"R{r} (Y=-1 Z={r-4})" for r in range(5, 11)]
-        + [f"R{r} (Y=0 Z={r-10})" for r in range(11, 16)]
-    )
-    ax.set_yticklabels(row_labels, fontsize=5.2)
-    ax.set_ylabel("LAMINAR ROWS / ELEVATION", fontsize=6.6, fontweight="bold", labelpad=5)
+    row_labels = [
+        "R0 SUB", "R1 CA1", "R2 CA1", "R3 CA3", "R4 CA3",
+        "R5 MEC", "R6 MEC", "R7 PoS", "R8 C3", "R9 C3",
+        "R10 C2", "R11 C2", "R12 C2", "R13 C1", "R14 C1", "R15 C1",
+    ]
+    ax.set_yticklabels(row_labels, fontsize=4.9)
+    ax.set_ylabel("UNROLLED 16-DOMAIN STACK (3 PARALLEL BLADES)", fontsize=6.0, fontweight="bold", labelpad=5)
 
     ax.add_patch(patches.Rectangle((-0.45, 16.05), 15.9, 0.65, facecolor="#F0F0F0", edgecolor="black", lw=1.2, zorder=2, clip_on=False))
     for p in range(16):
         ax.add_patch(patches.Rectangle((p - 0.25, 16.15), 0.5, 0.45, facecolor="black", edgecolor="black", zorder=3, clip_on=False))
         ax.text(p, 16.37, f"{p}", fontsize=4.2, color="white", ha="center", va="center", fontweight="bold", zorder=4, clip_on=False)
-    ax.text(7.5, 16.92, "▲ 16-PIN EDGE CONNECTOR BUS (NORTH SLOT BUS — MATES WITH MOTHERBOARD Y=0) ▲",
-            fontsize=6.1, fontweight="bold", ha="center", va="top", clip_on=False)
+    ax.text(7.5, 16.90, "▲ 16-PIN EDGE CONNECTOR BUS (NORTH SLOT BUS — MATES WITH MOTHERBOARD Y=0) ▲",
+            fontsize=5.8, fontweight="bold", ha="center", va="top", clip_on=False)
 
-    tab_ax = fig.add_axes([0.035, 0.035, 0.93, 0.260])
+    tab_ax = fig.add_axes([0.030, 0.036, 0.94, 0.345])
     tab_ax.axis("off")
-    table_data = [["Domain", "ID", "Hemi", "Cols", "Plane", "Nodes (Cnt)", "Functional & Commissural Role"]]
-    for name, _, (c0, c1), z_str, _, _, hemi, role in domains:
-        d_idx = bp.domain_name_to_idx[name]
-        nodes = bp.named_domains[name]
-        table_data.append([name, f"D{d_idx:02d}", hemi, f"C{c0}..C{c1}", z_str, f"{min(nodes)}..{max(nodes)} ({len(nodes)})", role])
+    table_data = [["Domain", "ID", "Hemi", "Cols", "Plane", "Nodes (Cnt)", "Biophysics & Spatial Loop Role (★ = Fibrous Bridge)"]]
+    for prefix, r0, r_cnt, plane, _, _, role in cog_rows:
+        for suffix, hemi, c_str in (("_L", "HEMI_L", "C0..C7"), ("_R", "HEMI_R", "C8..C15")):
+            d_name = prefix + suffix
+            d_idx = bp.domain_name_to_idx[d_name]
+            nodes = bp.named_domains[d_name]
+            table_data.append([d_name, f"D{d_idx:02d}", hemi, c_str, plane, f"{min(nodes)}..{max(nodes)} ({len(nodes)})", role])
+
     table = tab_ax.table(cellText=table_data, loc="upper center", cellLoc="left",
-                         colWidths=[0.11, 0.045, 0.075, 0.075, 0.115, 0.135, 0.445])
+                         colWidths=[0.130, 0.044, 0.068, 0.068, 0.110, 0.125, 0.455])
     table.auto_set_font_size(False)
-    table.set_fontsize(5.7)
-    table.scale(1.0, 1.40)
+    table.set_fontsize(4.8)
+    table.scale(1.0, 1.07)
     _style_table(table)
 
-    _draw_footer(fig, "SHEET 3 OF 6")
+    _draw_footer(fig, "SHEET 3 OF 7")
     fname = os.path.join(out_dir, "card_cog_dg_domain_map.png")
     fig.savefig(fname, dpi=300, facecolor="white")
     plt.close(fig)
@@ -283,11 +284,7 @@ def _render_cog_dg_sheet(bp: OrganismBlueprint, out_dir: str):
 
 
 def _render_motherboard_sheet(bp: OrganismBlueprint, out_dir: str):
-    """
-    Sheet 4 of 6: MOTHERBOARD (16x16 PURE BILATERAL Subcortical Chassis, 256 neurons: 768..1023, 14 domains)
-    Exact 8-West HEMISPHERE_L (C0..C7, 128) | Fissure X=7.5 | 8-East HEMISPHERE_R (C8..C15, 128).
-    Zero midline domains on Z=0 — all unpaired midline hubs reside ventrally on CARD_MIDLINE (Sheet 5).
-    """
+    """Sheet 4 of 7: MOTHERBOARD (16x16 PURE BILATERAL Subcortical Chassis, 256 neurons: 768..1023, 14 domains)."""
     grid = np.zeros((16, 16), dtype=int)
     for n in range(768, 1024):
         off = n - 768
@@ -297,17 +294,17 @@ def _render_motherboard_sheet(bp: OrganismBlueprint, out_dir: str):
     fig = plt.figure(figsize=(8.5, 11), dpi=300)
     fig.patch.set_facecolor("white")
 
-    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v11 — PRINTABLE BRAIN ARCHITECTURE MAP",
+    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v12 — PRINTABLE BRAIN ARCHITECTURE MAP",
                  fontsize=11.2, fontweight="bold", fontfamily="sans-serif", y=0.980)
     plt.figtext(0.5, 0.957,
-                "SHEET 4 OF 6: [MOTHERBOARD] PURE BILATERAL CHASSIS (8-WEST L | 8-EAST R, 14 DOMAINS)",
+                "SHEET 4 OF 7: [MOTHERBOARD] PURE BILATERAL CHASSIS (8-WEST L | 8-EAST R, 14 DOMAINS)",
                 fontsize=9.4, fontweight="bold", ha="center")
     plt.figtext(0.5, 0.941,
-                "5-PORT HOST: N (COG_DG) | W (VIS_L) | E (VIS_R) | S (CARD_CB) | VENTRAL VIAS (CARD_MIDLINE Z=-1) | 128 L / 128 R",
-                fontsize=7.2, ha="center", style="italic")
+                "6-PORT HOST: N (COG_DG) | W (VIS_L) | E (VIS_R) | S (CARD_CB) | DORSAL (PFC_BG Z=+1) | VENTRAL (MIDLINE Z=-1)",
+                fontsize=7.0, ha="center", style="italic")
     plt.figtext(0.5, 0.927,
-                "Z = 0.0 (r_max = 3.2) | Spacious AMYGDALA_L/R (12 ea) & HABENULA_L/R (12 ea) | Zero Unpaired Domains on Z=0",
-                fontsize=7.0, ha="center", color="#222222")
+                "Z = 0.0 (r_max = 3.2) | BLA Rspo2+/Ppp1r1b+/VIP+/ITC Subtypes | Stereo Thermal & Dual-Channel OR1/OR2 Olfaction",
+                fontsize=6.9, ha="center", color="#222222")
 
     ax = fig.add_axes([0.16, 0.455, 0.67, 0.425])
     ax.set_facecolor("white")
@@ -315,20 +312,20 @@ def _render_motherboard_sheet(bp: OrganismBlueprint, out_dir: str):
     ax.set_ylim(15.5, -0.5)
 
     rect_domains = [
-        ("THERMAL_L", (0, 1), (0, 3), "#F8F8F8", "", "HEMI_L", "West Thermal (8: 2 sens + 6 hid): Cold (#769), Hot (#770)"),
-        ("AMYGDALA_L", (0, 2), (4, 7), "#EAEAEA", "//", "HEMI_L", "Left Limbic Fear (12: 2 hub + 10 hid): BLA_L (#789), CeA_L (#790) ← PAIN_L"),
-        ("AMYGDALA_R", (0, 2), (8, 11), "#E2E2E2", "//", "HEMI_R", "Right Limbic Fear (12: 2 hub + 10 hid): CeA_R (#793), BLA_R (#794) ← PAIN_R"),
-        ("THERMAL_R", (0, 1), (12, 15), "#F8F8F8", "", "HEMI_R", "East Thermal (8: 2 sens + 6 hid): Hot (#781), Cold (#782)"),
-        ("OLFACTORY_L", (2, 5), (0, 3), "white", "\\\\", "HEMI_L", "West Olfactory (16, Robo3.2): Bird (#801), Bots (#802), Food (#833, #834)"),
-        ("HABENULA_L", (3, 5), (4, 7), "#DCDCDC", "++", "HEMI_L", "Left LHb (12, Type 9 VGLUT2+): LHbL_L (#837), LHbM_L (#838) → IPN (d=2.50)"),
-        ("HABENULA_R", (3, 5), (8, 11), "#D4D4D4", "++", "HEMI_R", "Right LHb (12, Type 9 VGLUT2+): LHbM_R (#841), LHbL_R (#842) → IPN (d=2.50)"),
-        ("OLFACTORY_R", (2, 5), (12, 15), "white", "\\\\", "HEMI_R", "East Olfactory (16, Robo3.2): Bots (#813), Bird (#814), Food (#845, #846)"),
+        ("THERMAL_L", (0, 1), (0, 3), "#F8F8F8", "", "HEMI_L", "West Stereo Thermal (8): Cold (#769), Hot (#770) — ±90° Lateral + Huddling"),
+        ("AMYGDALA_L", (0, 2), (4, 7), "#EAEAEA", "//", "HEMI_L", "Left BLA/CeA (12): Rspo2+/Ppp1r1b+/VIP+/ITCdm/vm; BLA_L(#789), CeA_L(#790)"),
+        ("AMYGDALA_R", (0, 2), (8, 11), "#E2E2E2", "//", "HEMI_R", "Right BLA/CeA (12): Rspo2+/Ppp1r1b+/VIP+/ITCdm/vm; CeA_R(#793), BLA_R(#794)"),
+        ("THERMAL_R", (0, 1), (12, 15), "#F8F8F8", "", "HEMI_R", "East Stereo Thermal (8): Hot (#781), Cold (#782) — ±90° Lateral + Huddling"),
+        ("OLFACTORY_L", (2, 5), (0, 3), "white", "\\\\", "HEMI_L", "West Olf (16, OR1/OR2 CTA): Bird(#801), Bots(#802), Food_1/2(#833,#834)"),
+        ("HABENULA_L", (3, 5), (4, 7), "#DCDCDC", "++", "HEMI_L", "Left LHb (12, Type 9 VGLUT2+): LHbL_L(#837), LHbM_L(#838) → IPN (d=2.50)"),
+        ("HABENULA_R", (3, 5), (8, 11), "#D4D4D4", "++", "HEMI_R", "Right LHb (12, Type 9 VGLUT2+): LHbM_R(#841), LHbL_R(#842) → IPN (d=2.50)"),
+        ("OLFACTORY_R", (2, 5), (12, 15), "white", "\\\\", "HEMI_R", "East Olf (16, OR1/OR2 CTA): Bots(#813), Bird(#814), Food_2/1(#845,#846)"),
         ("GEN3_L", (6, 11), (0, 7), "#F2F2F2", "", "HEMI_L", "Left SC Premotor (48: 24 mSC Uncrossed / 24 lSC Crossed); Fast IHI tau=1"),
         ("GEN3_R", (6, 11), (8, 15), "#EBEBEB", "", "HEMI_R", "Right SC Premotor (48: 24 mSC Uncrossed / 24 lSC Crossed); Fast IHI tau=1"),
-        ("SPINAL_REFLEX_L", (12, 13), (0, 7), "white", "//", "HEMI_L", "Left Reflex Arc (16: 2 sens + 14 hid): TOUCH_L (#961), PAIN_L (#962)"),
-        ("SPINAL_REFLEX_R", (12, 13), (8, 15), "white", "//", "HEMI_R", "Right Reflex Arc (16: 2 sens + 14 hid): PAIN_R (#973), TOUCH_R (#974)"),
-        ("OUT_L", (14, 15), (0, 7), "#DEDEDE", "", "HEMI_L", "Left Motor Pool (16, Final Common Pathway): OUT_L_1 (#994), OUT_L_2 (#1010)"),
-        ("OUT_R", (14, 15), (8, 15), "#D8D8D8", "", "HEMI_R", "Right Motor Pool (16, Final Common Pathway): OUT_R_1 (#1005), OUT_R_2 (#1021)"),
+        ("SPINAL_REFLEX_L", (12, 13), (0, 7), "white", "//", "HEMI_L", "Left Reflex Arc (16, V0d/dI6 CINs): TOUCH_L(#961), PAIN_L(#962)"),
+        ("SPINAL_REFLEX_R", (12, 13), (8, 15), "white", "//", "HEMI_R", "Right Reflex Arc (16, V0d/dI6 CINs): PAIN_R(#973), TOUCH_R(#974)"),
+        ("OUT_L", (14, 15), (0, 7), "#DEDEDE", "", "HEMI_L", "Left Motor Pool (16, 70% Inh + RC #993,#1009): OUT_L_1(#994), OUT_L_2(#1010)"),
+        ("OUT_R", (14, 15), (8, 15), "#D8D8D8", "", "HEMI_R", "Right Motor Pool (16, 70% Inh + RC #1006,#1022): OUT_R_1(#1005), OUT_R_2(#1021)"),
     ]
 
     for _, (r0, r1), (c0, c1), fill, hatch, _, _ in rect_domains:
@@ -337,10 +334,10 @@ def _render_motherboard_sheet(bp: OrganismBlueprint, out_dir: str):
             facecolor=fill, hatch=hatch, edgecolor="black", lw=1.35, zorder=1
         ))
 
-    # Central double-line Bilateral Midline Fissure at X=7.5 + Ventral Via footprint dashed box (X=5..10)
     ax.axvline(7.42, color="black", lw=1.6, zorder=2.5)
     ax.axvline(7.58, color="black", lw=1.6, zorder=2.5)
     ax.add_patch(patches.Rectangle((5.0, -0.42), 5.0, 15.84, facecolor="none", edgecolor="#555555", lw=1.0, ls="--", zorder=2.3))
+    ax.add_patch(patches.Rectangle((-0.42, -0.42), 15.84, 11.84, facecolor="none", edgecolor="#333333", lw=0.9, ls="-.", zorder=2.2))
 
     ax.text(3.5, -0.62, "WEST: HEMISPHERE_L (C0..C7 · 128 NODES)", fontsize=5.8, fontweight="bold", ha="center", va="bottom")
     ax.text(11.5, -0.62, "EAST: HEMISPHERE_R (C8..C15 · 128 NODES)", fontsize=5.8, fontweight="bold", ha="center", va="bottom")
@@ -380,15 +377,15 @@ def _render_motherboard_sheet(bp: OrganismBlueprint, out_dir: str):
     ax.set_yticklabels([f"R{r} (Y={r})" for r in range(16)], fontsize=5.2)
     ax.set_ylabel("CHASSIS ROWS (Y)", fontsize=6.5, fontweight="bold", labelpad=15)
 
-    ax.text(7.5, -1.16, "▲ NORTH SLOT BUS (16 PINS) ➔ CARD_COG_DG ▲", fontsize=5.8, fontweight="bold", ha="center", va="bottom")
+    ax.text(7.5, -1.16, "▲ NORTH SLOT BUS (16 PINS) ➔ CARD_COG_DG (16×7×3) ▲", fontsize=5.8, fontweight="bold", ha="center", va="bottom")
     ax.text(-2.05, 7.5, "◄ WEST SLOT BUS (16 PINS)\n(CARD_VIS_L 8×8×4)", fontsize=5.3, fontweight="bold", ha="center", va="center", rotation=90)
     ax.text(17.55, 7.5, "EAST SLOT BUS (16 PINS) ►\n(CARD_VIS_R 8×8×4)", fontsize=5.3, fontweight="bold", ha="center", va="center", rotation=270)
-    ax.text(7.5, 16.38, "▼ SOUTH SLOT BUS ➔ CARD_CB | DASHED CENTER ZONE (X=5.5..9.5) ➔ VENTRAL CARD_MIDLINE (Z=-1) ▼",
-            fontsize=5.3, fontweight="bold", ha="center", va="top")
+    ax.text(7.5, 16.38, "▼ SOUTH: CARD_CB | DASH-DOT (R0..11): DORSAL CARD_PFC_BG (Z=+1) | DASHED (X=5.5..9.5): VENTRAL MIDLINE (Z=-1) ▼",
+            fontsize=4.9, fontweight="bold", ha="center", va="top")
 
     tab_ax = fig.add_axes([0.030, 0.035, 0.94, 0.370])
     tab_ax.axis("off")
-    table_data = [["Domain", "ID", "Hemi", "Grid", "Cnt", "Functional Role & Labeled Landmarks"]]
+    table_data = [["Domain", "ID", "Hemi", "Grid", "Cnt", "Functional Role, Subtypes & Labeled Landmarks"]]
     for name, (r0, r1), (c0, c1), _, _, hemi, role in rect_domains:
         d_idx = bp.domain_name_to_idx[name]
         cnt = len(bp.named_domains[name])
@@ -397,11 +394,11 @@ def _render_motherboard_sheet(bp: OrganismBlueprint, out_dir: str):
     table = tab_ax.table(cellText=table_data, loc="upper center", cellLoc="left",
                          colWidths=[0.135, 0.042, 0.068, 0.115, 0.040, 0.600])
     table.auto_set_font_size(False)
-    table.set_fontsize(5.1)
+    table.set_fontsize(5.0)
     table.scale(1.0, 1.18)
     _style_table(table)
 
-    _draw_footer(fig, "SHEET 4 OF 6")
+    _draw_footer(fig, "SHEET 4 OF 7")
     fname = os.path.join(out_dir, "motherboard_domain_map.png")
     fig.savefig(fname, dpi=300, facecolor="white")
     plt.close(fig)
@@ -410,10 +407,7 @@ def _render_motherboard_sheet(bp: OrganismBlueprint, out_dir: str):
 
 
 def _render_midline_ventral_sheet(bp: OrganismBlueprint, out_dir: str):
-    """
-    Sheet 5 of 6: CARD_MIDLINE Ventral Sub-Motherboard Unpaired Midline Hub (5x16 = 80 nodes: 1088..1167, Z=-1.0)
-    Centered at exact X = 7.5 (columns X = 5.5, 6.5, 7.5, 8.5, 9.5) with vertical through-board vias.
-    """
+    """Sheet 5 of 7: CARD_MIDLINE Ventral Sub-Motherboard Unpaired Midline Hub (5x16 = 80 nodes: 1088..1167, Z=-1.0)."""
     grid = np.zeros((16, 5), dtype=int)
     for n in range(1088, 1168):
         off = n - 1088
@@ -423,10 +417,10 @@ def _render_midline_ventral_sheet(bp: OrganismBlueprint, out_dir: str):
     fig = plt.figure(figsize=(8.5, 11), dpi=300)
     fig.patch.set_facecolor("white")
 
-    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v11 — PRINTABLE BRAIN ARCHITECTURE MAP",
+    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v12 — PRINTABLE BRAIN ARCHITECTURE MAP",
                  fontsize=11.2, fontweight="bold", fontfamily="sans-serif", y=0.980)
     plt.figtext(0.5, 0.957,
-                "SHEET 5 OF 6: [CARD_MIDLINE] VENTRAL SUB-MOTHERBOARD MIDLINE HUB (Z = -1.0)",
+                "SHEET 5 OF 7: [CARD_MIDLINE] VENTRAL SUB-MOTHERBOARD MIDLINE HUB (Z = -1.0)",
                 fontsize=9.5, fontweight="bold", ha="center")
     plt.figtext(0.5, 0.941,
                 "Partition: MIDLINE_HUB (Core 3) | 5 Cols × 16 Rows (80 Neurons, 7 Domains) | DIRECT VERTICAL THROUGH-BOARD VIAS",
@@ -435,7 +429,6 @@ def _render_midline_ventral_sheet(bp: OrganismBlueprint, out_dir: str):
                 "X ∈ {5.5, 6.5, 7.5, 8.5, 9.5}, Y = 0..15, Z = -1.0 | Exact Centerline X = 7.5 Guarantees Equidistant L/R Wiring",
                 fontsize=7.0, ha="center", color="#222222")
 
-    # Centered tall 5x16 ventral chassis panel with vertical dorsal-alignment callouts on the right!
     ax = fig.add_axes([0.16, 0.365, 0.34, 0.525])
     ax.set_facecolor("white")
     ax.set_xlim(-0.5, 4.5)
@@ -455,7 +448,7 @@ def _render_midline_ventral_sheet(bp: OrganismBlueprint, out_dir: str):
         ("SPINAL_REFLEX_M", (13, 13), "#F4F4F4", "\\\\", "SPINAL_REFLEX_L/R (R12..13)",
          "Midline Collision Reflex (5: 2 sens + 3 hid): TOUCH_M_L(#1154), TOUCH_M_R(#1156)"),
         ("OUT_M", (14, 15), "#D2D2D2", "\\\\", "OUT_L/R Thruster Pools (R14..15)",
-         "Unpaired Mandibular Pool (10: 1 motor + 9 hid): OUT_BITE(#1160) — d=1.414 from TOUCH_M"),
+         "Mandibular Pool (10, 56% Inh, No RC): OUT_BITE(#1160) — MesV Grip & Nut Cracking"),
     ]
 
     for name, (r0, r1), fill, hatch, dorsal_align, _ in mid_domains:
@@ -468,7 +461,6 @@ def _render_midline_ventral_sheet(bp: OrganismBlueprint, out_dir: str):
         ax.text(4.70, ym, f"◀ {name} [D{d_idx:02d}]\n   Dorsal Z=0: {dorsal_align}",
                 fontsize=5.8, fontweight="bold", va="center", ha="left", clip_on=False)
 
-    # Exact X=7.5 centerline guide
     ax.axvline(2.0, color="black", lw=1.2, ls="--", zorder=2.2)
     ax.text(2.0, -0.58, "EXACT MIDLINE (X=7.5)", fontsize=5.5, fontweight="bold", ha="center", va="bottom")
 
@@ -523,7 +515,7 @@ def _render_midline_ventral_sheet(bp: OrganismBlueprint, out_dir: str):
     table.scale(1.0, 1.42)
     _style_table(table)
 
-    _draw_footer(fig, "SHEET 5 OF 6")
+    _draw_footer(fig, "SHEET 5 OF 7")
     fname = os.path.join(out_dir, "card_midline_domain_map.png")
     fig.savefig(fname, dpi=300, facecolor="white")
     plt.close(fig)
@@ -531,8 +523,110 @@ def _render_midline_ventral_sheet(bp: OrganismBlueprint, out_dir: str):
     return fname
 
 
+def _render_pfc_bg_sheet(bp: OrganismBlueprint, out_dir: str):
+    """Sheet 6 of 7: CARD_PFC_BG Dorsal Mezzanine (16x12 = 192 nodes: 1168..1359, Z=+1.0, 18 domains)."""
+    grid = np.zeros((12, 16), dtype=int)
+    for n in range(1168, 1360):
+        c = int(round(float(bp.node_coords_3d[n, 0])))
+        r = int(round(float(bp.node_coords_3d[n, 1])))
+        if 0 <= r < 12 and 0 <= c < 16:
+            grid[r, c] = n
+
+    pfc_rows = [
+        ("MPFC",            0, 2, "white",   "",    "mPFC Persistent (Type 19) — PL(0..5) / IL(6..11) / PV(12..15) · GluN2B WM (Gene 40)"),
+        ("MD_THALAMUS",     2, 1, "#F0F0F0", "//",  "MD Thalamic Relay (Type 20) — Reciprocal mPFC↔MD Delay Loop"),
+        ("LATERAL_SEPTUM",  3, 1, "#E6E6E6", "\\\\", "Lateral Septum (Type 0, GABA) — Contextual Freeze Gate"),
+        ("STRIATUM_D1",     4, 2, "#F5F5F5", "..",  "Direct-Pathway D1 MSNs (Type 21, GABA) — Go / Reward & eCB-LTD"),
+        ("STRIATUM_D2",     6, 2, "#EAEAEA", "xx",  "Indirect-Pathway D2 MSNs (Type 22, GABA) — No-Go / Aversion LTP"),
+        ("STRIATUM_TS",     8, 1, "#DCDCDC", "++",  "Tail-of-Striatum MSNs (Type 23, GABA) — Threat Novelty & Avoidance"),
+        ("BG_GATING",       9, 1, "#E2E2E2", "//",  "SNr_MD / SNr_LSC_ORO / VP_VGLUT2 / STN (Type 24) — Action Gate"),
+        ("INSULA_PBN",     10, 1, "#F4F4F4", "",    "aIC_GUST (0..3) / elPBN_CGRP (4..5) / Inh (6..7) (Type 25) — CTA (Gene 41)"),
+        ("TRIGEMINAL_GRIP", 11, 1, "#D8D8D8", "\\\\", "MesV / Su5 / Sup5Phox2b / ZIm_TAC1 (Type 26) — Jaw Grip Servo (cb[14])"),
+    ]
+
+    fig = plt.figure(figsize=(8.5, 11), dpi=300)
+    fig.patch.set_facecolor("white")
+
+    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v12 — PRINTABLE BRAIN ARCHITECTURE MAP",
+                 fontsize=11.2, fontweight="bold", fontfamily="sans-serif", y=0.980)
+    plt.figtext(0.5, 0.957,
+                "SHEET 6 OF 7: [CARD_PFC_BG] DORSAL MEZZANINE PFC, THALAMUS, BASAL GANGLIA, CTA & GRIP",
+                fontsize=9.2, fontweight="bold", ha="center")
+    plt.figtext(0.5, 0.941,
+                "16 Cols × 12 Rows (192 Neurons, 18 Domains) | Z = +1.0 | VERTICAL THROUGH-BOARD VIAS (OVER MOTHERBOARD R0..11)",
+                fontsize=7.0, ha="center", style="italic")
+    plt.figtext(0.5, 0.927,
+                "HEMISPHERE_L (C0..C7, 96 Nodes) | Bilateral Midline Fissure X=7.5 | HEMISPHERE_R (C8..C15, 96 Nodes) | BBB Rules 19–22",
+                fontsize=6.9, ha="center", color="#222222")
+
+    ax = fig.add_axes([0.12, 0.495, 0.67, 0.390])
+    ax.set_facecolor("white")
+    ax.set_xlim(-0.5, 15.5)
+    ax.set_ylim(11.5, -0.5)
+
+    for prefix, r0, r_cnt, fill, hatch, _ in pfc_rows:
+        r1 = r0 + r_cnt - 1
+        for (c0, c1) in ((0, 7), (8, 15)):
+            ax.add_patch(patches.Rectangle(
+                (c0 - 0.45, r0 - 0.45), (c1 - c0 + 1) - 0.1, (r1 - r0 + 1) - 0.1,
+                facecolor=fill, hatch=hatch, edgecolor="black", lw=1.25, zorder=1
+            ))
+        ym = (r0 + r1) / 2.0
+        bridge_tag = " ★" if prefix == "MPFC" else ""
+        ax.text(15.70, ym, f"◀ {prefix}{bridge_tag}", fontsize=5.1, fontweight="bold", va="center")
+
+    ax.axvline(7.42, color="black", lw=1.5, zorder=2.6)
+    ax.axvline(7.58, color="black", lw=1.5, zorder=2.6)
+    ax.text(3.5, -0.58, "HEMISPHERE_L (X=0..7 · 96)", fontsize=5.9, fontweight="bold", ha="center", va="bottom")
+    ax.text(11.5, -0.58, "HEMISPHERE_R (X=8..15 · 96)", fontsize=5.9, fontweight="bold", ha="center", va="bottom")
+
+    for g in range(17):
+        ax.axvline(g - 0.5, color="#D0D0D0", lw=0.45, ls=":", zorder=2)
+    for g in range(13):
+        ax.axhline(g - 0.5, color="#D0D0D0", lw=0.45, ls=":", zorder=2)
+
+    for r in range(12):
+        for c in range(16):
+            n_idx = grid[r, c]
+            if bp.neuron_type[n_idx] == 1:
+                ax.add_patch(patches.Circle((c, r), 0.39, facecolor="none", edgecolor="black", lw=0.95, zorder=2.8))
+            ax.add_patch(patches.Circle((c, r), 0.30, facecolor="white", edgecolor="black", lw=0.70, zorder=3))
+            ax.text(c, r, str(n_idx), fontsize=4.2, ha="center", va="center", color="black", zorder=4)
+
+    ax.set_xticks(range(16))
+    ax.set_xticklabels([f"C{c}" for c in range(16)], fontsize=5.1)
+    ax.set_yticks(range(12))
+    ax.set_yticklabels([f"R{r} (Y={r})" for r in range(12)], fontsize=5.0)
+    ax.set_ylabel("DORSAL MEZZANINE ROWS (Z=+1.0)", fontsize=6.0, fontweight="bold", labelpad=5)
+
+    tab_ax = fig.add_axes([0.030, 0.035, 0.94, 0.415])
+    tab_ax.axis("off")
+    table_data = [["Domain", "ID", "Hemi", "Rows / Cols", "Nodes (Cnt)", "Biophysics, Subtypes & Circuit Role (★ = Fibrous Bridge)"]]
+    for prefix, r0, r_cnt, _, _, role in pfc_rows:
+        r_str = f"R{r0}..{r0 + r_cnt - 1}" if r_cnt > 1 else f"R{r0}"
+        for suffix, hemi, c_str in (("_L", "HEMI_L", "C0..7"), ("_R", "HEMI_R", "C8..15")):
+            d_name = prefix + suffix
+            d_idx = bp.domain_name_to_idx[d_name]
+            nodes = bp.named_domains[d_name]
+            table_data.append([d_name, f"D{d_idx:02d}", hemi, f"{r_str} {c_str}", f"{min(nodes)}..{max(nodes)} ({len(nodes)})", role])
+
+    table = tab_ax.table(cellText=table_data, loc="upper center", cellLoc="left",
+                         colWidths=[0.155, 0.042, 0.064, 0.088, 0.125, 0.526])
+    table.auto_set_font_size(False)
+    table.set_fontsize(4.55)
+    table.scale(1.0, 1.07)
+    _style_table(table)
+
+    _draw_footer(fig, "SHEET 6 OF 7")
+    fname = os.path.join(out_dir, "card_pfc_bg_domain_map.png")
+    fig.savefig(fname, dpi=300, facecolor="white")
+    plt.close(fig)
+    print(f"  ✓ Saved sheet: {fname}")
+    return fname
+
+
 def _render_cerebellar_sheet(bp: OrganismBlueprint, out_dir: str):
-    """Sheet 6 of 6: CARD_CB (64 neurons, 12 domains) + Complete v11 Option A Summary Table."""
+    """Sheet 7 of 7: CARD_CB (64 neurons, 12 domains) + Complete v12 Summary Table."""
     grid = np.zeros((4, 16), dtype=int)
     for z_idx, base in enumerate([1072, 1056, 1040, 1024]):
         for c in range(16):
@@ -542,14 +636,14 @@ def _render_cerebellar_sheet(bp: OrganismBlueprint, out_dir: str):
     fig = plt.figure(figsize=(8.5, 11), dpi=300)
     fig.patch.set_facecolor("white")
 
-    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v11 — PRINTABLE BRAIN ARCHITECTURE MAP",
+    plt.suptitle("ALIFE NEURO-GLIAL ENGINE v12 — PRINTABLE BRAIN ARCHITECTURE MAP",
                  fontsize=11.2, fontweight="bold", fontfamily="sans-serif", y=0.980)
     plt.figtext(0.5, 0.957,
-                "SHEET 6 OF 6: [CARD_CB] CEREBELLAR FORWARD-MODEL CARD & v11 OPTION A SUMMARY",
-                fontsize=9.4, fontweight="bold", ha="center")
+                "SHEET 7 OF 7: [CARD_CB] CEREBELLAR FORWARD MODEL & v12 ARCHITECTURE SUMMARY",
+                fontsize=9.3, fontweight="bold", ha="center")
     plt.figtext(0.5, 0.941,
-                "Architecture: 16 Cols × 4 Laminar Rows (64 Neurons, 12 Domains) | SOUTH SLOT BUS (16 PINS, Y=15)",
-                fontsize=7.5, ha="center", style="italic")
+                "16 Cols × 4 Laminar Rows (64 Neurons, 12 Domains) | SOUTH SLOT BUS (16 PINS, Y=15) | NALCN / Syt7 / Sox14+ NO / PNN",
+                fontsize=7.1, ha="center", style="italic")
     plt.figtext(0.5, 0.927,
                 "Bilateral Split: Lateral Hemispheres (C0..5 HEMI_L=24 | C10..15 HEMI_R=24) + Unpaired Midline Vermis (C6..9 MIDLINE=16)",
                 fontsize=7.0, ha="center", color="#222222")
@@ -626,9 +720,9 @@ def _render_cerebellar_sheet(bp: OrganismBlueprint, out_dir: str):
     cb_roles = {
         "ALDOC": "Purkinje Dual-Spike (Type 11, -1.0) — Zebrin II+, EAAT4 Sink, LTD-Resistant",
         "PLCB4": "Purkinje Dual-Spike (Type 11, -1.0) — High PF-CF Conjunctive LTD Sensitivity",
-        "GRANULAR": "UBC Temporal Basis (Type 10, +1.0) — ON/OFF UBCs + 1.4× nNOS Retrograde NO",
-        "NUCLEI": "DCN Comparator (Type 12, +1.0; Rule 13) + Climbing Fiber",
-        "VERMIS_NUCLEI": "Midline Vestibular/DCN Hub — VESTIB_PROPRIO_L (#1030), VESTIB_PROPRIO_R (#1033)",
+        "GRANULAR": "UBC Temporal Basis (Type 10, +1.0) — ON-UBC mGluR1 Tail (×0.95/frame) + 1.4× nNOS",
+        "NUCLEI": "DCN (Type 12, NALCN+0.42/Syt7, PNN p_struct=0.35) + Sox14+ NO → ipsi IO",
+        "VERMIS_NUCLEI": "Midline Vestibular/DCN Hub — VESTIB_PROPRIO_L(#1030), VESTIB_PROPRIO_R(#1033)",
     }
     for name, row_i, (c0, c1), _, _, hemi in cb_domains:
         d_idx = bp.domain_name_to_idx[name]
@@ -639,7 +733,7 @@ def _render_cerebellar_sheet(bp: OrganismBlueprint, out_dir: str):
         elif "PLCB4" in name: role = cb_roles["PLCB4"]
         elif "GRANULAR" in name: role = cb_roles["GRANULAR"]
         else:
-            cf_tag = " | IO_CLIMBING_L (#1029)" if name.endswith("_L") else " | IO_CLIMBING_R (#1034)"
+            cf_tag = " | IO_CLIMBING_L(#1029)" if name.endswith("_L") else " | IO_CLIMBING_R(#1034)"
             role = cb_roles["NUCLEI"] + cf_tag
         cb_rows.append([name, f"D{d_idx:02d}", hemi, f"Z={z_val} C{c0}..{c1}", f"{min(nodes)}..{max(nodes)} ({len(nodes)})", role])
 
@@ -650,29 +744,29 @@ def _render_cerebellar_sheet(bp: OrganismBlueprint, out_dir: str):
     t1.scale(1.0, 1.12)
     _style_table(t1)
 
-    fig.text(0.035, 0.300, "BLUEPRINT v11 (OPTION A) HEMISPHERIC SPLIT & VENTRAL MIDLINE SPECIFICATION",
+    fig.text(0.035, 0.300, "BLUEPRINT v12 (7-CARD / 75-DOMAIN / 42-GENE) FULL ARCHITECTURE SUMMARY",
              fontsize=7.2, fontweight="bold", va="bottom", ha="left")
     tab2 = fig.add_axes([0.035, 0.040, 0.93, 0.255])
     tab2.axis("off")
     summary_rows = [
-        ["Subsystem / Rule", "v11 Option A Specification & Exact Constants"],
-        ["6-Card Accounting (1,168 N / 47 D)", "HEMISPHERE_L: 18 domains, 536 nodes (Core 1) | HEMISPHERE_R: 18 domains, 536 nodes (Core 2) | MIDLINE_HUB: 11 domains, 96 nodes (Core 3)"],
-        ["Pure Bilateral MB + Ventral Midline", "MOTHERBOARD (Z=0): 100% Bilateral 8L/8R (128+128) | CARD_MIDLINE (Z=-1, X=5.5..9.5): 80 Ventral Midline nodes w/ vertical through-board vias"],
-        ["Bilateral Genetic Mirroring", "bilateral_mirror = true — Exact mirror parity of neuron_type, node_signs & profiles across all 18 paired L/R domains + equidistant midline"],
-        ["Callosal Latency (tau_callosum)", "General L↔R WM: tau_callosum = 2 (3 frames ≈ 50 ms) | Splenial Seam & GEN3 IHI: tau_callosum_fast = 1 (2 frames ≈ 33 ms) | Local/Midline: 0"],
-        ["Rule 1 Allometric Detour", "Virtual commissural distance penalty: +4.0 general L↔R | +1.0 myelinated splenial visual vertical-meridian seam | abs(z) ventral vias"],
-        ["Rule 14a SC Ecological Crossing", "mSC Defense (upper): Uncrossed (mSC_L → mSC_pm_L → OUT_L, no bite) | lSC Prey (lower): Crossed (lSC_L → lSC_pm_R → OUT_R + OUT_BITE)"],
-        ["Rules 14b–14c Midline Ratchets", "Splenial V1/SSC Seam px∈{6,7}↔{0,1} (|dpy|≤1) | Robo3.2 Olf Exc↔Exc Blocked | CORE1/2 Severed, CORE3 VHC/DHC | LHbM_L/R → IPN (d=2.50 eq)"],
-        ["Slow Metabotropic GABA-B IHI", "gaba_b_clamp[N] (decay ×0.85) recruited by contralateral CC-Parv GABA & GEN3 bursts; attenuates apical drive & dendritic Ca²⁺"],
-        ["Plastic Fibrous Syncytium & USWS", "4 transcallosal fibrous bridges (V1, OLF, CORE3, AMYGDALA; w0=0.60) + vlpo_state[3/4] USWS:L/R (strictly bilateral REM) | 0 isolated domains"],
+        ["Subsystem / Rule", "v12 Specification & Exact Constants"],
+        ["7-Card Accounting (1,360 N / 75 D)", "HEMISPHERE_L: 32 domains, 632 nodes | HEMISPHERE_R: 32 domains, 632 nodes | MIDLINE_HUB: 11 domains, 96 nodes"],
+        ["42-Gene Unified Genome", "physio_dna[0..41]: Genes 0..37 + Gene 38 (BTSP/M4), Gene 39 (SWR/p_struct), Gene 40 (mPFC-MD WM), Gene 41 (Aversion/CTA)"],
+        ["27 Biophysics Profiles (0..26)", "Types 0..13 (incl. Renshaw) + Types 14..18 (PoS_HD/MEC/CA3/CA1/SUB) + Types 19..26 (mPFC/MD/D1/D2/TS/BG/CTA/Grip)"],
+        ["Hippocampal Spatial Loop (CARD_COG_DG)", "4× zero-alloc fast micro-substep, Hasselmo M4 clamp, PV+ norm, 2.5s CA1/CA3 BTSP, SWR p_struct replay, zero-monoamine REM"],
+        ["Dorsal Mezzanine (CARD_PFC_BG)", "Z=+1.0 vertical vias | mPFC↔MD GluN2B WM (Zone 3 flush) | Opponent D1/D2/TS & BLA | 15s delayed elPBN-CGRP CTA | MesV Grip"],
+        ["Cerebellar Homeostasis (CARD_CB)", "NALCN/Syt7 DCN balance | Sox14+ NO → IO subtraction | PC→DCN p_struct=0.35 PNN shield | ON-UBC ×0.95/frame decay"],
+        ["Priority 4 Ecological Enrichment", "T0 clean → T1 non-overlapping Hot/Cold → T2–3 rocks/patches → T4–5 15s toxic mimics/burrows → T5–6 pebbles & 1.75× nuts"],
+        ["Multi-Fidelity Evolution & Lineage", "4-Island MF Racing (I0 25L / I1 12L / I2 21L / I3 12L) | 120L 2-stage Vault | Gold Double-Octagon HEROIC WINNER dot node"],
+        ["Fibrous Syncytium & Callosal Rules", "6 transcallosal bridges (V1, OLF, CORE3, CA3, AMYGDALA, MPFC; w0=0.60) | tau_callosum=2, fast=1 | 0 isolated domains"],
     ]
-    t2 = tab2.table(cellText=summary_rows, loc="lower center", cellLoc="left", colWidths=[0.24, 0.76])
+    t2 = tab2.table(cellText=summary_rows, loc="lower center", cellLoc="left", colWidths=[0.26, 0.74])
     t2.auto_set_font_size(False)
-    t2.set_fontsize(5.05)
+    t2.set_fontsize(4.95)
     t2.scale(1.0, 1.22)
     _style_table(t2, header_color="#D8D8D8")
 
-    _draw_footer(fig, "SHEET 6 OF 6")
+    _draw_footer(fig, "SHEET 7 OF 7")
     fname = os.path.join(out_dir, "card_cb_domain_map.png")
     fig.savefig(fname, dpi=300, facecolor="white")
     plt.close(fig)
@@ -695,6 +789,7 @@ def generate_printouts(blueprint_path="species_org_v12.json"):
         _render_cog_dg_sheet(bp, out_dir),
         _render_motherboard_sheet(bp, out_dir),
         _render_midline_ventral_sheet(bp, out_dir),
+        _render_pfc_bg_sheet(bp, out_dir),
         _render_cerebellar_sheet(bp, out_dir),
     ]
 
@@ -709,13 +804,13 @@ def generate_printouts(blueprint_path="species_org_v12.json"):
             pdf.savefig(fig, dpi=300)
             plt.close(fig)
 
-    print(f"  ✓ Compiled 6-page PDF: {pdf_path}")
-    print("✨ All v11 Option A printouts generated successfully.")
+    print(f"  ✓ Compiled 7-page PDF: {pdf_path}")
+    print("✨ All v12 printouts generated successfully.")
     return generated_files
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="ALIFE v11 Option A Domain Maps Printout Generator")
+    parser = argparse.ArgumentParser(description="ALIFE v12 Domain Maps Printout Generator")
     parser.add_argument("--species", default="species_org_v12.json", help="Path to species JSON blueprint")
     args = parser.parse_args()
     generate_printouts(args.species)

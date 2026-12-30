@@ -3,10 +3,24 @@ import math
 from numba import njit
 
 
-@njit(fastmath=True, nogil=True)
-def init_p_struct_pnn(weights, node_biophysics_type, num_neurons, p_struct):
+@njit(fastmath=True, nogil=True, cache=True)
+def init_p_struct_pnn(
+    weights, node_biophysics_type, num_neurons, p_struct,
+    csr_indices=None, csr_indptr=None, purkinje_nodes=None
+):
     """Initializes PNN/gephyrin structural scaffold (0.35) on adult Purkinje -> DCN synapses."""
     p_struct.fill(np.float32(0.0))
+    if purkinje_nodes is not None and csr_indices is not None and csr_indptr is not None:
+        for pk in range(len(purkinje_nodes)):
+            i = purkinje_nodes[pk]
+            row_off = i * num_neurons
+            st = csr_indptr[i]
+            en = csr_indptr[i + 1]
+            for ptr in range(st, en):
+                j = csr_indices[ptr]
+                if node_biophysics_type[j] == 12 and weights[row_off + j] != 0.0:
+                    p_struct[row_off + j] = np.float32(0.35)
+        return
     for i in range(num_neurons):
         if node_biophysics_type[i] != 11:
             continue
@@ -16,7 +30,7 @@ def init_p_struct_pnn(weights, node_biophysics_type, num_neurons, p_struct):
                 p_struct[row_off + j] = np.float32(0.35)
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _physio_rand(rng_state):
     """Advances the brain-internal PRNG stream (rng_state[1] if 2-stream, else rng_state[0]) and returns [0.0, 1.0)."""
     idx = 1 if len(rng_state) >= 2 else 0
@@ -31,12 +45,12 @@ def _physio_rand(rng_state):
     return float(val) * (1.0 / 9007199254740992.0)
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _physio_uniform(rng_state, low, high):
     """Deterministic uniform draw in [low, high) using per-environment uint64[1] state."""
     return low + (_physio_rand(rng_state) * (high - low))
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr):
     """
     NUMBA-NATIVE SPARSE COMPILER (Single-Pass Row-Major + In-Place CSR->CSC Transpose):
@@ -77,7 +91,7 @@ def compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr,
         csc_indptr[j] = csc_indptr[j - 1]
     csc_indptr[0] = 0
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def apply_pcdh_culling(
     num_neurons,
     weights,
@@ -89,7 +103,10 @@ def apply_pcdh_culling(
     crowd_capacity=6,
     survival_coeff=0.08,
     phylogenetic_mask=None,
-    flat_anatomy_mask=None
+    flat_anatomy_mask=None,
+    pcdh_nbr_indices=None,
+    pcdh_nbr_indptr=None,
+    pcdh_r_crowd=3.5
 ):
     """
     STAGE 1: EMBRYONIC PCDH-GAMMA HOMOPHILIC CULLING
@@ -112,6 +129,11 @@ def apply_pcdh_culling(
     undergo competitive pruning.
     """
     culled_count = 0
+    use_sparse_nbr = (
+        pcdh_nbr_indices is not None
+        and pcdh_nbr_indptr is not None
+        and abs(r_crowd - pcdh_r_crowd) < 1e-9
+    )
 
     for i in range(num_neurons):
         # Never cull protected nodes (sensory, motor, limbic), phylogenetic ancestors, or already dead nodes
@@ -125,23 +147,21 @@ def apply_pcdh_culling(
         homophilic_strength = 0.0
         legal_trophic_strength = 0.0
         has_legal_homophilic = False
+        row_off_i = i * num_neurons
 
-        for j in range(num_neurons):
-            if i == j or neuron_health[j] <= 0.0:
-                continue
-            w_idx = i * num_neurons + j
-            rev_idx = j * num_neurons + i
-            dist = distance_buffer[w_idx]
-            w_pair = abs(weights[w_idx]) + abs(weights[rev_idx])
-
-            if flat_anatomy_mask is not None:
-                if flat_anatomy_mask[w_idx] > 0.0 or flat_anatomy_mask[rev_idx] > 0.0:
-                    legal_trophic_strength += w_pair
-                    if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
+        if use_sparse_nbr:
+            st_p = pcdh_nbr_indptr[i]
+            en_p = pcdh_nbr_indptr[i + 1]
+            for ptr_p in range(st_p, en_p):
+                j = pcdh_nbr_indices[ptr_p]
+                if neuron_health[j] <= 0.0:
+                    continue
+                w_idx = row_off_i + j
+                rev_idx = j * num_neurons + i
+                w_pair = abs(weights[w_idx]) + abs(weights[rev_idx])
+                if flat_anatomy_mask is not None and not has_legal_homophilic:
+                    if flat_anatomy_mask[w_idx] > 0.0 or flat_anatomy_mask[rev_idx] > 0.0:
                         has_legal_homophilic = True
-
-            # Detect living homophilic neighbors within local spatial radius
-            if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
                 is_established = bool(protected_nodes_mask[j])
                 if phylogenetic_mask is not None:
                     if phylogenetic_mask[j]:
@@ -151,6 +171,32 @@ def apply_pcdh_culling(
                 else:
                     local_density += 1.0
                 homophilic_strength += w_pair
+        else:
+            for j in range(num_neurons):
+                if i == j or neuron_health[j] <= 0.0:
+                    continue
+                w_idx = row_off_i + j
+                rev_idx = j * num_neurons + i
+                dist = distance_buffer[w_idx]
+                w_pair = abs(weights[w_idx]) + abs(weights[rev_idx])
+
+                if flat_anatomy_mask is not None:
+                    if flat_anatomy_mask[w_idx] > 0.0 or flat_anatomy_mask[rev_idx] > 0.0:
+                        legal_trophic_strength += w_pair
+                        if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
+                            has_legal_homophilic = True
+
+                # Detect living homophilic neighbors within local spatial radius
+                if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
+                    is_established = bool(protected_nodes_mask[j])
+                    if phylogenetic_mask is not None:
+                        if phylogenetic_mask[j]:
+                            is_established = True
+                    if flat_anatomy_mask is not None and is_established:
+                        local_density += 0.25
+                    else:
+                        local_density += 1.0
+                    homophilic_strength += w_pair
 
         # Density-dependent competition threshold
         # Overcrowding forces competition for survival innervation
@@ -159,6 +205,14 @@ def apply_pcdh_culling(
             required_signal = excess_crowd * survival_coeff
             survival_signal = homophilic_strength
             if flat_anatomy_mask is not None and not has_legal_homophilic:
+                if use_sparse_nbr:
+                    for j in range(num_neurons):
+                        if i == j or neuron_health[j] <= 0.0:
+                            continue
+                        w_idx = row_off_i + j
+                        rev_idx = j * num_neurons + i
+                        if flat_anatomy_mask[w_idx] > 0.0 or flat_anatomy_mask[rev_idx] > 0.0:
+                            legal_trophic_strength += abs(weights[w_idx]) + abs(weights[rev_idx])
                 survival_signal = legal_trophic_strength
 
             # Insufficient survival innervation -> Bax activation -> Apoptosis
@@ -168,12 +222,12 @@ def apply_pcdh_culling(
 
                 # Sever all incoming and outgoing synapses structurally
                 for j in range(num_neurons):
-                    weights[i * num_neurons + j] = 0.0
+                    weights[row_off_i + j] = 0.0
                     weights[j * num_neurons + i] = 0.0
 
     return culled_count
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def apply_the_harrowing(
     num_neurons,
     weights,
@@ -276,7 +330,7 @@ def apply_the_harrowing(
 
     return pruned_count, surviving_count
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def syncytium_step(
     num_domains, syncytium_adjacency, 
     dopamine, serotonin, norepinephrine, acetylcholine, 
@@ -289,7 +343,8 @@ def syncytium_step(
     syncytium_weights=None,
     domain_activity=None,
     domain_hemisphere=None,
-    domain_active_mask=None
+    domain_active_mask=None,
+    syncytium_edges=None
 ):
     """
     SECONDARY ROUTER: Handles slow biochemical diffusion across:
@@ -302,6 +357,8 @@ def syncytium_step(
     has_cx43 = (cx43_state is not None)
     has_sync_w = (syncytium_weights is not None)
     in_usws_asym = (len(vlpo_state) >= 5 and vlpo_state[0] == 0 and (vlpo_state[3] != vlpo_state[4]))
+    use_edge_list = (syncytium_edges is not None)
+    n_edges = len(syncytium_edges) if use_edge_list else 0
     for _ in range(ticks_to_simulate):
         base_P = 0.15 if vlpo_state[0] > 0 else 0.05
         if stomach[0] < (max_stomach_val * 0.1):
@@ -312,121 +369,189 @@ def syncytium_step(
         # Diffuses across adjacent extracellular space independently of glial gap junction fire doors.
         # ====================================================================
         vol_P = 0.02 if vlpo_state[0] > 0 else 0.01
-        for d1 in range(num_domains):
-            for d2 in range(d1 + 1, num_domains):
-                if syncytium_adjacency[d1, d2] == 1:
-                    diff_da = (dopamine[d1] - dopamine[d2]) * vol_P
-                    dopamine[d1] -= diff_da
-                    dopamine[d2] += diff_da
-                    
-                    diff_se = (serotonin[d1] - serotonin[d2]) * vol_P
-                    serotonin[d1] -= diff_se
-                    serotonin[d2] += diff_se
-                    
-                    diff_ne = (norepinephrine[d1] - norepinephrine[d2]) * vol_P
-                    norepinephrine[d1] -= diff_ne
-                    norepinephrine[d2] += diff_ne
-                    
-                    # Preserve lateralized cortical ACh during Unihemispheric Slow-Wave Sleep (USWS)
-                    if not (in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1)):
-                        diff_ach = (acetylcholine[d1] - acetylcholine[d2]) * vol_P
-                        acetylcholine[d1] -= diff_ach
-                        acetylcholine[d2] += diff_ach
+        if use_edge_list:
+            for e_idx in range(n_edges):
+                d1 = syncytium_edges[e_idx, 0]
+                d2 = syncytium_edges[e_idx, 1]
+                diff_da = (dopamine[d1] - dopamine[d2]) * vol_P
+                dopamine[d1] -= diff_da
+                dopamine[d2] += diff_da
 
-        # ====================================================================
-        # 2. ASTROCYTE GAP JUNCTION SYNCYTIUM (Connexin 43/30 Channels)
-        # Routes authentic physiological substrates:
-        # - Kir4.1 Potassium (K+) spatial buffering
-        # - Astrocyte-Neuron Lactate Shuttle (ANLS) energy distribution
-        # - Intracellular IP3 second messengers
-        # - Adenosine & D-serine metabolic pools
-        # Gated by Biophysical Fire Doors:
-        #   a) Immediate excitotoxic calcium seizure cutoff (domain_calcium > p_seiz_thresh)
-        #   b) Biphasic Cx43 phospho-switch (Ser365 PKA open/shielded vs Ser368/Tyr247 closed)
-        # ====================================================================
-        if base_P > 0.0:
+                diff_se = (serotonin[d1] - serotonin[d2]) * vol_P
+                serotonin[d1] -= diff_se
+                serotonin[d2] += diff_se
+
+                diff_ne = (norepinephrine[d1] - norepinephrine[d2]) * vol_P
+                norepinephrine[d1] -= diff_ne
+                norepinephrine[d2] += diff_ne
+
+                if not (in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1)):
+                    diff_ach = (acetylcholine[d1] - acetylcholine[d2]) * vol_P
+                    acetylcholine[d1] -= diff_ach
+                    acetylcholine[d2] += diff_ach
+        else:
             for d1 in range(num_domains):
                 for d2 in range(d1 + 1, num_domains):
                     if syncytium_adjacency[d1, d2] == 1:
-                        is_calcium_toxic = False
-                        if domain_calcium is not None:
-                            if domain_calcium[d1] > p_seiz_thresh or domain_calcium[d2] > p_seiz_thresh:
-                                is_calcium_toxic = True
+                        diff_da = (dopamine[d1] - dopamine[d2]) * vol_P
+                        dopamine[d1] -= diff_da
+                        dopamine[d2] += diff_da
+                        
+                        diff_se = (serotonin[d1] - serotonin[d2]) * vol_P
+                        serotonin[d1] -= diff_se
+                        serotonin[d2] += diff_se
+                        
+                        diff_ne = (norepinephrine[d1] - norepinephrine[d2]) * vol_P
+                        norepinephrine[d1] -= diff_ne
+                        norepinephrine[d2] += diff_ne
+                        
+                        # Preserve lateralized cortical ACh during Unihemispheric Slow-Wave Sleep (USWS)
+                        if not (in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1)):
+                            diff_ach = (acetylcholine[d1] - acetylcholine[d2]) * vol_P
+                            acetylcholine[d1] -= diff_ach
+                            acetylcholine[d2] += diff_ach
 
-                        if is_calcium_toxic:
+        # ====================================================================
+        # 2. ASTROCYTE GAP JUNCTION SYNCYTIUM (Connexin 43/30 Channels)
+        # ====================================================================
+        if base_P > 0.0:
+            if use_edge_list:
+                for e_idx in range(n_edges):
+                    d1 = syncytium_edges[e_idx, 0]
+                    d2 = syncytium_edges[e_idx, 1]
+                    if domain_calcium is not None:
+                        if domain_calcium[d1] > p_seiz_thresh or domain_calcium[d2] > p_seiz_thresh:
                             continue
 
-                        eff_P = base_P
-                        if has_sync_w:
-                            w_edge = syncytium_weights[d1, d2]
-                            if w_edge <= 0.05:
-                                continue
-                            eff_P *= w_edge
-                        if has_cx43 and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 3:
-                            g_d1 = max(0.0, min(1.0, cx43_state[d1, 0] * (1.0 - 0.85 * cx43_state[d1, 1]) * (1.0 - 0.85 * cx43_state[d1, 2])))
-                            g_d2 = max(0.0, min(1.0, cx43_state[d2, 0] * (1.0 - 0.85 * cx43_state[d2, 1]) * (1.0 - 0.85 * cx43_state[d2, 2])))
-                            g_edge = min(g_d1, g_d2)
-                            if g_edge <= 0.10:
-                                continue
-                            eff_P = eff_P * min(1.25, 0.30 + (0.95 * g_edge))
+                    eff_P = base_P
+                    if has_sync_w:
+                        w_edge = syncytium_weights[d1, d2]
+                        if w_edge <= 0.05:
+                            continue
+                        eff_P *= w_edge
+                    if has_cx43 and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 3:
+                        g_d1 = max(0.0, min(1.0, cx43_state[d1, 0] * (1.0 - 0.85 * cx43_state[d1, 1]) * (1.0 - 0.85 * cx43_state[d1, 2])))
+                        g_d2 = max(0.0, min(1.0, cx43_state[d2, 0] * (1.0 - 0.85 * cx43_state[d2, 1]) * (1.0 - 0.85 * cx43_state[d2, 2])))
+                        g_edge = min(g_d1, g_d2)
+                        if g_edge <= 0.10:
+                            continue
+                        eff_P = eff_P * min(1.25, 0.30 + (0.95 * g_edge))
 
-                        # Authentic Gap Junction Substrates:
-                        # A. Kir4.1 Potassium (K+) Spatial Buffering
-                        if domain_potassium is not None:
-                            diff_k = (domain_potassium[d1] - domain_potassium[d2]) * eff_P
-                            domain_potassium[d1] -= diff_k
-                            domain_potassium[d2] += diff_k
-                        
-                        # B. Astrocyte-Neuron Lactate Shuttle (ANLS)
-                        if domain_lactate is not None:
-                            diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * eff_P
-                            domain_lactate[d1] -= diff_lac
-                            domain_lactate[d2] += diff_lac
-                        
-                        # C. Intracellular IP3 Second Messengers
-                        if domain_ip3 is not None:
-                            diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * eff_P
-                            domain_ip3[d1] -= diff_ip3
-                            domain_ip3[d2] += diff_ip3
-                        
-                        # D. Adenosine Metabolic Pool (Ambient GABA is strictly confined to local microdomains;
-                        #    cross-hemispheric adenosine flux is attenuated during asymmetric USWS;
-                        #    locked/unborn curriculum domains neither draw nor donate adenosine)
-                        if domain_active_mask is None or (domain_active_mask[d1] and domain_active_mask[d2]):
-                            ado_P = eff_P
-                            if in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1):
-                                ado_P *= 0.10
-                            diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * ado_P
-                            adenosine_pool[d1] -= diff_ado
-                            adenosine_pool[d2] += diff_ado
+                    if domain_potassium is not None:
+                        diff_k = (domain_potassium[d1] - domain_potassium[d2]) * eff_P
+                        domain_potassium[d1] -= diff_k
+                        domain_potassium[d2] += diff_k
 
-                        # E. Astrocytic L-Serine / D-Serine Syncytial Equilibration (Cx43 Gap Junctions)
-                        # Glycine remains locally confined by perisynaptic GlyT1 sinks.
-                        if domain_d_serine is not None:
-                            diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (eff_P * 0.60)
-                            domain_d_serine[d1] -= diff_dser
-                            domain_d_serine[d2] += diff_dser
+                    if domain_lactate is not None:
+                        diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * eff_P
+                        domain_lactate[d1] -= diff_lac
+                        domain_lactate[d2] += diff_lac
+
+                    if domain_ip3 is not None:
+                        diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * eff_P
+                        domain_ip3[d1] -= diff_ip3
+                        domain_ip3[d2] += diff_ip3
+
+                    if domain_active_mask is None or (domain_active_mask[d1] and domain_active_mask[d2]):
+                        ado_P = eff_P
+                        if in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1):
+                            ado_P *= 0.10
+                        diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * ado_P
+                        adenosine_pool[d1] -= diff_ado
+                        adenosine_pool[d2] += diff_ado
+
+                    if domain_d_serine is not None:
+                        diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (eff_P * 0.60)
+                        domain_d_serine[d1] -= diff_dser
+                        domain_d_serine[d2] += diff_dser
+            else:
+                for d1 in range(num_domains):
+                    for d2 in range(d1 + 1, num_domains):
+                        if syncytium_adjacency[d1, d2] == 1:
+                            is_calcium_toxic = False
+                            if domain_calcium is not None:
+                                if domain_calcium[d1] > p_seiz_thresh or domain_calcium[d2] > p_seiz_thresh:
+                                    is_calcium_toxic = True
+
+                            if is_calcium_toxic:
+                                continue
+
+                            eff_P = base_P
+                            if has_sync_w:
+                                w_edge = syncytium_weights[d1, d2]
+                                if w_edge <= 0.05:
+                                    continue
+                                eff_P *= w_edge
+                            if has_cx43 and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 3:
+                                g_d1 = max(0.0, min(1.0, cx43_state[d1, 0] * (1.0 - 0.85 * cx43_state[d1, 1]) * (1.0 - 0.85 * cx43_state[d1, 2])))
+                                g_d2 = max(0.0, min(1.0, cx43_state[d2, 0] * (1.0 - 0.85 * cx43_state[d2, 1]) * (1.0 - 0.85 * cx43_state[d2, 2])))
+                                g_edge = min(g_d1, g_d2)
+                                if g_edge <= 0.10:
+                                    continue
+                                eff_P = eff_P * min(1.25, 0.30 + (0.95 * g_edge))
+
+                            if domain_potassium is not None:
+                                diff_k = (domain_potassium[d1] - domain_potassium[d2]) * eff_P
+                                domain_potassium[d1] -= diff_k
+                                domain_potassium[d2] += diff_k
+                            
+                            if domain_lactate is not None:
+                                diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * eff_P
+                                domain_lactate[d1] -= diff_lac
+                                domain_lactate[d2] += diff_lac
+                            
+                            if domain_ip3 is not None:
+                                diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * eff_P
+                                domain_ip3[d1] -= diff_ip3
+                                domain_ip3[d2] += diff_ip3
+                            
+                            if domain_active_mask is None or (domain_active_mask[d1] and domain_active_mask[d2]):
+                                ado_P = eff_P
+                                if in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1):
+                                    ado_P *= 0.10
+                                diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * ado_P
+                                adenosine_pool[d1] -= diff_ado
+                                adenosine_pool[d2] += diff_ado
+
+                            if domain_d_serine is not None:
+                                diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (eff_P * 0.60)
+                                domain_d_serine[d1] -= diff_dser
+                                domain_d_serine[d2] += diff_dser
 
     # ====================================================================
     # 3. EXPERIENCE-DEPENDENT ASTROCYTE NETWORK PLASTICITY (Cooper et al., Nature 2026)
-    # Co-active regions strengthen Cx43 syncytial conductance; chronically deprived
-    # sensory pathways retract branches toward a minimal basal floor (0.15).
     # ====================================================================
     if has_sync_w and domain_activity is not None:
-        for d1 in range(num_domains):
-            for d2 in range(d1 + 1, num_domains):
-                if syncytium_adjacency[d1, d2] == 1:
-                    a1 = domain_activity[d1]
-                    a2 = domain_activity[d2]
-                    w_cur = syncytium_weights[d1, d2]
-                    if a1 > 0.03 and a2 > 0.03:
-                        w_new = min(1.20, w_cur + 0.004)
-                    elif a1 < 0.005 or a2 < 0.005:
-                        w_new = max(0.15, w_cur - 0.002)
-                    else:
-                        w_new = w_cur
-                    syncytium_weights[d1, d2] = w_new
-                    syncytium_weights[d2, d1] = w_new
+        if use_edge_list:
+            for e_idx in range(n_edges):
+                d1 = syncytium_edges[e_idx, 0]
+                d2 = syncytium_edges[e_idx, 1]
+                a1 = domain_activity[d1]
+                a2 = domain_activity[d2]
+                w_cur = syncytium_weights[d1, d2]
+                if a1 > 0.03 and a2 > 0.03:
+                    w_new = min(1.20, w_cur + 0.004)
+                elif a1 < 0.005 or a2 < 0.005:
+                    w_new = max(0.15, w_cur - 0.002)
+                else:
+                    w_new = w_cur
+                syncytium_weights[d1, d2] = w_new
+                syncytium_weights[d2, d1] = w_new
+        else:
+            for d1 in range(num_domains):
+                for d2 in range(d1 + 1, num_domains):
+                    if syncytium_adjacency[d1, d2] == 1:
+                        a1 = domain_activity[d1]
+                        a2 = domain_activity[d2]
+                        w_cur = syncytium_weights[d1, d2]
+                        if a1 > 0.03 and a2 > 0.03:
+                            w_new = min(1.20, w_cur + 0.004)
+                        elif a1 < 0.005 or a2 < 0.005:
+                            w_new = max(0.15, w_cur - 0.002)
+                        else:
+                            w_new = w_cur
+                        syncytium_weights[d1, d2] = w_new
+                        syncytium_weights[d2, d1] = w_new
 
 @njit(inline='never', fastmath=True, nogil=True, cache=True)
 def _compute_ecb_dsi_dse(c_2ag, has_ecb, is_spinal_d, is_motor, ip3_d, a1_val):
@@ -607,7 +732,7 @@ def _hipp_pfc_fast_substep(
     node_signs, csc_indices, csc_indptr, weights, signals,
     ampa_g, gaba_pv_g, v_fast, m_m4, f_ca3_div, lpgi_freeze_active,
     is_zone3_crisis, p_wm_glun2b_gain, cog_state, norepinephrine,
-    node_to_domain
+    node_to_domain, hipp_pfc_nodes=None
 ):
     """
     4x sub-stepped (dt_sub = 4.167 ms) exact-exponential micro-integrator for
@@ -619,8 +744,10 @@ def _hipp_pfc_fast_substep(
     alpha_vm = 0.6592
     ca3_m4_gate = max(0.25, 1.0 - (0.70 * m_m4))
     has_cog = (cog_state is not None and cog_state.shape[0] >= 6)
+    n_iter = len(hipp_pfc_nodes) if hipp_pfc_nodes is not None else num_neurons
 
-    for i in range(num_neurons):
+    for k_hp in range(n_iter):
+        i = hipp_pfc_nodes[k_hp] if hipp_pfc_nodes is not None else k_hp
         bt = node_biophysics_type[i]
         if bt < 14 or bt > 20:
             continue
@@ -709,6 +836,17 @@ def _plasticity_capture_step(
             if resurrected_nodes[i] or (is_juvenile and is_abgc_domain[d_i]):
                 is_abgc_i = True
 
+        has_btsp_i = (not is_asleep) and (cog_state is not None) and (cog_state[0, i] > 0.15)
+        has_cta_i = (not is_asleep) and cramp_active and (cog_state is not None) and (cog_state[5, i] > 0.10)
+        is_quiet_pre_exc = (
+            sign_i > 0.0
+            and (b_type_i != 3 or act_i <= 0.0 or ca_i <= 0.15)
+            and tr_i <= 0.04
+            and (not has_btsp_i)
+            and (not has_cta_i)
+        )
+        is_quiet_pre_inh = (sign_i < 0.0) and (is_asleep or tr_i <= 0.05)
+
         start_ptr = csr_indptr[i]
         end_ptr = csr_indptr[i + 1]
         for ptr in range(start_ptr, end_ptr):
@@ -717,11 +855,23 @@ def _plasticity_capture_step(
                 continue
 
             w_idx = row_off_i + j
-            d = node_to_domain[j]
             w_orig = weights[w_idx]
+            if w_orig == 0.0:
+                continue
+
+            if is_quiet_pre_exc:
+                if synaptic_tags[w_idx] == 0.0 and (is_asleep or abs(w_orig) <= 0.55):
+                    if frames_lived > 0 and abs(w_orig) <= 2.0:
+                        continue
+            elif is_quiet_pre_inh:
+                if synaptic_tags[w_idx] == 0.0 and (is_asleep or abs(w_orig) <= 0.70):
+                    if frames_lived > 0 and abs(w_orig) <= 2.0:
+                        continue
+
+            d = node_to_domain[j]
             w = w_orig
 
-            if w != 0.0:
+            if True:
                 b_type_j = node_biophysics_type[j]
                 is_abgc_j = False
                 if b_type_j == 3:
@@ -795,9 +945,10 @@ def _plasticity_capture_step(
                     )
                     if new_tag != tag_orig:
                         synaptic_tags[w_idx] = new_tag
-                    w_new = max(-2.0, min(2.0, w * flat_anatomy_mask[w_idx]))
-                    if w_new != w_orig:
-                        weights[w_idx] = w_new
+                    if w != w_orig or frames_lived == 0 or abs(w) > 2.0:
+                        w_new = max(-2.0, min(2.0, w * flat_anatomy_mask[w_idx]))
+                        if w_new != w_orig:
+                            weights[w_idx] = w_new
                     continue
 
                 if b_type_i == 3:
@@ -973,9 +1124,10 @@ def _plasticity_capture_step(
                 if (not is_asleep) and cur_tag != 0.0:
                     synaptic_tags[w_idx] = cur_tag * tag_ret_d
 
-            w_new = max(-2.0, min(2.0, w * flat_anatomy_mask[w_idx]))
-            if w_new != w_orig:
-                weights[w_idx] = w_new
+            if w != w_orig or frames_lived == 0 or abs(w) > 2.0:
+                w_new = max(-2.0, min(2.0, w * flat_anatomy_mask[w_idx]))
+                if w_new != w_orig:
+                    weights[w_idx] = w_new
 
 
 @njit(fastmath=True, nogil=True, cache=True)
@@ -1090,7 +1242,10 @@ def brain_step(
     scratch_di=None,
     scratch_db=None,
     p_struct=None,
-    cog_state=None
+    cog_state=None,
+    node_in_domain_pos=None,
+    hipp_pfc_nodes=None,
+    gm_rmax_enforced=False
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -2821,13 +2976,16 @@ def brain_step(
     #    When pinned against a wall or obstacle (m_prop -> 0), forward cancellation is withheld immediately,
     #    restoring 100% sensitivity to looming threats and collision forces.
     motor_activity = 0.0
-    for idx_n in range(num_neurons):
-        d_n = node_to_domain[idx_n]
+    for d_n in range(num_domains):
         if motor_domain_mask[d_n]:
-            if protected_nodes_mask[idx_n]:
-                motor_activity += max(abs(activations[idx_n]), min(1.0, calcium[idx_n] / 0.72))
-            else:
-                motor_activity += abs(activations[idx_n])
+            m_st = domain_offsets[d_n]
+            m_en = domain_offsets[d_n + 1]
+            for m_k in range(m_st, m_en):
+                idx_n = flat_domains[m_k]
+                if protected_nodes_mask[idx_n]:
+                    motor_activity += max(abs(activations[idx_n]), min(1.0, calcium[idx_n] / 0.72))
+                else:
+                    motor_activity += abs(activations[idx_n])
 
     cd_suppression = min(1.0, motor_activity * 0.15)
 
@@ -2950,7 +3108,8 @@ def brain_step(
         num_neurons, node_biophysics_type, allowed_node_mask, neuron_health,
         node_signs, csc_indices, csc_indptr, weights, signals,
         ampa_g_fast, gaba_pv_fast, v_fast_buf, m_m4, f_ca3_div, lpgi_freeze_active,
-        is_zone3_crisis, p_wm_glun2b_gain, cog_state, norepinephrine, node_to_domain
+        is_zone3_crisis, p_wm_glun2b_gain, cog_state, norepinephrine, node_to_domain,
+        hipp_pfc_nodes
     )
 
     # Pre-Section-3: check jaw-grip overload / emergency drop
@@ -3471,11 +3630,14 @@ def brain_step(
             m_start = domain_offsets[d]
             m_end = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
             domain_half = max(1, (m_end - m_start) // 2)
-            local_idx = 0
-            for k_scan in range(m_start, m_end):
-                if flat_domains[k_scan] == i:
-                    local_idx = k_scan - m_start
-                    break
+            if node_in_domain_pos is not None:
+                local_idx = node_in_domain_pos[i]
+            else:
+                local_idx = 0
+                for k_scan in range(m_start, m_end):
+                    if flat_domains[k_scan] == i:
+                        local_idx = k_scan - m_start
+                        break
             is_medial_sc = (local_idx < domain_half)
 
             wfv_drive = signal_in
@@ -3534,11 +3696,14 @@ def brain_step(
             m_start = domain_offsets[d]
             m_end = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
             domain_half = max(1, (m_end - m_start) // 2)
-            local_idx = 0
-            for k_scan in range(m_start, m_end):
-                if flat_domains[k_scan] == i:
-                    local_idx = k_scan - m_start
-                    break
+            if node_in_domain_pos is not None:
+                local_idx = node_in_domain_pos[i]
+            else:
+                local_idx = 0
+                for k_scan in range(m_start, m_end):
+                    if flat_domains[k_scan] == i:
+                        local_idx = k_scan - m_start
+                        break
             is_pitx2_lateral = (local_idx >= domain_half)
 
             premotor_thresh = (p_act_thresh * 1.25) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
@@ -4012,6 +4177,7 @@ def brain_step(
     # Precompute Target Neurotrophin Synthesis (NT_j) and Convergent Demand (total_demand_j)
     # Afferents to target j compete for limited retrograde trophic factors.
     # Precomputing outside the presynaptic afferent loop eliminates O(in-degree^2) redundant evaluation.
+    check_gm_rmax = (not gm_rmax_enforced) or (frames_lived <= int(emb_dur + 50.0) + 1)
     if competition_active:
         for j in range(num_neurons):
             if neuron_health[j] > 0.0 and allowed_node_mask[j]:
@@ -4022,7 +4188,7 @@ def brain_step(
         for k in range(num_neurons):
             if neuron_health[k] > 0.0 and allowed_node_mask[k]:
                 tr_k = max(0.01, node_traces[k])
-                is_gm_k = (neuron_type[k] == 0)
+                check_gm_k = check_gm_rmax and (neuron_type[k] == 0)
                 row_off_k = k * num_neurons
                 csr_start_k = csr_indptr[k]
                 csr_end_k = csr_indptr[k + 1]
@@ -4032,7 +4198,7 @@ def brain_step(
                         w_idx_kj = row_off_k + j
                         w_kj = weights[w_idx_kj]
                         if w_kj != 0.0:
-                            if is_gm_k and distance_buffer[w_idx_kj] > r_max:
+                            if check_gm_k and distance_buffer[w_idx_kj] > r_max:
                                 weights[w_idx_kj] = 0.0
                             else:
                                 target_demand[j] += abs(w_kj) * tr_k
@@ -4057,52 +4223,66 @@ def brain_step(
             domain_demand += cell_demand_i
             
             if competition_active and allowed_node_mask[i] and neuron_health[i] > 0.0:
+                is_gm_i = (neuron_type[i] == 0)
+                b_type_i_s5 = node_biophysics_type[i]
+                is_myelinated_wm = (neuron_type[i] == 1 and b_type_i_s5 != 1 and b_type_i_s5 != 10)
+                tr_i_s5 = max(0.01, node_traces[i])
+                row_off_i_s5 = i * num_neurons
+                src_is_fascicle = False
+                is_vis_wm_src = False
+                if is_myelinated_wm:
+                    is_vis_wm_src = is_vis_domain[d_idx]
+                    src_is_fascicle = (
+                        b_type_i_s5 == 6
+                        or b_type_i_s5 == 9
+                        or (0 <= idx_amygdala_bla < num_neurons and i == idx_amygdala_bla)
+                        or (0 <= idx_amygdala_bla_r < num_neurons and i == idx_amygdala_bla_r)
+                        or (0 <= idx_amygdala_cea < num_neurons and i == idx_amygdala_cea)
+                        or (0 <= idx_amygdala_cea_r < num_neurons and i == idx_amygdala_cea_r)
+                        or (0 <= idx_oxytocin_pvn < num_neurons and i == idx_oxytocin_pvn)
+                        or (0 <= idx_lhb_lateral < num_neurons and i == idx_lhb_lateral)
+                        or (0 <= idx_lhb_medial < num_neurons and i == idx_lhb_medial)
+                        or (0 <= idx_lhb_lateral_r < num_neurons and i == idx_lhb_lateral_r)
+                        or (0 <= idx_lhb_medial_r < num_neurons and i == idx_lhb_medial_r)
+                        or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_pain_int
+                    )
+
                 start_ptr = csr_indptr[i]
                 end_ptr = csr_indptr[i + 1]
                 for ptr in range(start_ptr, end_ptr):
                     j = csr_indices[ptr]
-                    w_idx = i * num_neurons + j
+                    w_idx = row_off_i_s5 + j
                     w = weights[w_idx]
                     if w != 0.0:
-                        # Grey matter hard spatial cutoff
-                        is_gm_i = (neuron_type[i] == 0)
-                        is_myelinated_wm = (neuron_type[i] == 1 and node_biophysics_type[i] != 1 and node_biophysics_type[i] != 10)
-                        wire_length = 0.0
-                        wire_len_sq = 0.0
-                        if is_gm_i or is_myelinated_wm:
+                        if is_myelinated_wm:
                             wire_length = distance_buffer[w_idx]
-                            if is_gm_i and wire_length > r_max:
-                                weights[w_idx] = 0.0
-                                continue
-                            wire_len_sq = wire_length * wire_length
+                            is_myelinated_fascicle = src_is_fascicle or (
+                                (is_vis_wm_src and node_biophysics_type[j] == 7)
+                                or (0 <= idx_amygdala_bla < num_neurons and j == idx_amygdala_bla)
+                                or (0 <= idx_amygdala_bla_r < num_neurons and j == idx_amygdala_bla_r)
+                                or (0 <= idx_amygdala_cea < num_neurons and j == idx_amygdala_cea)
+                                or (0 <= idx_amygdala_cea_r < num_neurons and j == idx_amygdala_cea_r)
+                                or (0 <= idx_oxytocin_pvn < num_neurons and j == idx_oxytocin_pvn)
+                                or (0 <= idx_lhb_lateral < num_neurons and j == idx_lhb_lateral)
+                                or (0 <= idx_lhb_medial < num_neurons and j == idx_lhb_medial)
+                                or (0 <= idx_lhb_lateral_r < num_neurons and j == idx_lhb_lateral_r)
+                                or (0 <= idx_lhb_medial_r < num_neurons and j == idx_lhb_medial_r)
+                            )
+                            eff_len = wire_length if is_myelinated_fascicle else (wire_length * wire_length)
+                            distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * eff_len)
+                            stomach[0] = max(0.0, stomach[0] - distance_tax)
+                            wire_cost = 0.015 * (1.0 + (0.005 * eff_len))
+                        else:
+                            if check_gm_rmax and is_gm_i and (neuron_health[j] <= 0.0 or not allowed_node_mask[j]):
+                                if distance_buffer[w_idx] > r_max:
+                                    weights[w_idx] = 0.0
+                                    continue
+                            wire_cost = 0.010
 
                         has_outgoing_axon[i] = True
-                        is_visual_fascicle = is_myelinated_wm and (
-                            node_biophysics_type[i] == 6
-                            or (is_vis_domain[d_idx] and node_biophysics_type[j] == 7)
-                        )
-                        is_limbic_fascicle = is_myelinated_wm and (
-                            node_biophysics_type[i] == 9
-                            or (0 <= idx_amygdala_bla < num_neurons and (i == idx_amygdala_bla or j == idx_amygdala_bla))
-                            or (0 <= idx_amygdala_bla_r < num_neurons and (i == idx_amygdala_bla_r or j == idx_amygdala_bla_r))
-                            or (0 <= idx_amygdala_cea < num_neurons and (i == idx_amygdala_cea or j == idx_amygdala_cea))
-                            or (0 <= idx_amygdala_cea_r < num_neurons and (i == idx_amygdala_cea_r or j == idx_amygdala_cea_r))
-                            or (0 <= idx_oxytocin_pvn < num_neurons and (i == idx_oxytocin_pvn or j == idx_oxytocin_pvn))
-                            or (0 <= idx_lhb_lateral < num_neurons and (i == idx_lhb_lateral or j == idx_lhb_lateral))
-                            or (0 <= idx_lhb_medial < num_neurons and (i == idx_lhb_medial or j == idx_lhb_medial))
-                            or (0 <= idx_lhb_lateral_r < num_neurons and (i == idx_lhb_lateral_r or j == idx_lhb_lateral_r))
-                            or (0 <= idx_lhb_medial_r < num_neurons and (i == idx_lhb_medial_r or j == idx_lhb_medial_r))
-                            or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_pain_int
-                        )
-                        is_myelinated_fascicle = is_visual_fascicle or is_limbic_fascicle
-                        if is_myelinated_wm:
-                            eff_len_tax = wire_length if is_myelinated_fascicle else wire_len_sq
-                            distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * eff_len_tax)
-                            stomach[0] = max(0.0, stomach[0] - distance_tax)
 
                         # Multi-Afferent Convergence Competition for Target NT_j:
-                        # Afferents to target j compete based on synaptic strength and presynaptic correlation
-                        efficacy_ij = abs(w) * max(0.01, node_traces[i])
+                        efficacy_ij = abs(w) * tr_i_s5
                         nt_j = target_nt[j]
                         total_demand_j = target_demand[j]
 
@@ -4111,12 +4291,6 @@ def brain_step(
                         retrograde_nt_soma[i] += retrograde_nt_ij
 
                         # 3. Axon-Specific Viability vs. Retraction:
-                        # Distance-scaled maintenance overhead must be balanced by retrograde trophic return
-                        if is_myelinated_wm:
-                            eff_len_wire = wire_length if is_myelinated_fascicle else wire_len_sq
-                            wire_cost = 0.015 * (1.0 + (0.005 * eff_len_wire))
-                        else:
-                            wire_cost = 0.010
                         p_s_ret = float(p_struct[w_idx]) if p_struct is not None else 0.0
                         if p_s_ret < 0.20 and retrograde_nt_ij < (wire_cost * max(0.0, 1.0 - (0.90 * p_s_ret) - (0.50 * synaptic_tags[w_idx]))):
                             weights[w_idx] *= 0.9995

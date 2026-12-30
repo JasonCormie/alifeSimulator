@@ -51,7 +51,7 @@ def _reset_masked_weights_numba(dna_src, dna_dst, combined_mask, weights_dst, sy
         weights_dst[i] = abs(dna_src[i]) * combined_mask[i]
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def refresh_synaptic_maturity_numba(
     weights, num_neurons, allowed_node_mask, out_maturity,
     csr_indices=None, csr_indptr=None
@@ -95,7 +95,7 @@ def refresh_synaptic_maturity_numba(
 # =====================================================================
 # --- 3. THE NUMBA PHYSICS ENGINE (THE "ENGINE ROOM") ---
 # =====================================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def fast_physics_step(
     # --- 1. Context & Environment ---
     fast_mode, frames_lived,
@@ -229,7 +229,12 @@ def fast_physics_step(
     cog_state=None,
     env_objects=None,
     foods_meta=None,
-    sensor_meta=None
+    sensor_meta=None,
+    pos_hd_exc_nodes=None,
+    mec_grid_exc_nodes=None,
+    node_in_domain_pos=None,
+    hipp_pfc_nodes=None,
+    gm_rmax_enforced=False
 ):
     if active_mask_buf is not None:
         active_mask = active_mask_buf
@@ -361,15 +366,28 @@ def fast_physics_step(
         if v_real > 0.01 or abs(omega_real) > 0.005:
             hd_phase = worm_angle[0]
             spd_drive = min(1.0, v_real * 0.28)
-            for i_h in range(num_neurons):
-                bt_h = node_biophysics_type[i_h]
-                if bt_h == 14 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
-                    pref = (float(i_h % 6) / 6.0) * (2.0 * math.pi)
-                    c_val = math.cos(hd_phase - pref)
-                    if c_val > 0.35:
-                        inputs[i_h] = max(inputs[i_h], 0.35 + (0.45 * c_val))
-                elif bt_h == 15 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
-                    inputs[i_h] = max(inputs[i_h], spd_drive)
+            if pos_hd_exc_nodes is not None and mec_grid_exc_nodes is not None:
+                for k_h in range(len(pos_hd_exc_nodes)):
+                    i_h = pos_hd_exc_nodes[k_h]
+                    if allowed_node_mask[i_h]:
+                        pref = (float(i_h % 6) / 6.0) * (2.0 * math.pi)
+                        c_val = math.cos(hd_phase - pref)
+                        if c_val > 0.35:
+                            inputs[i_h] = max(inputs[i_h], 0.35 + (0.45 * c_val))
+                for k_g in range(len(mec_grid_exc_nodes)):
+                    i_h = mec_grid_exc_nodes[k_g]
+                    if allowed_node_mask[i_h]:
+                        inputs[i_h] = max(inputs[i_h], spd_drive)
+            else:
+                for i_h in range(num_neurons):
+                    bt_h = node_biophysics_type[i_h]
+                    if bt_h == 14 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
+                        pref = (float(i_h % 6) / 6.0) * (2.0 * math.pi)
+                        c_val = math.cos(hd_phase - pref)
+                        if c_val > 0.35:
+                            inputs[i_h] = max(inputs[i_h], 0.35 + (0.45 * c_val))
+                    elif bt_h == 15 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
+                        inputs[i_h] = max(inputs[i_h], spd_drive)
 
     #inputs[idx_eye_l] = eye_l_activation
     #inputs[idx_eye_r] = eye_r_activation
@@ -655,7 +673,10 @@ def fast_physics_step(
         scratch_di,
         scratch_db,
         p_struct,
-        cog_state
+        cog_state,
+        node_in_domain_pos,
+        hipp_pfc_nodes,
+        gm_rmax_enforced
     )
 
     if vlpo_state[0] == 1:
@@ -718,29 +739,31 @@ def fast_physics_step(
         death_reason_code = 4
 
     # Terminal Catatonic Stupor Detection (Not Moving + Not Thinking + Not Sleeping)
-    cog_active_count = 0
-    for idx in range(num_neurons):
-        if allowed_node_mask[idx] and neuron_health[idx] > 0.0:
-            d = node_to_domain[idx]
-            is_sensory = protected_nodes_mask[idx] and not motor_domain_mask[d]
-            if not is_sensory and activations[idx] > 0.01:
-                cog_active_count += 1
-
     is_asleep = (vlpo_state[0] > 0)
     is_motionless = (speed_array[0] < 0.05 and total_muscle_exertion < 0.05)
-    is_cognitively_dead = (cog_active_count <= 1)
 
     if len(coma_counter) > 1:
         if frames_lived < int(p_embryo):
             # Embryonic grace period: incubating egg is exempt from catatonic coma
             coma_counter[1] = 0
-        elif not is_asleep and (not is_lpgi_frozen) and is_motionless and is_cognitively_dead:
-            coma_counter[1] += 1
-            if coma_counter[1] > (p_coma_thresh * 2):
-                is_dead = True
-                death_reason_code = 6
+        elif is_asleep or is_lpgi_frozen or speed_array[0] >= 0.1:
+            coma_counter[1] = 0
         else:
-            if speed_array[0] >= 0.1 or cog_active_count > 1 or is_asleep or is_lpgi_frozen:
+            cog_active_count = 0
+            for idx in range(num_neurons):
+                if allowed_node_mask[idx] and neuron_health[idx] > 0.0:
+                    d = node_to_domain[idx]
+                    is_sensory = protected_nodes_mask[idx] and not motor_domain_mask[d]
+                    if not is_sensory and activations[idx] > 0.01:
+                        cog_active_count += 1
+                        if cog_active_count > 1:
+                            break
+            if is_motionless and cog_active_count <= 1:
+                coma_counter[1] += 1
+                if coma_counter[1] > (p_coma_thresh * 2):
+                    is_dead = True
+                    death_reason_code = 6
+            elif cog_active_count > 1:
                 coma_counter[1] = 0
 
     # Stage 2 Motility Audit (The Sin of Sloth):
@@ -801,7 +824,7 @@ def fast_physics_step(
 # =====================================================================
 # --- 3.5 UNIFIED AMORTIZED SIMULATION KERNEL (ZERO-GIL HEADLESS LOOP) ---
 # =====================================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def run_amortized_headless_kernel(
     max_steps, frames_lived,
     birds_active, birds_x, birds_y,
@@ -915,7 +938,13 @@ def run_amortized_headless_kernel(
     cog_state=None,
     env_objects=None,
     foods_meta=None,
-    sensor_meta=None
+    sensor_meta=None,
+    pos_hd_exc_nodes=None,
+    mec_grid_exc_nodes=None,
+    node_in_domain_pos=None,
+    hipp_pfc_nodes=None,
+    syncytium_edges=None,
+    gm_rmax_enforced=False
 ):
     steps_executed = 0
     is_dead = False
@@ -1053,7 +1082,12 @@ def run_amortized_headless_kernel(
             cog_state,
             env_objects,
             foods_meta,
-            sensor_meta
+            sensor_meta,
+            pos_hd_exc_nodes,
+            mec_grid_exc_nodes,
+            node_in_domain_pos,
+            hipp_pfc_nodes,
+            gm_rmax_enforced
         )
 
         step_gain = food_yield if meal_triggered else 0.0
@@ -1109,7 +1143,8 @@ def run_amortized_headless_kernel(
                 syncytium_weights,
                 domain_activity,
                 domain_hemisphere,
-                dom_active_sync
+                dom_active_sync,
+                syncytium_edges
             )
 
         # Stage 1 & Heterochronous Stage 2 Culmination: The Harrowing
@@ -1553,11 +1588,17 @@ class WormEnvironment:
             crowd_capacity=6,
             survival_coeff=0.08,
             phylogenetic_mask=self.phylogenetic_mask,
-            flat_anatomy_mask=self.blueprint.flat_anatomy_mask
+            flat_anatomy_mask=self.blueprint.flat_anatomy_mask,
+            pcdh_nbr_indices=getattr(self.blueprint, 'pcdh_nbr_indices', None),
+            pcdh_nbr_indptr=getattr(self.blueprint, 'pcdh_nbr_indptr', None),
+            pcdh_r_crowd=getattr(self.blueprint, 'pcdh_r_crowd', 3.5)
         )
 
         self.compile_sparse_matrices()
-        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
+        init_p_struct_pnn(
+            self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(self.blueprint, 'purkinje_nodes', None)
+        )
         refresh_synaptic_maturity_numba(
             self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
             self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
@@ -1661,12 +1702,14 @@ class WormEnvironment:
             crowd_capacity=6,
             survival_coeff=0.08,
             phylogenetic_mask=self.phylogenetic_mask,
-            flat_anatomy_mask=self.blueprint.flat_anatomy_mask
+            flat_anatomy_mask=self.blueprint.flat_anatomy_mask,
+            pcdh_nbr_indices=getattr(self.blueprint, 'pcdh_nbr_indices', None),
+            pcdh_nbr_indptr=getattr(self.blueprint, 'pcdh_nbr_indptr', None),
+            pcdh_r_crowd=getattr(self.blueprint, 'pcdh_r_crowd', 3.5)
         )
 
         # 2. Recompile sparse matrices
         self.compile_sparse_matrices()
-        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
         refresh_synaptic_maturity_numba(
             self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
             self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
@@ -1695,7 +1738,10 @@ class WormEnvironment:
         self.metabolic_waste.fill(0.0)
         self.neuron_fatigue.fill(0.0)
         self.synaptic_tags.fill(0.0)
-        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
+        init_p_struct_pnn(
+            self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(self.blueprint, 'purkinje_nodes', None)
+        )
         self.cog_state.fill(0.0)
         self.vesicles.fill(self.max_vesicle_pool)
         self.vesicular_zinc.fill(1.0)
@@ -1926,26 +1972,30 @@ class WormEnvironment:
             return float(det_rng.uniform(lo, hi)) if det_rng is not None else random.uniform(lo, hi)
 
         def _sample_pt(min_spawn=75.0, min_wall=55.0, avoid=None, min_sep=65.0):
-            for _ in range(40):
+            best_pt = None
+            best_clear = -1e9
+            for _ in range(60):
                 ang = _u(0.0, 2.0 * math.pi)
                 r = _u(min_spawn, max(min_spawn + 10.0, rad_bound))
                 px = max(min_wall, min(w - min_wall, sx + math.cos(ang) * r))
                 py = max(min_wall, min(h - min_wall, sy + math.sin(ang) * r))
                 if math.hypot(px - sx, py - sy) < min_spawn:
                     continue
-                ok = True
-                if avoid is not None:
-                    for ax, ay, sep in avoid:
-                        if math.hypot(px - ax, py - ay) < (sep + min_sep):
-                            ok = False
-                            break
-                if ok:
+                if not avoid:
                     return px, py
+                min_c = min(math.hypot(px - ax, py - ay) - (sep + min_sep) for ax, ay, sep in avoid)
+                if min_c >= 0.0:
+                    return px, py
+                if min_c > best_clear:
+                    best_clear = min_c
+                    best_pt = (px, py)
+            if best_pt is not None:
+                return best_pt
             return max(min_wall, min(w - min_wall, sx + min_spawn + 10.0)), max(min_wall, min(h - min_wall, sy))
 
-        # 1. Thermal microclimates (rows 0..5)
+        # 1. Thermal microclimates (rows 0..5): strictly non-overlapping so Hot & Cold areas never overlap
+        placed_thermals = []
         for z_i in range(n_therm):
-            zx, zy = _sample_pt(min_spawn=80.0, min_wall=70.0)
             zr = _u(95.0, 125.0)
             if z_i == 2 and n_therm >= 3:
                 # Tier 5+ hydrothermal spring: warm oasis at night, scalding midday hazard
@@ -1954,7 +2004,59 @@ class WormEnvironment:
                 delta_c = 14.0
             else:
                 delta_c = -14.0
+
+            therm_wall = max(70.0, zr + 12.0)
+            therm_sep = 16.0
+            zx = None
+            zy = None
+            therm_bound = max(rad_bound, 290.0)
+            # Phase A: sample around spawn within arena bounds keeping separation
+            for _ in range(120):
+                ang = _u(0.0, 2.0 * math.pi)
+                r_try = _u(80.0, max(90.0, therm_bound))
+                px = max(therm_wall, min(w - therm_wall, sx + math.cos(ang) * r_try))
+                py = max(therm_wall, min(h - therm_wall, sy + math.sin(ang) * r_try))
+                if math.hypot(px - sx, py - sy) < 80.0:
+                    continue
+                if all(math.hypot(px - ax, py - ay) >= (zr + ar + therm_sep) for ax, ay, ar in placed_thermals):
+                    zx, zy = px, py
+                    break
+
+            # Phase B: guaranteed non-overlap fallback across full playable arena
+            if zx is None:
+                best_cand = None
+                best_clear = -1e9
+                x_lo = min(therm_wall, w * 0.5)
+                x_hi = max(x_lo, w - therm_wall)
+                y_lo = min(therm_wall, h * 0.5)
+                y_hi = max(y_lo, h - therm_wall)
+                for try_i in range(160):
+                    px = _u(x_lo, x_hi) if x_hi > x_lo else x_lo
+                    py = _u(y_lo, y_hi) if y_hi > y_lo else y_lo
+                    if try_i < 120 and math.hypot(px - sx, py - sy) < 60.0:
+                        continue
+                    if not placed_thermals:
+                        zx, zy = px, py
+                        break
+                    min_clear = min(math.hypot(px - ax, py - ay) - (zr + ar) for ax, ay, ar in placed_thermals)
+                    if min_clear >= therm_sep:
+                        zx, zy = px, py
+                        break
+                    if min_clear > best_clear:
+                        best_clear = min_clear
+                        best_cand = (px, py)
+                if zx is None and best_cand is not None:
+                    zx, zy = best_cand
+                    max_allowed_r = max(
+                        20.0,
+                        min(math.hypot(zx - ax, zy - ay) - ar - 4.0 for ax, ay, ar in placed_thermals),
+                    )
+                    zr = min(zr, max_allowed_r)
+                elif zx is None:
+                    zx, zy = x_lo, y_lo
+
             eo[z_i] = (zx, zy, zr, delta_c, 1.0, 0.0)
+            placed_thermals.append((zx, zy, zr))
 
         placed_rocks = []
         # 2. Solid rock obstacles (rows 6..11)
@@ -2173,7 +2275,13 @@ class WormEnvironment:
                 self.cog_state,
                 self.env_objects,
                 self.foods_meta,
-                getattr(self.blueprint, "sensor_meta", None)
+                getattr(self.blueprint, "sensor_meta", None),
+                getattr(self.blueprint, "pos_hd_exc_nodes", None),
+                getattr(self.blueprint, "mec_grid_exc_nodes", None),
+                getattr(self.blueprint, "node_in_domain_pos", None),
+                getattr(self.blueprint, "hipp_pfc_nodes", None),
+                getattr(self.blueprint, "syncytium_edges", None),
+                True
             )
 
             self.frames_lived += steps_done
@@ -2395,7 +2503,12 @@ class WormEnvironment:
             self.cog_state,
             self.env_objects,
             self.foods_meta,
-            getattr(self.blueprint, "sensor_meta", None)
+            getattr(self.blueprint, "sensor_meta", None),
+            getattr(self.blueprint, "pos_hd_exc_nodes", None),
+            getattr(self.blueprint, "mec_grid_exc_nodes", None),
+            getattr(self.blueprint, "node_in_domain_pos", None),
+            getattr(self.blueprint, "hipp_pfc_nodes", None),
+            True
         )
 
         step_gain = self.food_yield if meal_triggered else 0.0
@@ -2424,7 +2537,8 @@ class WormEnvironment:
                 self.syncytium_weights,
                 self.domain_activity,
                 getattr(self.blueprint, 'domain_hemisphere', None),
-                self.dom_active_sync
+                self.dom_active_sync,
+                getattr(self.blueprint, 'syncytium_edges', None)
             )
 
         # ====================================================================

@@ -924,7 +924,7 @@ TIMEOUT_SECONDS = 15.0
 EGG_INCUBATION_FRAMES = 250
 EGG_MAX_HEALTH = 50.0
 
-@njit(fastmath=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def multiplayer_physics_step(
     intent_cache, client_num_motors,
     thruster_l_mask, thruster_r_mask,
@@ -1843,6 +1843,7 @@ def _parse_lineage_dot(dot_file):
     tournaments = []    # list of (gen, winner, target)
     peaks = []          # list of (gen, isl_id, score, op)
     dethrones = []      # list of (gen, isl_id, score, op)
+    hero_winner = None  # optional (gen, score)
     seed_gens = []
 
     with open(dot_file, "r") as f:
@@ -1857,6 +1858,11 @@ def _parse_lineage_dot(dot_file):
             if not m_g:
                 continue
             gen = int(m_g.group(1))
+
+            if nid.startswith("hero_"):
+                m_sc_h = _SCORE_RE.search(line)
+                hero_winner = (gen, int(m_sc_h.group(1)) if m_sc_h else 0)
+                continue
 
             if re.match(r'^i\d+_seed_', nid):
                 seed_gens.append(gen)
@@ -1935,6 +1941,7 @@ def _parse_lineage_dot(dot_file):
         "tournaments": tournaments,
         "peaks": peaks,
         "dethrones": dethrones,
+        "hero_winner": hero_winner,
     }
 
 
@@ -2362,7 +2369,20 @@ BIOPHYSICS_NAMES = {
     10: "UBC_GRANULE_BASIS",
     11: "PURKINJE_DUAL_SPIKE",
     12: "DCN_VESTIBULAR_COMP",
-    13: "RENSHAW_INTERNEURON"
+    13: "RENSHAW_INTERNEURON",
+    14: "POS_HEAD_DIRECTION",
+    15: "MEC_GRID_TORUS",
+    16: "CA3_AUTOASSOC",
+    17: "CA1_COMPARATOR",
+    18: "SUBICULUM_READOUT",
+    19: "MPFC_PERSISTENT",
+    20: "MD_THALAMIC_RELAY",
+    21: "STRIATAL_D1_MSN",
+    22: "STRIATAL_D2_MSN",
+    23: "STRIATAL_TS_MSN",
+    24: "BG_PALLIDONIGRAL",
+    25: "INSULA_PBN_CTA",
+    26: "TRIGEMINAL_GRIP_SERVO"
 }
 
 def _build_node_partition_map(blueprint, partitions):
@@ -3125,10 +3145,10 @@ FILE: species_org_v12.json
                 }
             },
             "CARD_COG_DG": {
-                "description": "Bilateral Hippocampal Spatial Loop Sandwich (L x=0..7 | R x=8..15; DG/Hilus z=1, PoS/MEC/CA3 z=4, CA1/Sub z=6)",
+                "description": "Bilateral Hippocampal Spatial Loop 3-Blade Sandwich (L x=0..7 | R x=8..15; DG/Hilus z=1..3, PoS/MEC/CA3 z=4..5, CA1/Sub z=6..7)",
                 "card_size": [
                     16,
-                    6
+                    7
                 ],
                 "slot_bus": {
                     "edge": "NORTH",
@@ -6984,6 +7004,122 @@ def mutate_plastic_subarray_ito(
     return w_sub
 
 
+def _get_tier_genetics_cache(blueprint, curriculum, target_tier):
+    """
+    Caches immutable per-(blueprint, target_tier) topology, spatial, sign, and
+    sanitization masks on `curriculum` to eliminate ~120 MB of redundant full-matrix
+    allocations per child during mutate_dna, crossover_dna, and homeostasis.
+    """
+    N = blueprint.num_neurons
+    num_synapses = N * N
+    active_tier = curriculum.get_tier(target_tier)
+    plastic_nodes = active_tier.unlocked_nodes
+    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
+    key = (
+        id(blueprint),
+        int(target_tier),
+        int(N),
+        len(plastic_nodes),
+        len(allowed_nodes),
+        float(blueprint.r_max),
+    )
+    cache_map = getattr(curriculum, "_tier_genetics_cache", None)
+    if cache_map is None:
+        cache_map = {}
+        setattr(curriculum, "_tier_genetics_cache", cache_map)
+    cached = cache_map.get(key)
+    if cached is not None:
+        return cached
+
+    allowed_mask_1d = np.zeros(N, dtype=bool)
+    if len(allowed_nodes) > 0:
+        allowed_mask_1d[allowed_nodes] = True
+    plastic_mask_1d = np.zeros(N, dtype=bool)
+    if len(plastic_nodes) > 0:
+        plastic_mask_1d[plastic_nodes] = True
+
+    tier_valid_2d = np.outer(allowed_mask_1d, allowed_mask_1d)
+    anatomy_2d_f = blueprint.flat_anatomy_mask.reshape((N, N))
+    anatomy_2d = anatomy_2d_f > 0.0
+    dist_2d = blueprint.distance_buffer.reshape((N, N))
+    is_local = (blueprint.neuron_type == 0).reshape((N, 1))
+    spatial_valid_2d = ~(is_local & (dist_2d > blueprint.r_max))
+
+    valid_2d = tier_valid_2d & anatomy_2d & spatial_valid_2d
+    sanitization_mask_2d = anatomy_2d_f * tier_valid_2d.astype(np.float64)
+    sanitization_mask_2d[~spatial_valid_2d] = 0.0
+    if hasattr(blueprint, 'idx_eye_l') and 0 <= blueprint.idx_eye_l < N:
+        valid_2d[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = False
+        sanitization_mask_2d[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
+    if hasattr(blueprint, 'idx_eye_r') and 0 <= blueprint.idx_eye_r < N:
+        valid_2d[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = False
+        sanitization_mask_2d[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
+
+    touches_plastic_2d = plastic_mask_1d[:, None] | plastic_mask_1d[None, :]
+    plastic_valid_2d = valid_2d & touches_plastic_2d
+    legacy_valid_2d = valid_2d & (~touches_plastic_2d)
+
+    valid_plastic_idx = np.flatnonzero(plastic_valid_2d.ravel())
+    legacy_valid_idx = np.flatnonzero(legacy_valid_2d.ravel())
+
+    signs_1d = np.repeat(blueprint.node_signs, N)
+    signs_2d = blueprint.node_signs.reshape((N, 1))
+    clip_lo_2d = np.where(signs_2d < 0.0, -2.0, 0.0)
+    clip_hi_2d = np.where(signs_2d > 0.0, 2.0, 0.0)
+
+    lsets = _get_limbic_and_intero_node_sets(blueprint)
+    limbic_node_mask = np.zeros(N, dtype=bool)
+    if lsets['all_limbic']:
+        limbic_node_mask[list(lsets['all_limbic'])] = True
+
+    node_in_vis = np.zeros(N, dtype=bool)
+    if hasattr(blueprint, 'visual_domains_mask') and hasattr(blueprint, 'astrocyte_domains'):
+        vis_dom_mask = blueprint.visual_domains_mask
+        for d_i, d_nodes in enumerate(blueprint.astrocyte_domains):
+            if d_i < len(vis_dom_mask) and vis_dom_mask[d_i]:
+                node_in_vis[d_nodes] = True
+
+    def _compute_spatial_weights(flat_idx):
+        if len(flat_idx) == 0:
+            return np.empty(0, dtype=np.float64)
+        src_p = flat_idx // N
+        dst_p = flat_idx % N
+        if hasattr(blueprint, 'node_biophysics_type'):
+            src_bt = blueprint.node_biophysics_type[src_p]
+            dst_bt = blueprint.node_biophysics_type[dst_p]
+            is_wm = (blueprint.neuron_type[src_p] == 1) & (src_bt != 1) & (src_bt != 10)
+            is_vis_src = (src_bt == 6) | (node_in_vis[src_p] & (dst_bt == 7))
+            is_vis_fasc = is_wm & is_vis_src
+        else:
+            is_wm = (blueprint.neuron_type[src_p] == 1)
+            is_vis_fasc = np.zeros(len(flat_idx), dtype=bool)
+        is_fasc = is_vis_fasc | (is_wm & (limbic_node_mask[src_p] | limbic_node_mask[dst_p]))
+        d_sub = blueprint.distance_buffer[flat_idx]
+        return np.where(
+            is_fasc,
+            0.05 / (1.0 + 0.08 * d_sub),
+            np.where(is_wm, 0.05 / (1.0 + 0.08 * (d_sub * d_sub)), 0.06)
+        )
+
+    entry = {
+        'N': N,
+        'num_synapses': num_synapses,
+        'plastic_valid_2d': plastic_valid_2d,
+        'sanitization_mask_2d': sanitization_mask_2d,
+        'valid_plastic_idx': valid_plastic_idx,
+        'spatial_w_p': _compute_spatial_weights(valid_plastic_idx),
+        'signs_valid_plastic': signs_1d[valid_plastic_idx],
+        'valid_plastic_ones': np.ones(len(valid_plastic_idx), dtype=bool),
+        'legacy_valid_idx': legacy_valid_idx,
+        'legacy_sprout_base': _compute_spatial_weights(legacy_valid_idx),
+        'signs_legacy_valid': signs_1d[legacy_valid_idx],
+        'clip_lo_2d': clip_lo_2d,
+        'clip_hi_2d': clip_hi_2d,
+    }
+    cache_map[key] = entry
+    return entry
+
+
 def apply_turrigiano_homeostasis(
     dna, blueprint, curriculum, target_tier, target_exc_l1=None, target_inh_l1=None
 ):
@@ -7003,23 +7139,8 @@ def apply_turrigiano_homeostasis(
     if len(plastic_nodes) == 0 or len(allowed_nodes) == 0:
         return out_dna
 
-    allowed_mask = np.zeros(N, dtype=bool)
-    allowed_mask[allowed_nodes] = True
-    plastic_node_mask = np.zeros(N, dtype=bool)
-    plastic_node_mask[plastic_nodes] = True
-
-    tier_valid = np.outer(allowed_mask, allowed_mask)
-    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N)) > 0.0
-    dist_2d = blueprint.distance_buffer.reshape((N, N))
-    is_local = (blueprint.neuron_type == 0).reshape(N, 1)
-    spatial_valid = ~(is_local & (dist_2d > blueprint.r_max))
-    touches_plastic = plastic_node_mask[:, None] | plastic_node_mask[None, :]
-    plastic_valid = tier_valid & anatomy_2d & spatial_valid & touches_plastic
-
-    if hasattr(blueprint, 'idx_eye_l') and 0 <= blueprint.idx_eye_l < N:
-        plastic_valid[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = False
-    if hasattr(blueprint, 'idx_eye_r') and 0 <= blueprint.idx_eye_r < N:
-        plastic_valid[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = False
+    cache = _get_tier_genetics_cache(blueprint, curriculum, target_tier)
+    plastic_valid = cache['plastic_valid_2d']
 
     signs = blueprint.node_signs
     exc_mask = plastic_valid & (signs[:, None] > 0.0) & (brain != 0.0)
@@ -7067,149 +7188,62 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     physio_mult = prof["physio_mult"]
 
     # 1. SPLIT: Separate Synapses from Physiology
-    num_synapses = blueprint.num_neurons * blueprint.num_neurons
+    N = blueprint.num_neurons
+    num_synapses = N * N
     synapses_1d = dna[:num_synapses].copy()
     physio_dna = dna[num_synapses:].copy()
     if len(physio_dna) < len(blueprint.physio_start):
         physio_dna = np.concatenate((physio_dna, blueprint.physio_start[len(physio_dna):].copy()))
-    
-    # --- PHASE 1: CHAOS (Apply Mutations) ---
-    
-    # 1. EXTRACT INTRINSIC POLARITY (Dale's Principle)
-    signs_1d = np.repeat(blueprint.node_signs, blueprint.num_neurons)
 
-    # ====================================================================
-    # 2. PROPORTIONAL PHYLOGENETIC FREEZING
-    # ====================================================================
-    active_tier = curriculum.get_tier(target_tier)
-    plastic_nodes = active_tier.unlocked_nodes
-
-    # Create a boolean mask identifying synapses connected to NEW nodes
-    is_new_node_synapse = np.zeros(num_synapses, dtype=bool)
-    for node in plastic_nodes:
-        is_new_node_synapse[node * blueprint.num_neurons : (node + 1) * blueprint.num_neurons] = True # Outgoing
-        is_new_node_synapse[node :: blueprint.num_neurons] = True # Incoming
-    
-    # Define two separate mutation rates (Critical Period vs. Adult Plasticity)
+    # --- PHASE 1: CHAOS (Apply Mutations using Cached Tier Masks) ---
+    cache = _get_tier_genetics_cache(blueprint, curriculum, target_tier)
     base_rate = curriculum.get_active_mutation_rate(target_tier)
     mutation_rate = min(0.95, base_rate * rate_mult)
-    legacy_mutation_rate = min(0.50, base_rate * 0.05 * legacy_rate_mult) # Old brain mutates at 5% speed (scaled)
-    
-    # Generate random chance arrays for legacy (prior-tier) region
-    base_rate = curriculum.get_active_mutation_rate(target_tier)
-    mutation_rate = min(0.95, base_rate * rate_mult)
-    legacy_mutation_rate = min(0.50, base_rate * 0.05 * legacy_rate_mult) # Old brain mutates at 5% speed (scaled)
+    legacy_mutation_rate = min(0.50, base_rate * 0.05 * legacy_rate_mult)
 
-    # Precompute anatomical/tier/spatial valid mask for current-tier Ito log-normal plasticity
-    N = blueprint.num_neurons
-    allowed_nodes_arr = curriculum.get_all_unlocked_nodes_up_to(target_tier)
-    allowed_node_mask_1d = np.zeros(N, dtype=bool)
-    if len(allowed_nodes_arr) > 0:
-        allowed_node_mask_1d[allowed_nodes_arr] = True
-    tier_valid_2d = np.outer(allowed_node_mask_1d, allowed_node_mask_1d)
-    anatomy_2d_m = blueprint.flat_anatomy_mask.reshape((N, N)) > 0.0
-    dist_2d_m = blueprint.distance_buffer.reshape((N, N))
-    is_local_m = (blueprint.neuron_type == 0).reshape(N, 1)
-    valid_2d_m = tier_valid_2d & anatomy_2d_m & (~(is_local_m & (dist_2d_m > blueprint.r_max)))
-    if hasattr(blueprint, 'idx_eye_l') and 0 <= blueprint.idx_eye_l < N:
-        valid_2d_m[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = False
-    if hasattr(blueprint, 'idx_eye_r') and 0 <= blueprint.idx_eye_r < N:
-        valid_2d_m[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = False
-    valid_plastic_idx = np.flatnonzero(valid_2d_m.ravel() & is_new_node_synapse)
-
-    lsets = _get_limbic_and_intero_node_sets(blueprint)
-    limbic_node_mask = np.zeros(N, dtype=bool)
-    if lsets['all_limbic']:
-        limbic_node_mask[list(lsets['all_limbic'])] = True
-
+    valid_plastic_idx = cache['valid_plastic_idx']
     if len(valid_plastic_idx) > 0:
-        src_p = valid_plastic_idx // N
-        dst_p = valid_plastic_idx % N
-        if hasattr(blueprint, 'node_biophysics_type'):
-            src_btype_p = blueprint.node_biophysics_type[src_p]
-            dst_btype_p = blueprint.node_biophysics_type[dst_p]
-            is_wm_p = (blueprint.neuron_type[src_p] == 1) & (src_btype_p != 1) & (src_btype_p != 10)
-            is_vis_src_p = (src_btype_p == 6)
-            if hasattr(blueprint, 'visual_domains_mask') and hasattr(blueprint, 'astrocyte_domains'):
-                vis_dom_mask = blueprint.visual_domains_mask
-                node_in_vis = np.zeros(N, dtype=bool)
-                for d_i, d_nodes in enumerate(blueprint.astrocyte_domains):
-                    if d_i < len(vis_dom_mask) and vis_dom_mask[d_i]:
-                        node_in_vis[d_nodes] = True
-                is_vis_src_p = is_vis_src_p | (node_in_vis[src_p] & (dst_btype_p == 7))
-            is_vis_fasc_p = is_wm_p & is_vis_src_p
-        else:
-            is_wm_p = (blueprint.neuron_type[src_p] == 1)
-            is_vis_fasc_p = np.zeros(len(valid_plastic_idx), dtype=bool)
-        is_fasc_p = is_vis_fasc_p | (is_wm_p & (limbic_node_mask[src_p] | limbic_node_mask[dst_p]))
-        d_p = blueprint.distance_buffer[valid_plastic_idx]
-        spatial_w_p = np.where(
-            is_fasc_p,
-            0.05 / (1.0 + 0.08 * d_p),
-            np.where(is_wm_p, 0.05 / (1.0 + 0.08 * (d_p * d_p)), 0.06)
-        )
         w_p = synapses_1d[valid_plastic_idx].copy()
-        s_p = signs_1d[valid_plastic_idx]
-        v_p = np.ones(len(valid_plastic_idx), dtype=bool)
-        mutate_plastic_subarray_ito(w_p, s_p, v_p, prof, mutation_rate, spatial_weights_sub=spatial_w_p)
+        mutate_plastic_subarray_ito(
+            w_p,
+            cache['signs_valid_plastic'],
+            cache['valid_plastic_ones'],
+            prof,
+            mutation_rate,
+            spatial_weights_sub=cache['spatial_w_p'],
+        )
         synapses_1d[valid_plastic_idx] = w_p
 
-    # Legacy (prior-tier ~is_new_node_synapse) mutation path preserved verbatim
-    legacy_mask_rolls = (np.random.rand(num_synapses) < legacy_mutation_rate) & (~is_new_node_synapse)
-    was_active = (synapses_1d != 0.0)
-    legacy_active_mask = legacy_mask_rolls & was_active
-    dormant_mut_mask = legacy_mask_rolls & (~was_active)
+    # Legacy (prior-tier) mutation path restricted strictly to anatomically/spatially valid slots
+    # (mathematically equivalent to rolling full N*N before Phase 2 sanitization, without 14.8 MB rand)
+    legacy_valid_idx = cache['legacy_valid_idx']
+    n_legacy_valid = len(legacy_valid_idx)
+    if n_legacy_valid > 0 and legacy_mutation_rate > 0.0:
+        leg_hit_pos = np.flatnonzero(np.random.rand(n_legacy_valid) < legacy_mutation_rate)
+        if len(leg_hit_pos) > 0:
+            hit_flat_idx = legacy_valid_idx[leg_hit_pos]
+            hit_w = synapses_1d[hit_flat_idx]
+            active_sub = (hit_w != 0.0)
+            n_leg_act = int(np.sum(active_sub))
+            if n_leg_act > 0:
+                synapses_1d[hit_flat_idx[active_sub]] += np.random.uniform(-legacy_amp, legacy_amp, n_leg_act)
 
-    num_legacy_active = int(np.sum(legacy_active_mask))
-    if num_legacy_active > 0:
-        # Prior-tier circuits only take reduced-amplitude perturbations when they pass the legacy gate
-        synapses_1d[legacy_active_mask] += np.random.uniform(-legacy_amp, legacy_amp, num_legacy_active)
+            dormant_sub_pos = leg_hit_pos[~active_sub]
+            if len(dormant_sub_pos) > 0:
+                sprout_prob = np.minimum(0.95, sprout_mult * cache['legacy_sprout_base'][dormant_sub_pos])
+                win_mask = np.random.rand(len(dormant_sub_pos)) < sprout_prob
+                if np.any(win_mask):
+                    win_sub_pos = dormant_sub_pos[win_mask]
+                    win_flat_idx = legacy_valid_idx[win_sub_pos]
+                    sprout_mag = np.random.uniform(0.004, 0.018, len(win_flat_idx))
+                    synapses_1d[win_flat_idx] = sprout_mag * cache['signs_legacy_valid'][win_sub_pos]
 
-    # Sparse distance-guided de-novo synaptogenesis on dormant legacy (w == 0) slots
-    dormant_indices = np.flatnonzero(dormant_mut_mask)
-    if len(dormant_indices) > 0:
-        src_nodes = dormant_indices // blueprint.num_neurons
-        dst_nodes = dormant_indices % blueprint.num_neurons
-        if hasattr(blueprint, 'node_biophysics_type'):
-            src_btype = blueprint.node_biophysics_type[src_nodes]
-            dst_btype = blueprint.node_biophysics_type[dst_nodes]
-            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1) & (src_btype != 1) & (src_btype != 10)
-            is_vis_src = (src_btype == 6)
-            if hasattr(blueprint, 'visual_domains_mask') and hasattr(blueprint, 'astrocyte_domains'):
-                vis_dom_mask = blueprint.visual_domains_mask
-                node_in_vis = np.zeros(blueprint.num_neurons, dtype=bool)
-                for d_i, d_nodes in enumerate(blueprint.astrocyte_domains):
-                    if d_i < len(vis_dom_mask) and vis_dom_mask[d_i]:
-                        node_in_vis[d_nodes] = True
-                is_vis_src = is_vis_src | (node_in_vis[src_nodes] & (dst_btype == 7))
-            is_visual_fascicle = is_myelinated_wm & is_vis_src
-        else:
-            is_myelinated_wm = (blueprint.neuron_type[src_nodes] == 1)
-            is_visual_fascicle = np.zeros(len(dormant_indices), dtype=bool)
-        is_limbic_fascicle = is_myelinated_wm & (limbic_node_mask[src_nodes] | limbic_node_mask[dst_nodes])
-        is_fascicle = is_visual_fascicle | is_limbic_fascicle
-        d_dorm = blueprint.distance_buffer[dormant_indices]
-        sprout_prob = np.minimum(
-            0.95,
-            sprout_mult * np.where(
-                is_fascicle,
-                0.05 / (1.0 + 0.08 * d_dorm),
-                np.where(is_myelinated_wm, 0.05 / (1.0 + 0.08 * (d_dorm * d_dorm)), 0.06)
-            )
-        )
-        sprout_winners = dormant_indices[np.random.rand(len(dormant_indices)) < sprout_prob]
-        if len(sprout_winners) > 0:
-            sprout_mag = np.random.uniform(0.004, 0.018, len(sprout_winners))
-            synapses_1d[sprout_winners] = sprout_mag * signs_1d[sprout_winners]
-    
     # ====================================================================
-    # 4. ENFORCE DALE'S PRINCIPLE (The Boundary Wall)
+    # 4. ENFORCE DALE'S PRINCIPLE & PHASE 2 SANITIZATION (In-Place)
     # ====================================================================
-    pos_mask = signs_1d > 0
-    neg_mask = signs_1d < 0
-    
-    synapses_1d[pos_mask] = np.clip(synapses_1d[pos_mask], 0.0, 2.0)
-    synapses_1d[neg_mask] = np.clip(synapses_1d[neg_mask], -2.0, 0.0)
+    brain_matrix = synapses_1d.reshape((N, N))
+    np.clip(brain_matrix, cache['clip_lo_2d'], cache['clip_hi_2d'], out=brain_matrix)
+    brain_matrix *= cache['sanitization_mask_2d']
 
     # 5. MUTATE PHYSIOLOGY (Tier-Gated Plasticity & physio_start Homeostatic Anchor)
     # - Future-tier genes (unlock_tier > target_tier): locked at 0% mutation (zero neutral drift)
@@ -7223,10 +7257,6 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     is_debut_gene = (unlock_tiers == target_tier)
     is_legacy_gene = (unlock_tiers < target_tier)
 
-    # Decouple physiological gene mutation probability from synaptic mutation_rate:
-    # Unlike the direct synaptic matrix (which expands 50x+ across tiers and uses mammalian
-    # quarter-power rate scaling to prevent mutational meltdown), physio_dna has a fixed
-    # 38-gene length and must keep consistent debut-tier (20%) and legacy-tier (1%) plasticity.
     base_physio_chance = min(0.95, float(getattr(curriculum, 'base_mutation_rate', 0.1)) * 2.0 * physio_mult)
     gene_chances = np.where(
         is_debut_gene,
@@ -7240,8 +7270,6 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     gene_ranges = blueprint.physio_max[:num_physio] - blueprint.physio_min[:num_physio]
     physio_dna += np.random.normal(0.0, 1.0, num_physio) * physio_sigma * gene_ranges * physio_mask
 
-    # Homeostatic pressure: anchor mutated genes toward biological baseline (physio_start)
-    # instead of skewed arithmetic midpoints (physio_min + physio_max) / 2.
     if hasattr(blueprint, 'physio_start') and len(blueprint.physio_start) >= num_physio:
         homeostatic_anchor = blueprint.physio_start[:num_physio]
     else:
@@ -7249,35 +7277,8 @@ def mutate_dna(dna, blueprint, curriculum, target_tier, scale="standard"):
     physio_dna -= (physio_dna - homeostatic_anchor) * pull_strength * physio_mask
     physio_dna = np.clip(physio_dna, blueprint.physio_min[:num_physio], blueprint.physio_max[:num_physio])
 
-    # --- PHASE 2: SANITIZATION (Apply Masks) ---
-    brain_matrix = synapses_1d.reshape((blueprint.num_neurons, blueprint.num_neurons))
-    
-    # A. Enforce Anatomy Stencil
-    anatomy_2d = blueprint.flat_anatomy_mask.reshape((blueprint.num_neurons, blueprint.num_neurons))
-    brain_matrix *= anatomy_2d
-
-    # ---> NEW: THE RETINA SHIELD <---
-    if hasattr(blueprint, 'idx_eye_l'):
-        brain_matrix[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
-    if hasattr(blueprint, 'idx_eye_r'):
-        brain_matrix[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
-    
-    # B. Enforce Spatial Wiring Limits (Grey Matter)
-    dist_2d = blueprint.distance_buffer.reshape((blueprint.num_neurons, blueprint.num_neurons))
-    is_local = (blueprint.neuron_type == 0).reshape(blueprint.num_neurons, 1)
-    spatial_invalid = is_local & (dist_2d > blueprint.r_max)
-    brain_matrix[spatial_invalid] = 0.0
-    
-    # C. Enforce Tier Mask (Phylogenetic Silencer)
-    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
-    tier_mask_2d = np.zeros((blueprint.num_neurons, blueprint.num_neurons))
-    if len(allowed_nodes) > 0:
-        tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
-            
-    brain_matrix *= tier_mask_2d
-    
     # 6. RECOMBINE AND RETURN
-    return np.concatenate((brain_matrix.flatten(), physio_dna))
+    return np.concatenate((synapses_1d, physio_dna))
 
 
 def crossover_dna(dna_a, dna_b, blueprint, curriculum, target_tier, mode="domain_block", polygenic_blend=0.10, rng=None):
@@ -7395,31 +7396,12 @@ def crossover_dna(dna_a, dna_b, blueprint, curriculum, target_tier, mode="domain
 
     physio_child = np.clip(physio_child, blueprint.physio_min[:num_physio], blueprint.physio_max[:num_physio])
 
-    # Enforce Dale's Principle, Anatomy Stencil, Retina Shield, Grey Matter r_max, and Tier Mask
-    signs_2d = blueprint.node_signs.reshape((N, 1))
-    pos_rows = (signs_2d > 0.0)
-    neg_rows = (signs_2d < 0.0)
-    child_mat = np.where(pos_rows, np.clip(child_mat, 0.0, 2.0), np.where(neg_rows, np.clip(child_mat, -2.0, 0.0), 0.0))
+    # Enforce Dale's Principle, Anatomy Stencil, Retina Shield, Grey Matter r_max, and Tier Mask (Cached)
+    cache = _get_tier_genetics_cache(blueprint, curriculum, target_tier)
+    np.clip(child_mat, cache['clip_lo_2d'], cache['clip_hi_2d'], out=child_mat)
+    child_mat *= cache['sanitization_mask_2d']
 
-    anatomy_2d = blueprint.flat_anatomy_mask.reshape((N, N))
-    child_mat *= anatomy_2d
-
-    if hasattr(blueprint, 'idx_eye_l'):
-        child_mat[:, blueprint.idx_eye_l : blueprint.idx_eye_l + 64] = 0.0
-    if hasattr(blueprint, 'idx_eye_r'):
-        child_mat[:, blueprint.idx_eye_r : blueprint.idx_eye_r + 64] = 0.0
-
-    dist_2d = blueprint.distance_buffer.reshape((N, N))
-    is_local = (blueprint.neuron_type == 0).reshape((N, 1))
-    child_mat[is_local & (dist_2d > blueprint.r_max)] = 0.0
-
-    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(target_tier)
-    tier_mask_2d = np.zeros((N, N), dtype=np.float64)
-    if len(allowed_nodes) > 0:
-        tier_mask_2d[np.ix_(allowed_nodes, allowed_nodes)] = 1.0
-    child_mat *= tier_mask_2d
-
-    return np.concatenate((child_mat.flatten(), physio_child))
+    return np.concatenate((child_mat.ravel(), physio_child))
 
 
 ========================================
@@ -7436,7 +7418,7 @@ from core.vision_engine import calculate_retinotopic_vision
 # =======================================================
 # 0. THREAD-SAFE ZERO-ALLOCATION DETERMINISTIC PRNG (CRN)
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _xorshift64_uniform(rng_state):
     """Advances a per-environment uint64[1] xorshift64* PRNG state and returns [0.0, 1.0)."""
     s = rng_state[0]
@@ -7450,7 +7432,7 @@ def _xorshift64_uniform(rng_state):
     return float(val) * (1.0 / 9007199254740992.0)
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _xorshift64_randint(rng_state, low, high):
     """Deterministic inclusive integer in [low, high] using per-environment uint64[1] state."""
     span = (high - low) + 1
@@ -7462,7 +7444,7 @@ def _xorshift64_randint(rng_state, low, high):
     return r
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _is_in_burrow(px, py, env_objects):
     """Returns True if (px, py) lies inside any active safe burrow (rows 16..18)."""
     if env_objects is None:
@@ -7477,7 +7459,7 @@ def _is_in_burrow(px, py, env_objects):
     return False
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _seg_occluded_by_rock(ax, ay, bx, by, env_objects):
     """Returns True if 2D segment A->B intersects any active rock obstacle (rows 6..11)."""
     if env_objects is None:
@@ -7504,7 +7486,7 @@ def _seg_occluded_by_rock(ax, ay, bx, by, env_objects):
     return False
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def local_temperature_at(px, py, base_ambient, sun_intensity, sun_x, sun_y, env_objects):
     """Computes local ambient temperature with thermal zones, boulder shade, and burrow buffering."""
     temp = base_ambient
@@ -7552,7 +7534,7 @@ def local_temperature_at(px, py, base_ambient, sun_intensity, sun_x, sun_y, env_
 # =======================================================
 # 1. PROTO-SOCIAL NPC BOT LOGIC
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def step_bots(
     bots_active, bots_x, bots_y, bots_vx, bots_vy, bots_state, bots_timer, bots_speed,
     foods_x, foods_y, foods_active, birds_x, birds_y, birds_active,
@@ -7711,7 +7693,7 @@ def step_bots(
 # =======================================================
 # 2. TACTILE & WHISKER SIGNALS
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def calculate_tactile_signals(
     worm_x, worm_y, worm_angle, head_radius,
     foods_x, foods_y, foods_active,
@@ -7788,13 +7770,13 @@ def calculate_tactile_signals(
 # =======================================================
 # 3. THERMODYNAMICS & TEMPERATURE PHYSICS
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude):
     """Calculates global ambient temperature in Celsius based on solar elevation."""
     return base_temp + (sun_intensity * temp_amplitude)
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def calculate_thermal_sensors(ambient_temp, inputs, hot_sensor_indices, cold_sensor_indices):
     """
     Maps thermal kinetic energy to TRPV1 (hot) and TRPM8 (cold) receptor channels.
@@ -7822,7 +7804,7 @@ def calculate_thermal_sensors(ambient_temp, inputs, hot_sensor_indices, cold_sen
 # =======================================================
 # 4. PREDATOR KINEMATICS ENGINE
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def step_predators(
     birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
     worm_x, worm_y, last_worm_x, last_worm_y, worm_health, active_mask,
@@ -8010,7 +7992,7 @@ def step_predators(
 # =======================================================
 # 5. CONTINUOUS CARDIOID OLFACTION (RECEPTOR GRADIENTS)
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def calculate_olfactory_signals(
     worm_x, worm_y, worm_angle, head_radius,
     targets_x, targets_y, targets_active,
@@ -8203,7 +8185,7 @@ def calculate_olfactory_signals(
 # =======================================================
 # 6. MASTER PHYSICS STEP
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def physics_step(
     frames_lived, 
     motor_l, motor_r,
@@ -8749,10 +8731,24 @@ import math
 from numba import njit
 
 
-@njit(fastmath=True, nogil=True)
-def init_p_struct_pnn(weights, node_biophysics_type, num_neurons, p_struct):
+@njit(fastmath=True, nogil=True, cache=True)
+def init_p_struct_pnn(
+    weights, node_biophysics_type, num_neurons, p_struct,
+    csr_indices=None, csr_indptr=None, purkinje_nodes=None
+):
     """Initializes PNN/gephyrin structural scaffold (0.35) on adult Purkinje -> DCN synapses."""
     p_struct.fill(np.float32(0.0))
+    if purkinje_nodes is not None and csr_indices is not None and csr_indptr is not None:
+        for pk in range(len(purkinje_nodes)):
+            i = purkinje_nodes[pk]
+            row_off = i * num_neurons
+            st = csr_indptr[i]
+            en = csr_indptr[i + 1]
+            for ptr in range(st, en):
+                j = csr_indices[ptr]
+                if node_biophysics_type[j] == 12 and weights[row_off + j] != 0.0:
+                    p_struct[row_off + j] = np.float32(0.35)
+        return
     for i in range(num_neurons):
         if node_biophysics_type[i] != 11:
             continue
@@ -8762,7 +8758,7 @@ def init_p_struct_pnn(weights, node_biophysics_type, num_neurons, p_struct):
                 p_struct[row_off + j] = np.float32(0.35)
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _physio_rand(rng_state):
     """Advances the brain-internal PRNG stream (rng_state[1] if 2-stream, else rng_state[0]) and returns [0.0, 1.0)."""
     idx = 1 if len(rng_state) >= 2 else 0
@@ -8777,12 +8773,12 @@ def _physio_rand(rng_state):
     return float(val) * (1.0 / 9007199254740992.0)
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _physio_uniform(rng_state, low, high):
     """Deterministic uniform draw in [low, high) using per-environment uint64[1] state."""
     return low + (_physio_rand(rng_state) * (high - low))
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr):
     """
     NUMBA-NATIVE SPARSE COMPILER (Single-Pass Row-Major + In-Place CSR->CSC Transpose):
@@ -8823,7 +8819,7 @@ def compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr,
         csc_indptr[j] = csc_indptr[j - 1]
     csc_indptr[0] = 0
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def apply_pcdh_culling(
     num_neurons,
     weights,
@@ -8835,7 +8831,10 @@ def apply_pcdh_culling(
     crowd_capacity=6,
     survival_coeff=0.08,
     phylogenetic_mask=None,
-    flat_anatomy_mask=None
+    flat_anatomy_mask=None,
+    pcdh_nbr_indices=None,
+    pcdh_nbr_indptr=None,
+    pcdh_r_crowd=3.5
 ):
     """
     STAGE 1: EMBRYONIC PCDH-GAMMA HOMOPHILIC CULLING
@@ -8858,6 +8857,11 @@ def apply_pcdh_culling(
     undergo competitive pruning.
     """
     culled_count = 0
+    use_sparse_nbr = (
+        pcdh_nbr_indices is not None
+        and pcdh_nbr_indptr is not None
+        and abs(r_crowd - pcdh_r_crowd) < 1e-9
+    )
 
     for i in range(num_neurons):
         # Never cull protected nodes (sensory, motor, limbic), phylogenetic ancestors, or already dead nodes
@@ -8871,23 +8875,21 @@ def apply_pcdh_culling(
         homophilic_strength = 0.0
         legal_trophic_strength = 0.0
         has_legal_homophilic = False
+        row_off_i = i * num_neurons
 
-        for j in range(num_neurons):
-            if i == j or neuron_health[j] <= 0.0:
-                continue
-            w_idx = i * num_neurons + j
-            rev_idx = j * num_neurons + i
-            dist = distance_buffer[w_idx]
-            w_pair = abs(weights[w_idx]) + abs(weights[rev_idx])
-
-            if flat_anatomy_mask is not None:
-                if flat_anatomy_mask[w_idx] > 0.0 or flat_anatomy_mask[rev_idx] > 0.0:
-                    legal_trophic_strength += w_pair
-                    if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
+        if use_sparse_nbr:
+            st_p = pcdh_nbr_indptr[i]
+            en_p = pcdh_nbr_indptr[i + 1]
+            for ptr_p in range(st_p, en_p):
+                j = pcdh_nbr_indices[ptr_p]
+                if neuron_health[j] <= 0.0:
+                    continue
+                w_idx = row_off_i + j
+                rev_idx = j * num_neurons + i
+                w_pair = abs(weights[w_idx]) + abs(weights[rev_idx])
+                if flat_anatomy_mask is not None and not has_legal_homophilic:
+                    if flat_anatomy_mask[w_idx] > 0.0 or flat_anatomy_mask[rev_idx] > 0.0:
                         has_legal_homophilic = True
-
-            # Detect living homophilic neighbors within local spatial radius
-            if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
                 is_established = bool(protected_nodes_mask[j])
                 if phylogenetic_mask is not None:
                     if phylogenetic_mask[j]:
@@ -8897,6 +8899,32 @@ def apply_pcdh_culling(
                 else:
                     local_density += 1.0
                 homophilic_strength += w_pair
+        else:
+            for j in range(num_neurons):
+                if i == j or neuron_health[j] <= 0.0:
+                    continue
+                w_idx = row_off_i + j
+                rev_idx = j * num_neurons + i
+                dist = distance_buffer[w_idx]
+                w_pair = abs(weights[w_idx]) + abs(weights[rev_idx])
+
+                if flat_anatomy_mask is not None:
+                    if flat_anatomy_mask[w_idx] > 0.0 or flat_anatomy_mask[rev_idx] > 0.0:
+                        legal_trophic_strength += w_pair
+                        if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
+                            has_legal_homophilic = True
+
+                # Detect living homophilic neighbors within local spatial radius
+                if dist <= r_crowd and node_biophysics_type[j] == b_type_i:
+                    is_established = bool(protected_nodes_mask[j])
+                    if phylogenetic_mask is not None:
+                        if phylogenetic_mask[j]:
+                            is_established = True
+                    if flat_anatomy_mask is not None and is_established:
+                        local_density += 0.25
+                    else:
+                        local_density += 1.0
+                    homophilic_strength += w_pair
 
         # Density-dependent competition threshold
         # Overcrowding forces competition for survival innervation
@@ -8905,6 +8933,14 @@ def apply_pcdh_culling(
             required_signal = excess_crowd * survival_coeff
             survival_signal = homophilic_strength
             if flat_anatomy_mask is not None and not has_legal_homophilic:
+                if use_sparse_nbr:
+                    for j in range(num_neurons):
+                        if i == j or neuron_health[j] <= 0.0:
+                            continue
+                        w_idx = row_off_i + j
+                        rev_idx = j * num_neurons + i
+                        if flat_anatomy_mask[w_idx] > 0.0 or flat_anatomy_mask[rev_idx] > 0.0:
+                            legal_trophic_strength += abs(weights[w_idx]) + abs(weights[rev_idx])
                 survival_signal = legal_trophic_strength
 
             # Insufficient survival innervation -> Bax activation -> Apoptosis
@@ -8914,12 +8950,12 @@ def apply_pcdh_culling(
 
                 # Sever all incoming and outgoing synapses structurally
                 for j in range(num_neurons):
-                    weights[i * num_neurons + j] = 0.0
+                    weights[row_off_i + j] = 0.0
                     weights[j * num_neurons + i] = 0.0
 
     return culled_count
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def apply_the_harrowing(
     num_neurons,
     weights,
@@ -9022,7 +9058,7 @@ def apply_the_harrowing(
 
     return pruned_count, surviving_count
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def syncytium_step(
     num_domains, syncytium_adjacency, 
     dopamine, serotonin, norepinephrine, acetylcholine, 
@@ -9035,7 +9071,8 @@ def syncytium_step(
     syncytium_weights=None,
     domain_activity=None,
     domain_hemisphere=None,
-    domain_active_mask=None
+    domain_active_mask=None,
+    syncytium_edges=None
 ):
     """
     SECONDARY ROUTER: Handles slow biochemical diffusion across:
@@ -9048,6 +9085,8 @@ def syncytium_step(
     has_cx43 = (cx43_state is not None)
     has_sync_w = (syncytium_weights is not None)
     in_usws_asym = (len(vlpo_state) >= 5 and vlpo_state[0] == 0 and (vlpo_state[3] != vlpo_state[4]))
+    use_edge_list = (syncytium_edges is not None)
+    n_edges = len(syncytium_edges) if use_edge_list else 0
     for _ in range(ticks_to_simulate):
         base_P = 0.15 if vlpo_state[0] > 0 else 0.05
         if stomach[0] < (max_stomach_val * 0.1):
@@ -9058,121 +9097,189 @@ def syncytium_step(
         # Diffuses across adjacent extracellular space independently of glial gap junction fire doors.
         # ====================================================================
         vol_P = 0.02 if vlpo_state[0] > 0 else 0.01
-        for d1 in range(num_domains):
-            for d2 in range(d1 + 1, num_domains):
-                if syncytium_adjacency[d1, d2] == 1:
-                    diff_da = (dopamine[d1] - dopamine[d2]) * vol_P
-                    dopamine[d1] -= diff_da
-                    dopamine[d2] += diff_da
-                    
-                    diff_se = (serotonin[d1] - serotonin[d2]) * vol_P
-                    serotonin[d1] -= diff_se
-                    serotonin[d2] += diff_se
-                    
-                    diff_ne = (norepinephrine[d1] - norepinephrine[d2]) * vol_P
-                    norepinephrine[d1] -= diff_ne
-                    norepinephrine[d2] += diff_ne
-                    
-                    # Preserve lateralized cortical ACh during Unihemispheric Slow-Wave Sleep (USWS)
-                    if not (in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1)):
-                        diff_ach = (acetylcholine[d1] - acetylcholine[d2]) * vol_P
-                        acetylcholine[d1] -= diff_ach
-                        acetylcholine[d2] += diff_ach
+        if use_edge_list:
+            for e_idx in range(n_edges):
+                d1 = syncytium_edges[e_idx, 0]
+                d2 = syncytium_edges[e_idx, 1]
+                diff_da = (dopamine[d1] - dopamine[d2]) * vol_P
+                dopamine[d1] -= diff_da
+                dopamine[d2] += diff_da
 
-        # ====================================================================
-        # 2. ASTROCYTE GAP JUNCTION SYNCYTIUM (Connexin 43/30 Channels)
-        # Routes authentic physiological substrates:
-        # - Kir4.1 Potassium (K+) spatial buffering
-        # - Astrocyte-Neuron Lactate Shuttle (ANLS) energy distribution
-        # - Intracellular IP3 second messengers
-        # - Adenosine & D-serine metabolic pools
-        # Gated by Biophysical Fire Doors:
-        #   a) Immediate excitotoxic calcium seizure cutoff (domain_calcium > p_seiz_thresh)
-        #   b) Biphasic Cx43 phospho-switch (Ser365 PKA open/shielded vs Ser368/Tyr247 closed)
-        # ====================================================================
-        if base_P > 0.0:
+                diff_se = (serotonin[d1] - serotonin[d2]) * vol_P
+                serotonin[d1] -= diff_se
+                serotonin[d2] += diff_se
+
+                diff_ne = (norepinephrine[d1] - norepinephrine[d2]) * vol_P
+                norepinephrine[d1] -= diff_ne
+                norepinephrine[d2] += diff_ne
+
+                if not (in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1)):
+                    diff_ach = (acetylcholine[d1] - acetylcholine[d2]) * vol_P
+                    acetylcholine[d1] -= diff_ach
+                    acetylcholine[d2] += diff_ach
+        else:
             for d1 in range(num_domains):
                 for d2 in range(d1 + 1, num_domains):
                     if syncytium_adjacency[d1, d2] == 1:
-                        is_calcium_toxic = False
-                        if domain_calcium is not None:
-                            if domain_calcium[d1] > p_seiz_thresh or domain_calcium[d2] > p_seiz_thresh:
-                                is_calcium_toxic = True
+                        diff_da = (dopamine[d1] - dopamine[d2]) * vol_P
+                        dopamine[d1] -= diff_da
+                        dopamine[d2] += diff_da
+                        
+                        diff_se = (serotonin[d1] - serotonin[d2]) * vol_P
+                        serotonin[d1] -= diff_se
+                        serotonin[d2] += diff_se
+                        
+                        diff_ne = (norepinephrine[d1] - norepinephrine[d2]) * vol_P
+                        norepinephrine[d1] -= diff_ne
+                        norepinephrine[d2] += diff_ne
+                        
+                        # Preserve lateralized cortical ACh during Unihemispheric Slow-Wave Sleep (USWS)
+                        if not (in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1)):
+                            diff_ach = (acetylcholine[d1] - acetylcholine[d2]) * vol_P
+                            acetylcholine[d1] -= diff_ach
+                            acetylcholine[d2] += diff_ach
 
-                        if is_calcium_toxic:
+        # ====================================================================
+        # 2. ASTROCYTE GAP JUNCTION SYNCYTIUM (Connexin 43/30 Channels)
+        # ====================================================================
+        if base_P > 0.0:
+            if use_edge_list:
+                for e_idx in range(n_edges):
+                    d1 = syncytium_edges[e_idx, 0]
+                    d2 = syncytium_edges[e_idx, 1]
+                    if domain_calcium is not None:
+                        if domain_calcium[d1] > p_seiz_thresh or domain_calcium[d2] > p_seiz_thresh:
                             continue
 
-                        eff_P = base_P
-                        if has_sync_w:
-                            w_edge = syncytium_weights[d1, d2]
-                            if w_edge <= 0.05:
-                                continue
-                            eff_P *= w_edge
-                        if has_cx43 and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 3:
-                            g_d1 = max(0.0, min(1.0, cx43_state[d1, 0] * (1.0 - 0.85 * cx43_state[d1, 1]) * (1.0 - 0.85 * cx43_state[d1, 2])))
-                            g_d2 = max(0.0, min(1.0, cx43_state[d2, 0] * (1.0 - 0.85 * cx43_state[d2, 1]) * (1.0 - 0.85 * cx43_state[d2, 2])))
-                            g_edge = min(g_d1, g_d2)
-                            if g_edge <= 0.10:
-                                continue
-                            eff_P = eff_P * min(1.25, 0.30 + (0.95 * g_edge))
+                    eff_P = base_P
+                    if has_sync_w:
+                        w_edge = syncytium_weights[d1, d2]
+                        if w_edge <= 0.05:
+                            continue
+                        eff_P *= w_edge
+                    if has_cx43 and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 3:
+                        g_d1 = max(0.0, min(1.0, cx43_state[d1, 0] * (1.0 - 0.85 * cx43_state[d1, 1]) * (1.0 - 0.85 * cx43_state[d1, 2])))
+                        g_d2 = max(0.0, min(1.0, cx43_state[d2, 0] * (1.0 - 0.85 * cx43_state[d2, 1]) * (1.0 - 0.85 * cx43_state[d2, 2])))
+                        g_edge = min(g_d1, g_d2)
+                        if g_edge <= 0.10:
+                            continue
+                        eff_P = eff_P * min(1.25, 0.30 + (0.95 * g_edge))
 
-                        # Authentic Gap Junction Substrates:
-                        # A. Kir4.1 Potassium (K+) Spatial Buffering
-                        if domain_potassium is not None:
-                            diff_k = (domain_potassium[d1] - domain_potassium[d2]) * eff_P
-                            domain_potassium[d1] -= diff_k
-                            domain_potassium[d2] += diff_k
-                        
-                        # B. Astrocyte-Neuron Lactate Shuttle (ANLS)
-                        if domain_lactate is not None:
-                            diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * eff_P
-                            domain_lactate[d1] -= diff_lac
-                            domain_lactate[d2] += diff_lac
-                        
-                        # C. Intracellular IP3 Second Messengers
-                        if domain_ip3 is not None:
-                            diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * eff_P
-                            domain_ip3[d1] -= diff_ip3
-                            domain_ip3[d2] += diff_ip3
-                        
-                        # D. Adenosine Metabolic Pool (Ambient GABA is strictly confined to local microdomains;
-                        #    cross-hemispheric adenosine flux is attenuated during asymmetric USWS;
-                        #    locked/unborn curriculum domains neither draw nor donate adenosine)
-                        if domain_active_mask is None or (domain_active_mask[d1] and domain_active_mask[d2]):
-                            ado_P = eff_P
-                            if in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1):
-                                ado_P *= 0.10
-                            diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * ado_P
-                            adenosine_pool[d1] -= diff_ado
-                            adenosine_pool[d2] += diff_ado
+                    if domain_potassium is not None:
+                        diff_k = (domain_potassium[d1] - domain_potassium[d2]) * eff_P
+                        domain_potassium[d1] -= diff_k
+                        domain_potassium[d2] += diff_k
 
-                        # E. Astrocytic L-Serine / D-Serine Syncytial Equilibration (Cx43 Gap Junctions)
-                        # Glycine remains locally confined by perisynaptic GlyT1 sinks.
-                        if domain_d_serine is not None:
-                            diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (eff_P * 0.60)
-                            domain_d_serine[d1] -= diff_dser
-                            domain_d_serine[d2] += diff_dser
+                    if domain_lactate is not None:
+                        diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * eff_P
+                        domain_lactate[d1] -= diff_lac
+                        domain_lactate[d2] += diff_lac
+
+                    if domain_ip3 is not None:
+                        diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * eff_P
+                        domain_ip3[d1] -= diff_ip3
+                        domain_ip3[d2] += diff_ip3
+
+                    if domain_active_mask is None or (domain_active_mask[d1] and domain_active_mask[d2]):
+                        ado_P = eff_P
+                        if in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1):
+                            ado_P *= 0.10
+                        diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * ado_P
+                        adenosine_pool[d1] -= diff_ado
+                        adenosine_pool[d2] += diff_ado
+
+                    if domain_d_serine is not None:
+                        diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (eff_P * 0.60)
+                        domain_d_serine[d1] -= diff_dser
+                        domain_d_serine[d2] += diff_dser
+            else:
+                for d1 in range(num_domains):
+                    for d2 in range(d1 + 1, num_domains):
+                        if syncytium_adjacency[d1, d2] == 1:
+                            is_calcium_toxic = False
+                            if domain_calcium is not None:
+                                if domain_calcium[d1] > p_seiz_thresh or domain_calcium[d2] > p_seiz_thresh:
+                                    is_calcium_toxic = True
+
+                            if is_calcium_toxic:
+                                continue
+
+                            eff_P = base_P
+                            if has_sync_w:
+                                w_edge = syncytium_weights[d1, d2]
+                                if w_edge <= 0.05:
+                                    continue
+                                eff_P *= w_edge
+                            if has_cx43 and cx43_state.shape[0] >= num_domains and cx43_state.shape[1] >= 3:
+                                g_d1 = max(0.0, min(1.0, cx43_state[d1, 0] * (1.0 - 0.85 * cx43_state[d1, 1]) * (1.0 - 0.85 * cx43_state[d1, 2])))
+                                g_d2 = max(0.0, min(1.0, cx43_state[d2, 0] * (1.0 - 0.85 * cx43_state[d2, 1]) * (1.0 - 0.85 * cx43_state[d2, 2])))
+                                g_edge = min(g_d1, g_d2)
+                                if g_edge <= 0.10:
+                                    continue
+                                eff_P = eff_P * min(1.25, 0.30 + (0.95 * g_edge))
+
+                            if domain_potassium is not None:
+                                diff_k = (domain_potassium[d1] - domain_potassium[d2]) * eff_P
+                                domain_potassium[d1] -= diff_k
+                                domain_potassium[d2] += diff_k
+                            
+                            if domain_lactate is not None:
+                                diff_lac = (domain_lactate[d1] - domain_lactate[d2]) * eff_P
+                                domain_lactate[d1] -= diff_lac
+                                domain_lactate[d2] += diff_lac
+                            
+                            if domain_ip3 is not None:
+                                diff_ip3 = (domain_ip3[d1] - domain_ip3[d2]) * eff_P
+                                domain_ip3[d1] -= diff_ip3
+                                domain_ip3[d2] += diff_ip3
+                            
+                            if domain_active_mask is None or (domain_active_mask[d1] and domain_active_mask[d2]):
+                                ado_P = eff_P
+                                if in_usws_asym and domain_hemisphere is not None and (domain_hemisphere[d1] * domain_hemisphere[d2] == -1):
+                                    ado_P *= 0.10
+                                diff_ado = (adenosine_pool[d1] - adenosine_pool[d2]) * ado_P
+                                adenosine_pool[d1] -= diff_ado
+                                adenosine_pool[d2] += diff_ado
+
+                            if domain_d_serine is not None:
+                                diff_dser = (domain_d_serine[d1] - domain_d_serine[d2]) * (eff_P * 0.60)
+                                domain_d_serine[d1] -= diff_dser
+                                domain_d_serine[d2] += diff_dser
 
     # ====================================================================
     # 3. EXPERIENCE-DEPENDENT ASTROCYTE NETWORK PLASTICITY (Cooper et al., Nature 2026)
-    # Co-active regions strengthen Cx43 syncytial conductance; chronically deprived
-    # sensory pathways retract branches toward a minimal basal floor (0.15).
     # ====================================================================
     if has_sync_w and domain_activity is not None:
-        for d1 in range(num_domains):
-            for d2 in range(d1 + 1, num_domains):
-                if syncytium_adjacency[d1, d2] == 1:
-                    a1 = domain_activity[d1]
-                    a2 = domain_activity[d2]
-                    w_cur = syncytium_weights[d1, d2]
-                    if a1 > 0.03 and a2 > 0.03:
-                        w_new = min(1.20, w_cur + 0.004)
-                    elif a1 < 0.005 or a2 < 0.005:
-                        w_new = max(0.15, w_cur - 0.002)
-                    else:
-                        w_new = w_cur
-                    syncytium_weights[d1, d2] = w_new
-                    syncytium_weights[d2, d1] = w_new
+        if use_edge_list:
+            for e_idx in range(n_edges):
+                d1 = syncytium_edges[e_idx, 0]
+                d2 = syncytium_edges[e_idx, 1]
+                a1 = domain_activity[d1]
+                a2 = domain_activity[d2]
+                w_cur = syncytium_weights[d1, d2]
+                if a1 > 0.03 and a2 > 0.03:
+                    w_new = min(1.20, w_cur + 0.004)
+                elif a1 < 0.005 or a2 < 0.005:
+                    w_new = max(0.15, w_cur - 0.002)
+                else:
+                    w_new = w_cur
+                syncytium_weights[d1, d2] = w_new
+                syncytium_weights[d2, d1] = w_new
+        else:
+            for d1 in range(num_domains):
+                for d2 in range(d1 + 1, num_domains):
+                    if syncytium_adjacency[d1, d2] == 1:
+                        a1 = domain_activity[d1]
+                        a2 = domain_activity[d2]
+                        w_cur = syncytium_weights[d1, d2]
+                        if a1 > 0.03 and a2 > 0.03:
+                            w_new = min(1.20, w_cur + 0.004)
+                        elif a1 < 0.005 or a2 < 0.005:
+                            w_new = max(0.15, w_cur - 0.002)
+                        else:
+                            w_new = w_cur
+                        syncytium_weights[d1, d2] = w_new
+                        syncytium_weights[d2, d1] = w_new
 
 @njit(inline='never', fastmath=True, nogil=True, cache=True)
 def _compute_ecb_dsi_dse(c_2ag, has_ecb, is_spinal_d, is_motor, ip3_d, a1_val):
@@ -9353,7 +9460,7 @@ def _hipp_pfc_fast_substep(
     node_signs, csc_indices, csc_indptr, weights, signals,
     ampa_g, gaba_pv_g, v_fast, m_m4, f_ca3_div, lpgi_freeze_active,
     is_zone3_crisis, p_wm_glun2b_gain, cog_state, norepinephrine,
-    node_to_domain
+    node_to_domain, hipp_pfc_nodes=None
 ):
     """
     4x sub-stepped (dt_sub = 4.167 ms) exact-exponential micro-integrator for
@@ -9365,8 +9472,10 @@ def _hipp_pfc_fast_substep(
     alpha_vm = 0.6592
     ca3_m4_gate = max(0.25, 1.0 - (0.70 * m_m4))
     has_cog = (cog_state is not None and cog_state.shape[0] >= 6)
+    n_iter = len(hipp_pfc_nodes) if hipp_pfc_nodes is not None else num_neurons
 
-    for i in range(num_neurons):
+    for k_hp in range(n_iter):
+        i = hipp_pfc_nodes[k_hp] if hipp_pfc_nodes is not None else k_hp
         bt = node_biophysics_type[i]
         if bt < 14 or bt > 20:
             continue
@@ -9455,6 +9564,17 @@ def _plasticity_capture_step(
             if resurrected_nodes[i] or (is_juvenile and is_abgc_domain[d_i]):
                 is_abgc_i = True
 
+        has_btsp_i = (not is_asleep) and (cog_state is not None) and (cog_state[0, i] > 0.15)
+        has_cta_i = (not is_asleep) and cramp_active and (cog_state is not None) and (cog_state[5, i] > 0.10)
+        is_quiet_pre_exc = (
+            sign_i > 0.0
+            and (b_type_i != 3 or act_i <= 0.0 or ca_i <= 0.15)
+            and tr_i <= 0.04
+            and (not has_btsp_i)
+            and (not has_cta_i)
+        )
+        is_quiet_pre_inh = (sign_i < 0.0) and (is_asleep or tr_i <= 0.05)
+
         start_ptr = csr_indptr[i]
         end_ptr = csr_indptr[i + 1]
         for ptr in range(start_ptr, end_ptr):
@@ -9463,11 +9583,23 @@ def _plasticity_capture_step(
                 continue
 
             w_idx = row_off_i + j
-            d = node_to_domain[j]
             w_orig = weights[w_idx]
+            if w_orig == 0.0:
+                continue
+
+            if is_quiet_pre_exc:
+                if synaptic_tags[w_idx] == 0.0 and (is_asleep or abs(w_orig) <= 0.55):
+                    if frames_lived > 0 and abs(w_orig) <= 2.0:
+                        continue
+            elif is_quiet_pre_inh:
+                if synaptic_tags[w_idx] == 0.0 and (is_asleep or abs(w_orig) <= 0.70):
+                    if frames_lived > 0 and abs(w_orig) <= 2.0:
+                        continue
+
+            d = node_to_domain[j]
             w = w_orig
 
-            if w != 0.0:
+            if True:
                 b_type_j = node_biophysics_type[j]
                 is_abgc_j = False
                 if b_type_j == 3:
@@ -9541,9 +9673,10 @@ def _plasticity_capture_step(
                     )
                     if new_tag != tag_orig:
                         synaptic_tags[w_idx] = new_tag
-                    w_new = max(-2.0, min(2.0, w * flat_anatomy_mask[w_idx]))
-                    if w_new != w_orig:
-                        weights[w_idx] = w_new
+                    if w != w_orig or frames_lived == 0 or abs(w) > 2.0:
+                        w_new = max(-2.0, min(2.0, w * flat_anatomy_mask[w_idx]))
+                        if w_new != w_orig:
+                            weights[w_idx] = w_new
                     continue
 
                 if b_type_i == 3:
@@ -9719,9 +9852,10 @@ def _plasticity_capture_step(
                 if (not is_asleep) and cur_tag != 0.0:
                     synaptic_tags[w_idx] = cur_tag * tag_ret_d
 
-            w_new = max(-2.0, min(2.0, w * flat_anatomy_mask[w_idx]))
-            if w_new != w_orig:
-                weights[w_idx] = w_new
+            if w != w_orig or frames_lived == 0 or abs(w) > 2.0:
+                w_new = max(-2.0, min(2.0, w * flat_anatomy_mask[w_idx]))
+                if w_new != w_orig:
+                    weights[w_idx] = w_new
 
 
 @njit(fastmath=True, nogil=True, cache=True)
@@ -9836,7 +9970,10 @@ def brain_step(
     scratch_di=None,
     scratch_db=None,
     p_struct=None,
-    cog_state=None
+    cog_state=None,
+    node_in_domain_pos=None,
+    hipp_pfc_nodes=None,
+    gm_rmax_enforced=False
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -11567,13 +11704,16 @@ def brain_step(
     #    When pinned against a wall or obstacle (m_prop -> 0), forward cancellation is withheld immediately,
     #    restoring 100% sensitivity to looming threats and collision forces.
     motor_activity = 0.0
-    for idx_n in range(num_neurons):
-        d_n = node_to_domain[idx_n]
+    for d_n in range(num_domains):
         if motor_domain_mask[d_n]:
-            if protected_nodes_mask[idx_n]:
-                motor_activity += max(abs(activations[idx_n]), min(1.0, calcium[idx_n] / 0.72))
-            else:
-                motor_activity += abs(activations[idx_n])
+            m_st = domain_offsets[d_n]
+            m_en = domain_offsets[d_n + 1]
+            for m_k in range(m_st, m_en):
+                idx_n = flat_domains[m_k]
+                if protected_nodes_mask[idx_n]:
+                    motor_activity += max(abs(activations[idx_n]), min(1.0, calcium[idx_n] / 0.72))
+                else:
+                    motor_activity += abs(activations[idx_n])
 
     cd_suppression = min(1.0, motor_activity * 0.15)
 
@@ -11696,7 +11836,8 @@ def brain_step(
         num_neurons, node_biophysics_type, allowed_node_mask, neuron_health,
         node_signs, csc_indices, csc_indptr, weights, signals,
         ampa_g_fast, gaba_pv_fast, v_fast_buf, m_m4, f_ca3_div, lpgi_freeze_active,
-        is_zone3_crisis, p_wm_glun2b_gain, cog_state, norepinephrine, node_to_domain
+        is_zone3_crisis, p_wm_glun2b_gain, cog_state, norepinephrine, node_to_domain,
+        hipp_pfc_nodes
     )
 
     # Pre-Section-3: check jaw-grip overload / emergency drop
@@ -12217,11 +12358,14 @@ def brain_step(
             m_start = domain_offsets[d]
             m_end = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
             domain_half = max(1, (m_end - m_start) // 2)
-            local_idx = 0
-            for k_scan in range(m_start, m_end):
-                if flat_domains[k_scan] == i:
-                    local_idx = k_scan - m_start
-                    break
+            if node_in_domain_pos is not None:
+                local_idx = node_in_domain_pos[i]
+            else:
+                local_idx = 0
+                for k_scan in range(m_start, m_end):
+                    if flat_domains[k_scan] == i:
+                        local_idx = k_scan - m_start
+                        break
             is_medial_sc = (local_idx < domain_half)
 
             wfv_drive = signal_in
@@ -12280,11 +12424,14 @@ def brain_step(
             m_start = domain_offsets[d]
             m_end = domain_offsets[d + 1] if (d + 1) < len(domain_offsets) else len(flat_domains)
             domain_half = max(1, (m_end - m_start) // 2)
-            local_idx = 0
-            for k_scan in range(m_start, m_end):
-                if flat_domains[k_scan] == i:
-                    local_idx = k_scan - m_start
-                    break
+            if node_in_domain_pos is not None:
+                local_idx = node_in_domain_pos[i]
+            else:
+                local_idx = 0
+                for k_scan in range(m_start, m_end):
+                    if flat_domains[k_scan] == i:
+                        local_idx = k_scan - m_start
+                        break
             is_pitx2_lateral = (local_idx >= domain_half)
 
             premotor_thresh = (p_act_thresh * 1.25) + (neuron_fatigue[i] * sahp_mod) + ais_1a_gate
@@ -12758,6 +12905,7 @@ def brain_step(
     # Precompute Target Neurotrophin Synthesis (NT_j) and Convergent Demand (total_demand_j)
     # Afferents to target j compete for limited retrograde trophic factors.
     # Precomputing outside the presynaptic afferent loop eliminates O(in-degree^2) redundant evaluation.
+    check_gm_rmax = (not gm_rmax_enforced) or (frames_lived <= int(emb_dur + 50.0) + 1)
     if competition_active:
         for j in range(num_neurons):
             if neuron_health[j] > 0.0 and allowed_node_mask[j]:
@@ -12768,7 +12916,7 @@ def brain_step(
         for k in range(num_neurons):
             if neuron_health[k] > 0.0 and allowed_node_mask[k]:
                 tr_k = max(0.01, node_traces[k])
-                is_gm_k = (neuron_type[k] == 0)
+                check_gm_k = check_gm_rmax and (neuron_type[k] == 0)
                 row_off_k = k * num_neurons
                 csr_start_k = csr_indptr[k]
                 csr_end_k = csr_indptr[k + 1]
@@ -12778,7 +12926,7 @@ def brain_step(
                         w_idx_kj = row_off_k + j
                         w_kj = weights[w_idx_kj]
                         if w_kj != 0.0:
-                            if is_gm_k and distance_buffer[w_idx_kj] > r_max:
+                            if check_gm_k and distance_buffer[w_idx_kj] > r_max:
                                 weights[w_idx_kj] = 0.0
                             else:
                                 target_demand[j] += abs(w_kj) * tr_k
@@ -12803,52 +12951,66 @@ def brain_step(
             domain_demand += cell_demand_i
             
             if competition_active and allowed_node_mask[i] and neuron_health[i] > 0.0:
+                is_gm_i = (neuron_type[i] == 0)
+                b_type_i_s5 = node_biophysics_type[i]
+                is_myelinated_wm = (neuron_type[i] == 1 and b_type_i_s5 != 1 and b_type_i_s5 != 10)
+                tr_i_s5 = max(0.01, node_traces[i])
+                row_off_i_s5 = i * num_neurons
+                src_is_fascicle = False
+                is_vis_wm_src = False
+                if is_myelinated_wm:
+                    is_vis_wm_src = is_vis_domain[d_idx]
+                    src_is_fascicle = (
+                        b_type_i_s5 == 6
+                        or b_type_i_s5 == 9
+                        or (0 <= idx_amygdala_bla < num_neurons and i == idx_amygdala_bla)
+                        or (0 <= idx_amygdala_bla_r < num_neurons and i == idx_amygdala_bla_r)
+                        or (0 <= idx_amygdala_cea < num_neurons and i == idx_amygdala_cea)
+                        or (0 <= idx_amygdala_cea_r < num_neurons and i == idx_amygdala_cea_r)
+                        or (0 <= idx_oxytocin_pvn < num_neurons and i == idx_oxytocin_pvn)
+                        or (0 <= idx_lhb_lateral < num_neurons and i == idx_lhb_lateral)
+                        or (0 <= idx_lhb_medial < num_neurons and i == idx_lhb_medial)
+                        or (0 <= idx_lhb_lateral_r < num_neurons and i == idx_lhb_lateral_r)
+                        or (0 <= idx_lhb_medial_r < num_neurons and i == idx_lhb_medial_r)
+                        or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_pain_int
+                    )
+
                 start_ptr = csr_indptr[i]
                 end_ptr = csr_indptr[i + 1]
                 for ptr in range(start_ptr, end_ptr):
                     j = csr_indices[ptr]
-                    w_idx = i * num_neurons + j
+                    w_idx = row_off_i_s5 + j
                     w = weights[w_idx]
                     if w != 0.0:
-                        # Grey matter hard spatial cutoff
-                        is_gm_i = (neuron_type[i] == 0)
-                        is_myelinated_wm = (neuron_type[i] == 1 and node_biophysics_type[i] != 1 and node_biophysics_type[i] != 10)
-                        wire_length = 0.0
-                        wire_len_sq = 0.0
-                        if is_gm_i or is_myelinated_wm:
+                        if is_myelinated_wm:
                             wire_length = distance_buffer[w_idx]
-                            if is_gm_i and wire_length > r_max:
-                                weights[w_idx] = 0.0
-                                continue
-                            wire_len_sq = wire_length * wire_length
+                            is_myelinated_fascicle = src_is_fascicle or (
+                                (is_vis_wm_src and node_biophysics_type[j] == 7)
+                                or (0 <= idx_amygdala_bla < num_neurons and j == idx_amygdala_bla)
+                                or (0 <= idx_amygdala_bla_r < num_neurons and j == idx_amygdala_bla_r)
+                                or (0 <= idx_amygdala_cea < num_neurons and j == idx_amygdala_cea)
+                                or (0 <= idx_amygdala_cea_r < num_neurons and j == idx_amygdala_cea_r)
+                                or (0 <= idx_oxytocin_pvn < num_neurons and j == idx_oxytocin_pvn)
+                                or (0 <= idx_lhb_lateral < num_neurons and j == idx_lhb_lateral)
+                                or (0 <= idx_lhb_medial < num_neurons and j == idx_lhb_medial)
+                                or (0 <= idx_lhb_lateral_r < num_neurons and j == idx_lhb_lateral_r)
+                                or (0 <= idx_lhb_medial_r < num_neurons and j == idx_lhb_medial_r)
+                            )
+                            eff_len = wire_length if is_myelinated_fascicle else (wire_length * wire_length)
+                            distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * eff_len)
+                            stomach[0] = max(0.0, stomach[0] - distance_tax)
+                            wire_cost = 0.015 * (1.0 + (0.005 * eff_len))
+                        else:
+                            if check_gm_rmax and is_gm_i and (neuron_health[j] <= 0.0 or not allowed_node_mask[j]):
+                                if distance_buffer[w_idx] > r_max:
+                                    weights[w_idx] = 0.0
+                                    continue
+                            wire_cost = 0.010
 
                         has_outgoing_axon[i] = True
-                        is_visual_fascicle = is_myelinated_wm and (
-                            node_biophysics_type[i] == 6
-                            or (is_vis_domain[d_idx] and node_biophysics_type[j] == 7)
-                        )
-                        is_limbic_fascicle = is_myelinated_wm and (
-                            node_biophysics_type[i] == 9
-                            or (0 <= idx_amygdala_bla < num_neurons and (i == idx_amygdala_bla or j == idx_amygdala_bla))
-                            or (0 <= idx_amygdala_bla_r < num_neurons and (i == idx_amygdala_bla_r or j == idx_amygdala_bla_r))
-                            or (0 <= idx_amygdala_cea < num_neurons and (i == idx_amygdala_cea or j == idx_amygdala_cea))
-                            or (0 <= idx_amygdala_cea_r < num_neurons and (i == idx_amygdala_cea_r or j == idx_amygdala_cea_r))
-                            or (0 <= idx_oxytocin_pvn < num_neurons and (i == idx_oxytocin_pvn or j == idx_oxytocin_pvn))
-                            or (0 <= idx_lhb_lateral < num_neurons and (i == idx_lhb_lateral or j == idx_lhb_lateral))
-                            or (0 <= idx_lhb_medial < num_neurons and (i == idx_lhb_medial or j == idx_lhb_medial))
-                            or (0 <= idx_lhb_lateral_r < num_neurons and (i == idx_lhb_lateral_r or j == idx_lhb_lateral_r))
-                            or (0 <= idx_lhb_medial_r < num_neurons and (i == idx_lhb_medial_r or j == idx_lhb_medial_r))
-                            or i == idx_hunger_hypothalamus or i == idx_sated or i == idx_stomach_cramp or i == idx_pain_int
-                        )
-                        is_myelinated_fascicle = is_visual_fascicle or is_limbic_fascicle
-                        if is_myelinated_wm:
-                            eff_len_tax = wire_length if is_myelinated_fascicle else wire_len_sq
-                            distance_tax = (p_astro_cost * 0.005) * (1.0 + 0.015 * eff_len_tax)
-                            stomach[0] = max(0.0, stomach[0] - distance_tax)
 
                         # Multi-Afferent Convergence Competition for Target NT_j:
-                        # Afferents to target j compete based on synaptic strength and presynaptic correlation
-                        efficacy_ij = abs(w) * max(0.01, node_traces[i])
+                        efficacy_ij = abs(w) * tr_i_s5
                         nt_j = target_nt[j]
                         total_demand_j = target_demand[j]
 
@@ -12857,12 +13019,6 @@ def brain_step(
                         retrograde_nt_soma[i] += retrograde_nt_ij
 
                         # 3. Axon-Specific Viability vs. Retraction:
-                        # Distance-scaled maintenance overhead must be balanced by retrograde trophic return
-                        if is_myelinated_wm:
-                            eff_len_wire = wire_length if is_myelinated_fascicle else wire_len_sq
-                            wire_cost = 0.015 * (1.0 + (0.005 * eff_len_wire))
-                        else:
-                            wire_cost = 0.010
                         p_s_ret = float(p_struct[w_idx]) if p_struct is not None else 0.0
                         if p_s_ret < 0.20 and retrograde_nt_ij < (wire_cost * max(0.0, 1.0 - (0.90 * p_s_ret) - (0.50 * synaptic_tags[w_idx]))):
                             weights[w_idx] *= 0.9995
@@ -13739,7 +13895,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _cast_shadow_ray(
     hx, hy, hz,
     ls_x, ls_y, ls_z, sun_dist,
@@ -13868,7 +14024,7 @@ def _cast_shadow_ray(
     return 1.0
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def calculate_retinotopic_vision(
     worm_x, worm_y, worm_angle,
     eye_offset_angle_deg, fov_deg, res_x, res_y, start_node_idx,
@@ -15599,6 +15755,45 @@ class OrganismBlueprint:
             if 0 <= n_idx < self.num_neurons:
                 self.node_metab_weight[n_idx] = 1.00
 
+        # Precomputed read-only index tables for zero-drift Numba hot paths (Phases B & D)
+        edges_list = []
+        n_dom = len(self.astrocyte_domains)
+        for d1 in range(n_dom):
+            for d2 in range(d1 + 1, n_dom):
+                if self.syncytium_adjacency[d1, d2] == 1:
+                    edges_list.append((d1, d2))
+        if edges_list:
+            self.syncytium_edges = np.array(edges_list, dtype=np.int32)
+        else:
+            self.syncytium_edges = np.zeros((0, 2), dtype=np.int32)
+
+        bt_arr = self.node_biophysics_type
+        sgn_arr = self.node_signs
+        self.pos_hd_exc_nodes = np.flatnonzero((bt_arr == 14) & (sgn_arr > 0.0)).astype(np.int32)
+        self.mec_grid_exc_nodes = np.flatnonzero((bt_arr == 15) & (sgn_arr > 0.0)).astype(np.int32)
+        self.hipp_pfc_nodes = np.flatnonzero((bt_arr >= 14) & (bt_arr <= 20)).astype(np.int32)
+        self.purkinje_nodes = np.flatnonzero(bt_arr == 11).astype(np.int32)
+
+        self.node_in_domain_pos = np.zeros(self.num_neurons, dtype=np.int32)
+        for d_idx_p in range(len(self.domain_offsets) - 1):
+            d_st = int(self.domain_offsets[d_idx_p])
+            d_en = int(self.domain_offsets[d_idx_p + 1])
+            for k_pos in range(d_st, d_en):
+                nid = int(self.flat_domains[k_pos])
+                if 0 <= nid < self.num_neurons:
+                    self.node_in_domain_pos[nid] = k_pos - d_st
+
+        self.pcdh_r_crowd = 3.5
+        N_bp = self.num_neurons
+        dist_2d_bp = self.distance_buffer.reshape((N_bp, N_bp))
+        same_bt_bp = (bt_arr[:, None] == bt_arr[None, :])
+        pcdh_mask = (dist_2d_bp <= self.pcdh_r_crowd) & same_bt_bp
+        np.fill_diagonal(pcdh_mask, False)
+        row_counts_bp = np.sum(pcdh_mask, axis=1, dtype=np.int32)
+        self.pcdh_nbr_indptr = np.zeros(N_bp + 1, dtype=np.int32)
+        np.cumsum(row_counts_bp, out=self.pcdh_nbr_indptr[1:])
+        self.pcdh_nbr_indices = np.nonzero(pcdh_mask)[1].astype(np.int32)
+
     def resolve_node_id(self, val):
         """Resolves an anatomical node label (e.g. 'OUT_L_1') or integer index to a valid neuron index."""
         if isinstance(val, (int, np.integer)):
@@ -17125,7 +17320,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 38-gene physiological alleles."""
+        """Returns descriptive human labels for the 42-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",
@@ -17279,6 +17474,7 @@ ISO_SHOW_CARD_VIS_R = True
 ISO_SHOW_CARD_COG_DG = True
 ISO_SHOW_CARD_CB = True
 ISO_SHOW_CARD_MIDLINE = True
+ISO_SHOW_CARD_PFC_BG = True
 ISO_GHOST_MOTHERBOARD = False
 ISO_COLLAPSE_ALL = False
 domain_colors = {}
@@ -17835,7 +18031,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     - Real-time 16-pin Ghost Slot connector strips when cards are removed
     - Synaptic Highways, Neuron Spikes, Calcium halos, and Astrocyte Domain slabs
     """
-    global ISO_ORBIT_ANGLE, ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_SHOW_CARD_CB, ISO_SHOW_CARD_MIDLINE, ISO_GHOST_MOTHERBOARD, ISO_COLLAPSE_ALL
+    global ISO_ORBIT_ANGLE, ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_SHOW_CARD_CB, ISO_SHOW_CARD_MIDLINE, ISO_SHOW_CARD_PFC_BG, ISO_GHOST_MOTHERBOARD, ISO_COLLAPSE_ALL
 
     topo_2_5d = blueprint.raw_json.get("topology_2_5d", {}) if hasattr(blueprint, "raw_json") else {}
     mb_cfg = topo_2_5d.get("motherboard", {}) if topo_2_5d else {}
@@ -17845,7 +18041,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     cx = (mb_w - 1) / 2.0
     cy = (mb_h - 1) / 2.0
     u_center = surface.get_width() // 2
-    v_base = 535 if (ISO_COLLAPSE_ALL and mb_w <= 16) else 620
+    v_base = 535 if (ISO_COLLAPSE_ALL and mb_w <= 16) else 690
 
     if mb_w <= 16:
         if ISO_COLLAPSE_ALL:
@@ -17853,8 +18049,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             scale_z = 15.0
             node_rad = 7
         else:
-            scale_xy = 21.0
-            scale_z = 15.0
+            scale_xy = 18.5
+            scale_z = 12.0
             node_rad = 4
     else:
         scale_xy = 11.0
@@ -17864,9 +18060,13 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     font_mono = get_cached_font(10, bold=True, mono=True)
     lbl_font_iso = get_cached_font(11 if ISO_COLLAPSE_ALL else 9, bold=False, mono=True)
 
-    def project_iso_point(x, y, z):
+    def project_iso_point(x, y, z, card=""):
+        if card in ("CARD_COG_DG", "HIPPOCAMPUS", "COG_DG", "CARD_COGNITIVE"):
+            y_eff = y * 2.8
+        else:
+            y_eff = y
         x_c = x - cx
-        y_c = y - cy
+        y_c = y_eff - cy
         if ISO_ORBIT_ANGLE == 90:
             rx, ry = -y_c, x_c
         elif ISO_ORBIT_ANGLE == 180:
@@ -17878,12 +18078,17 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
         cos30 = 0.8660254
         sin30 = 0.5
-        # Give ventral sub-motherboard cards (z < 0, e.g. CARD_MIDLINE at z=-1.0) extra visual drop
-        # so they sit cleanly below the Motherboard without label collision while keeping logical z=-1.0.
-        z_vis = (z * 3.2) if z < 0.0 else z
+        # Visually separate ventral CARD_MIDLINE (z < 0), vertical cards, and elevated dorsal CARD_PFC_BG
+        # while leaving logical physics node_coords_3d untouched.
+        if card == "CARD_PFC_BG":
+            z_vis = 14.5 + (z - 1.0)
+        elif z < 0.0:
+            z_vis = z * 3.2
+        else:
+            z_vis = z
         u = u_center + (rx - ry) * cos30 * scale_xy
         v = v_base + (rx + ry) * sin30 * scale_xy - z_vis * scale_z
-        depth = (rx + ry) + (0.05 * z_vis if z < 0.0 else 0.005 * z)
+        depth = (rx + ry) + (0.05 * z_vis if z < 0.0 else (0.08 * z_vis if card == "CARD_PFC_BG" else 0.005 * z_vis))
         return int(u), int(v), depth
 
     def is_node_visible(node_idx):
@@ -17901,6 +18106,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             return ISO_SHOW_CARD_CB
         elif card in ("CARD_MIDLINE", "MIDLINE", "CARD_VENTRAL"):
             return ISO_SHOW_CARD_MIDLINE
+        elif card == "CARD_PFC_BG":
+            return ISO_SHOW_CARD_PFC_BG
         return True
 
     # 1. Floor Diamond & Grid (rendered semi-translucent when ventral CARD_MIDLINE is visible or [M] X-ray active)
@@ -18018,7 +18225,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         else:
             continue
 
-        poly_2d = [project_iso_point(*pt)[:2] for pt in pts]
+        poly_2d = [project_iso_point(*pt, card=card)[:2] for pt in pts]
         domain_col = domain_colors.get(d_idx, (28, 34, 44))
         gaba_level = env.ambient_gaba[d_idx] if (env is not None and hasattr(env, 'ambient_gaba')) else 0.0
         intensity = min(235, int((gaba_level / 2.0) * 235))
@@ -18030,7 +18237,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             border_w = 1
 
         dom_lbl = dom_names[d_idx] if d_idx < len(dom_names) else f"D{d_idx}"
-        iso_depth = project_iso_point(cx_d, cy_d, cz_d)[2]
+        iso_depth = project_iso_point(cx_d, cy_d, cz_d, card=card)[2]
         domain_polygons[d_idx] = (poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl, card, iso_depth)
 
     # 2. Astrocyte Syncytium Gap Junction Conduits (Rendered BEHIND domain backdrops)
@@ -18055,81 +18262,82 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
                     # 3D Manhattan orthogonal routing
                     if card1 == "MOTHERBOARD" and card2 == "MOTHERBOARD":
-                        # Routed along Motherboard X-Y chassis axes (Z=0.0)
                         if ov_x_min <= ov_x_max:
                             shared_x = (ov_x_min + ov_x_max) / 2.0
-                            pts_3d = [(shared_x, b1["cy"], 0.0), (shared_x, b2["cy"], 0.0)]
+                            pts_3d = [(shared_x, b1["cy"], 0.0, card1), (shared_x, b2["cy"], 0.0, card2)]
                         elif ov_y_min <= ov_y_max:
                             shared_y = (ov_y_min + ov_y_max) / 2.0
-                            pts_3d = [(b1["cx"], shared_y, 0.0), (b2["cx"], shared_y, 0.0)]
+                            pts_3d = [(b1["cx"], shared_y, 0.0, card1), (b2["cx"], shared_y, 0.0, card2)]
                         else:
                             dx = abs(b1["cx"] - b2["cx"])
                             dy = abs(b1["cy"] - b2["cy"])
                             if dx > dy:
-                                pts_3d = [(b1["cx"], b1["cy"], 0.0), (b2["cx"], b1["cy"], 0.0), (b2["cx"], b2["cy"], 0.0)]
+                                pts_3d = [(b1["cx"], b1["cy"], 0.0, card1), (b2["cx"], b1["cy"], 0.0, card1), (b2["cx"], b2["cy"], 0.0, card2)]
                             else:
-                                pts_3d = [(b1["cx"], b1["cy"], 0.0), (b1["cx"], b2["cy"], 0.0), (b2["cx"], b2["cy"], 0.0)]
+                                pts_3d = [(b1["cx"], b1["cy"], 0.0, card1), (b1["cx"], b2["cy"], 0.0, card2), (b2["cx"], b2["cy"], 0.0, card2)]
 
                     elif card1 in ("CARD_VIS_L", "VIS_L", "CARD_VISUAL", "CARD_VIS_R", "VIS_R") and card1 == card2:
-                        # Routed along visual daughterboard Y-Z axes
                         x_const = b1["cx"]
                         if ov_y_min <= ov_y_max:
                             shared_y = (ov_y_min + ov_y_max) / 2.0
-                            pts_3d = [(x_const, shared_y, b1["cz"]), (x_const, shared_y, b2["cz"])]
+                            pts_3d = [(x_const, shared_y, b1["cz"], card1), (x_const, shared_y, b2["cz"], card2)]
                         elif ov_z_min <= ov_z_max:
                             shared_z = (ov_z_min + ov_z_max) / 2.0
-                            pts_3d = [(x_const, b1["cy"], shared_z), (x_const, b2["cy"], shared_z)]
+                            pts_3d = [(x_const, b1["cy"], shared_z, card1), (x_const, b2["cy"], shared_z, card2)]
                         else:
-                            pts_3d = [(x_const, b1["cy"], b1["cz"]), (x_const, b2["cy"], b1["cz"]), (x_const, b2["cy"], b2["cz"])]
+                            pts_3d = [(x_const, b1["cy"], b1["cz"], card1), (x_const, b2["cy"], b1["cz"], card1), (x_const, b2["cy"], b2["cz"], card2)]
 
                     elif card1 in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE") and card1 == card2:
-                        # Routed along cognitive daughterboard X-Z or inter-blade Y axes
                         if abs(b1["cy"] - b2["cy"]) > 0.05:
                             shared_x = (ov_x_min + ov_x_max) / 2.0 if ov_x_min <= ov_x_max else (b1["cx"] + b2["cx"]) / 2.0
                             shared_z = (ov_z_min + ov_z_max) / 2.0 if ov_z_min <= ov_z_max else (b1["cz"] + b2["cz"]) / 2.0
                             if abs(b1["cx"] - b2["cx"]) <= 0.1 and abs(b1["cz"] - b2["cz"]) <= 0.6:
-                                pts_3d = [(shared_x, b1["cy"], shared_z), (shared_x, b2["cy"], shared_z)]
+                                pts_3d = [(shared_x, b1["cy"], shared_z, card1), (shared_x, b2["cy"], shared_z, card2)]
                             else:
                                 pts_3d = [
-                                    (b1["cx"], b1["cy"], b1["cz"]),
-                                    (shared_x, b1["cy"], shared_z),
-                                    (shared_x, b2["cy"], shared_z),
-                                    (b2["cx"], b2["cy"], b2["cz"]),
+                                    (b1["cx"], b1["cy"], b1["cz"], card1),
+                                    (shared_x, b1["cy"], shared_z, card1),
+                                    (shared_x, b2["cy"], shared_z, card2),
+                                    (b2["cx"], b2["cy"], b2["cz"], card2),
                                 ]
                         else:
                             y_const = b1["cy"]
                             if ov_x_min <= ov_x_max:
                                 shared_x = (ov_x_min + ov_x_max) / 2.0
-                                pts_3d = [(shared_x, y_const, b1["cz"]), (shared_x, y_const, b2["cz"])]
+                                pts_3d = [(shared_x, y_const, b1["cz"], card1), (shared_x, y_const, b2["cz"], card2)]
                             elif ov_z_min <= ov_z_max:
                                 shared_z = (ov_z_min + ov_z_max) / 2.0
-                                pts_3d = [(b1["cx"], y_const, shared_z), (b2["cx"], y_const, shared_z)]
+                                pts_3d = [(b1["cx"], y_const, shared_z, card1), (b2["cx"], y_const, shared_z, card2)]
                             else:
-                                pts_3d = [(b1["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b1["cz"]), (b2["cx"], y_const, b2["cz"])]
+                                pts_3d = [(b1["cx"], y_const, b1["cz"], card1), (b2["cx"], y_const, b1["cz"], card1), (b2["cx"], y_const, b2["cz"], card2)]
 
                     else:
-                        # Inter-card or general 3D Manhattan route
                         pts_3d = [
-                            (b1["cx"], b1["cy"], b1["cz"]),
-                            (b2["cx"], b1["cy"], b1["cz"]),
-                            (b2["cx"], b2["cy"], b1["cz"]),
-                            (b2["cx"], b2["cy"], b2["cz"])
+                            (b1["cx"], b1["cy"], b1["cz"], card1),
+                            (b2["cx"], b1["cy"], b1["cz"], card1),
+                            (b2["cx"], b2["cy"], b1["cz"], card2),
+                            (b2["cx"], b2["cy"], b2["cz"], card2)
                         ]
 
-                    pts_2d = [project_iso_point(*pt)[:2] for pt in pts_3d]
+                    pts_2d = [project_iso_point(px, py, pz, card=pc)[:2] for (px, py, pz, pc) in pts_3d]
 
                     is_open = is_cx43_bridge_open(env, blueprint, d1, d2)
+                    is_compact_card = (
+                        card1 in ("CARD_COG_DG", "CARD_CB", "CARD_PFC_BG")
+                        or card2 in ("CARD_COG_DG", "CARD_CB", "CARD_PFC_BG")
+                    )
+                    is_sleep_gj = (env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0)
 
                     if is_open:
-                        if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
+                        if is_sleep_gj:
                             gj_col = (100, 200, 255)
-                            gj_w = 15
+                            gj_w = 6 if is_compact_card else 15
                         else:
                             gj_col = (130, 135, 155)
-                            gj_w = 10
+                            gj_w = 4 if is_compact_card else 10
                     else:
                         gj_col = (255, 50, 50)
-                        gj_w = 5
+                        gj_w = 3 if is_compact_card else 5
 
                     cap_r = max(gj_w // 2, 2)
                     if len(pts_2d) == 2:
@@ -18163,7 +18371,9 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     sorted_domains = sorted(domain_polygons.values(), key=lambda item: item[9])
     for poly_2d, domain_col, border_color, border_w, cx_d, cy_d, cz_d, dom_lbl, dom_card, _iso_depth in sorted_domains:
         if dom_card in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE"):
-            _blit_alpha_poly(surface, (domain_col[0], domain_col[1], domain_col[2], 150), poly_2d)
+            _blit_alpha_poly(surface, (domain_col[0], domain_col[1], domain_col[2], 145), poly_2d)
+        elif dom_card == "CARD_PFC_BG":
+            _blit_alpha_poly(surface, (domain_col[0], domain_col[1], domain_col[2], 125), poly_2d)
         elif dom_card == "MOTHERBOARD" and (has_ventral_visible or ISO_GHOST_MOTHERBOARD):
             mb_alpha = 65 if ISO_GHOST_MOTHERBOARD else 155
             _blit_alpha_poly(surface, (domain_col[0], domain_col[1], domain_col[2], mb_alpha), poly_2d)
@@ -18173,7 +18383,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
         # Domain name tag badge on domain backdrop (Offset slightly above center)
         tag_s = lbl_font_iso.render(dom_lbl, True, (160, 200, 240))
-        c_u, c_v = project_iso_point(cx_d, cy_d, cz_d)[:2]
+        c_u, c_v = project_iso_point(cx_d, cy_d, cz_d, card=dom_card)[:2]
         tag_y = c_v - 13
         tag_bg = pygame.Rect(c_u - tag_s.get_width() // 2 - 3, tag_y - tag_s.get_height() // 2 - 2, tag_s.get_width() + 6, tag_s.get_height() + 4)
         pygame.draw.rect(surface, (14, 18, 25), tag_bg, border_radius=2)
@@ -18192,37 +18402,57 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         elif card_name in ("CARD_COG_DG", "HIPPOCAMPUS", "CARD_COGNITIVE"): is_active = ISO_SHOW_CARD_COG_DG and not ISO_COLLAPSE_ALL
         elif card_name in ("CARD_CB", "CB", "CEREBELLAR", "CARD_CEREBELLAR"): is_active = ISO_SHOW_CARD_CB and not ISO_COLLAPSE_ALL
         elif card_name in ("CARD_MIDLINE", "MIDLINE", "CARD_VENTRAL"): is_active = ISO_SHOW_CARD_MIDLINE and not ISO_COLLAPSE_ALL
+        elif card_name == "CARD_PFC_BG": is_active = ISO_SHOW_CARD_PFC_BG and not ISO_COLLAPSE_ALL
 
-        pins = int(slot_bus.get("pins", 16))
-        for p in range(pins):
-            if edge == "WEST": pin_pt = project_iso_point(0, p, 0)[:2]
-            elif edge == "EAST": pin_pt = project_iso_point(mb_w - 1, p, 0)[:2]
-            elif edge == "NORTH": pin_pt = project_iso_point(p, 0, 0)[:2]
-            elif edge == "VENTRAL": pin_pt = project_iso_point(7.5, p, 0)[:2]
-            else: pin_pt = project_iso_point(p, mb_h - 1, 0)[:2]
+        if edge == "DORSAL":
+            corner_vias = [(0, 0), (mb_w - 1, 0), (mb_w - 1, 11), (0, 11)]
+            for vx, vy in corner_vias:
+                pin_pt = project_iso_point(vx, vy, 0)[:2]
+                pin_col = (95, 225, 205) if is_active else (245, 195, 65)
+                pygame.draw.rect(surface, pin_col, (pin_pt[0] - 2, pin_pt[1] - 2, 5, 5))
+                if is_active:
+                    v_top = project_iso_point(vx, vy, 1.0, card="CARD_PFC_BG")[:2]
+                    pygame.draw.line(surface, (60, 150, 140), pin_pt, v_top, 1)
+        else:
+            pins = int(slot_bus.get("pins", 16))
+            for p in range(pins):
+                if edge == "WEST": pin_pt = project_iso_point(0, p, 0)[:2]
+                elif edge == "EAST": pin_pt = project_iso_point(mb_w - 1, p, 0)[:2]
+                elif edge == "NORTH": pin_pt = project_iso_point(p, 0, 0)[:2]
+                elif edge == "VENTRAL": pin_pt = project_iso_point(7.5, p, 0)[:2]
+                else: pin_pt = project_iso_point(p, mb_h - 1, 0)[:2]
 
-            pin_col = (245, 195, 65) if not is_active else ((165, 125, 255) if edge == "VENTRAL" else (50, 200, 230))
-            pygame.draw.rect(surface, pin_col, (pin_pt[0] - 2, pin_pt[1] - 2, 5, 5))
-            if edge == "VENTRAL" and is_active and p % 3 == 0:
-                v_bot = project_iso_point(7.5, p, -1.0)[:2]
-                pygame.draw.line(surface, (110, 85, 195), pin_pt, v_bot, 1)
+                pin_col = (245, 195, 65) if not is_active else ((165, 125, 255) if edge == "VENTRAL" else (50, 200, 230))
+                pygame.draw.rect(surface, pin_col, (pin_pt[0] - 2, pin_pt[1] - 2, 5, 5))
+                if edge == "VENTRAL" and is_active and p % 3 == 0:
+                    v_bot = project_iso_point(7.5, p, -1.0, card="CARD_MIDLINE")[:2]
+                    pygame.draw.line(surface, (110, 85, 195), pin_pt, v_bot, 1)
 
         if is_active:
             if edge == "NORTH":
-                y_offsets = sorted({float(dc.get("y_offset", 0.0)) for dc in card_info.get("domains", {}).values()})
+                dom_vals = list(card_info.get("domains", {}).values())
+                y_offsets = sorted({float(dc.get("y_offset", 0.0)) for dc in dom_vals})
+                c_h_eff = max(
+                    float(c_h),
+                    max((float(dc.get("z_base", 1.0)) + float(dc.get("rows", 1)) - 0.5) for dc in dom_vals) if dom_vals else float(c_h),
+                )
                 if len(y_offsets) > 1:
                     y_min, y_max = y_offsets[0], y_offsets[-1]
-                    sorted_y = sorted(y_offsets, key=lambda yv: project_iso_point((pins - 1) / 2.0, yv, c_h / 2.0)[2])
+                    sorted_y = sorted(y_offsets, key=lambda yv: project_iso_point((pins - 1) / 2.0, yv, c_h_eff / 2.0, card=card_name)[2])
                     for yv in sorted_y:
-                        blade_pts = [(0, yv, 0), (pins - 1, yv, 0), (pins - 1, yv, c_h), (0, yv, c_h)]
-                        blade_poly = [project_iso_point(*pt)[:2] for pt in blade_pts]
+                        blade_pts = [(0, yv, 0), (pins - 1, yv, 0), (pins - 1, yv, c_h_eff), (0, yv, c_h_eff)]
+                        blade_poly = [project_iso_point(*pt, card=card_name)[:2] for pt in blade_pts]
                         _blit_alpha_poly(surface, (25, 45, 65, 45), blade_poly)
                         pygame.draw.polygon(surface, (65, 175, 215), blade_poly, width=1)
-                    for cx_tie, cz_tie in ((0, 0), (pins - 1, 0), (pins - 1, c_h), (0, c_h)):
-                        p_a = project_iso_point(cx_tie, y_min, cz_tie)[:2]
-                        p_b = project_iso_point(cx_tie, y_max, cz_tie)[:2]
+                        # Vertical midline hippocampal fissure guide line on each blade
+                        mf_a = project_iso_point(7.5, yv, 0, card=card_name)[:2]
+                        mf_b = project_iso_point(7.5, yv, c_h_eff, card=card_name)[:2]
+                        pygame.draw.line(surface, (95, 130, 175), mf_a, mf_b, 1)
+                    for cx_tie, cz_tie in ((0, 0), (pins - 1, 0), (pins - 1, c_h_eff), (0, c_h_eff)):
+                        p_a = project_iso_point(cx_tie, y_min, cz_tie, card=card_name)[:2]
+                        p_b = project_iso_point(cx_tie, y_max, cz_tie, card=card_name)[:2]
                         pygame.draw.line(surface, (55, 145, 185), p_a, p_b, 1)
-                    lbl_pos = project_iso_point((pins - 1) / 2.0, (y_min + y_max) / 2.0, c_h + 0.5)[:2]
+                    lbl_pos = project_iso_point((pins - 1) / 2.0, (y_min + y_max) / 2.0, c_h_eff + 0.55, card=card_name)[:2]
                     txt_s = font_mono.render(f"[3] {card_name}", True, (90, 210, 245))
                     surface.blit(txt_s, (lbl_pos[0] - txt_s.get_width() // 2, lbl_pos[1] - 14))
                     continue
@@ -18235,17 +18465,17 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                     y_min = min(float(dc.get("y_offset", 0.0)) for dc in dom_cfgs)
                     y_max = max(float(dc.get("y_offset", 0.0)) + float(dc.get("cols", pins)) - 1.0 for dc in dom_cfgs)
                     x_min, x_max = x_offsets[0], x_offsets[-1]
-                    sorted_x = sorted(x_offsets, key=lambda xv: project_iso_point(xv, (y_min + y_max) / 2.0, c_h / 2.0)[2])
+                    sorted_x = sorted(x_offsets, key=lambda xv: project_iso_point(xv, (y_min + y_max) / 2.0, c_h / 2.0, card=card_name)[2])
                     for xv in sorted_x:
                         blade_pts = [(xv, y_min, 0), (xv, y_max, 0), (xv, y_max, c_h), (xv, y_min, c_h)]
-                        blade_poly = [project_iso_point(*pt)[:2] for pt in blade_pts]
+                        blade_poly = [project_iso_point(*pt, card=card_name)[:2] for pt in blade_pts]
                         _blit_alpha_poly(surface, (25, 45, 65, 45), blade_poly)
                         pygame.draw.polygon(surface, (65, 175, 215), blade_poly, width=1)
                     for cy_tie, cz_tie in ((y_min, 0), (y_max, 0), (y_max, c_h), (y_min, c_h)):
-                        p_a = project_iso_point(x_min, cy_tie, cz_tie)[:2]
-                        p_b = project_iso_point(x_max, cy_tie, cz_tie)[:2]
+                        p_a = project_iso_point(x_min, cy_tie, cz_tie, card=card_name)[:2]
+                        p_b = project_iso_point(x_max, cy_tie, cz_tie, card=card_name)[:2]
                         pygame.draw.line(surface, (55, 145, 185), p_a, p_b, 1)
-                    lbl_pos = project_iso_point((x_min + x_max) / 2.0, (y_min + y_max) / 2.0, c_h + 0.5)[:2]
+                    lbl_pos = project_iso_point((x_min + x_max) / 2.0, (y_min + y_max) / 2.0, c_h + 0.5, card=card_name)[:2]
                     tag_num = "[1]" if edge == "WEST" else "[2]"
                     txt_s = font_mono.render(f"{tag_num} {card_name}", True, (90, 210, 245))
                     surface.blit(txt_s, (lbl_pos[0] - txt_s.get_width() // 2, lbl_pos[1] - 14))
@@ -18253,19 +18483,19 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
 
             if edge == "WEST":
                 b_pts = [(0, 0, 0), (0, pins - 1, 0), (0, pins - 1, c_h), (0, 0, c_h)]
-                lbl_pos = project_iso_point(0, (pins - 1) / 2.0, c_h + 0.5)[:2]
+                lbl_pos = project_iso_point(0, (pins - 1) / 2.0, c_h + 0.5, card=card_name)[:2]
                 card_lbl = f"[1] {card_name}"
             elif edge == "EAST":
                 b_pts = [(mb_w - 1, 0, 0), (mb_w - 1, pins - 1, 0), (mb_w - 1, pins - 1, c_h), (mb_w - 1, 0, c_h)]
-                lbl_pos = project_iso_point(mb_w - 1, (pins - 1) / 2.0, c_h + 0.5)[:2]
+                lbl_pos = project_iso_point(mb_w - 1, (pins - 1) / 2.0, c_h + 0.5, card=card_name)[:2]
                 card_lbl = f"[2] {card_name}"
             elif edge == "NORTH":
                 b_pts = [(0, 0, 0), (pins - 1, 0, 0), (pins - 1, 0, c_h), (0, 0, c_h)]
-                lbl_pos = project_iso_point((pins - 1) / 2.0, 0, c_h + 0.5)[:2]
+                lbl_pos = project_iso_point((pins - 1) / 2.0, 0, c_h + 0.5, card=card_name)[:2]
                 card_lbl = f"[3] {card_name}"
             elif edge == "SOUTH":
                 b_pts = [(0, mb_h - 1, 0), (pins - 1, mb_h - 1, 0), (pins - 1, mb_h - 1, c_h), (0, mb_h - 1, c_h)]
-                lbl_pos = project_iso_point((pins - 1) / 2.0, mb_h - 1, c_h + 0.5)[:2]
+                lbl_pos = project_iso_point((pins - 1) / 2.0, mb_h - 1, c_h + 0.5, card=card_name)[:2]
                 card_lbl = f"[4] {card_name}"
             elif edge == "VENTRAL":
                 dom_cfgs = list(card_info.get("domains", {}).values())
@@ -18273,12 +18503,24 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
                 vx1 = max(float(dc.get("x_offset", 5.5)) + float(dc.get("cols", 5)) - 1.0 for dc in dom_cfgs) if dom_cfgs else 9.5
                 vz = float(dom_cfgs[0].get("z_base", -1.0)) if dom_cfgs else -1.0
                 b_pts = [(vx0 - 0.4, -0.4, vz), (vx1 + 0.4, -0.4, vz), (vx1 + 0.4, mb_h - 0.6, vz), (vx0 - 0.4, mb_h - 0.6, vz)]
-                lbl_pos = project_iso_point((vx0 + vx1) / 2.0, mb_h - 0.5, vz)[:2]
+                lbl_pos = project_iso_point((vx0 + vx1) / 2.0, mb_h - 0.5, vz, card=card_name)[:2]
                 card_lbl = f"[5] {card_name} (VENTRAL Z={vz:.0f})"
+            elif edge == "DORSAL":
+                b_pts = [(-0.4, -0.4, 1.0), (15.4, -0.4, 1.0), (15.4, 11.4, 1.0), (-0.4, 11.4, 1.0)]
+                card_poly = [project_iso_point(*pt, card="CARD_PFC_BG")[:2] for pt in b_pts]
+                pygame.draw.polygon(alpha_surf, (22, 58, 56, 52), card_poly)
+                pygame.draw.polygon(surface, (100, 230, 205), card_poly, width=1)
+                dm_a = project_iso_point(7.5, -0.4, 1.0, card="CARD_PFC_BG")[:2]
+                dm_b = project_iso_point(7.5, 11.4, 1.0, card="CARD_PFC_BG")[:2]
+                pygame.draw.line(surface, (95, 185, 175), dm_a, dm_b, 1)
+                lbl_pos = project_iso_point(7.5, -0.8, 1.0, card="CARD_PFC_BG")[:2]
+                txt_s = font_mono.render("[6] CARD_PFC_BG (DORSAL MEZZANINE Z=+1)", True, (125, 240, 215))
+                surface.blit(txt_s, (lbl_pos[0] - txt_s.get_width() // 2, lbl_pos[1] - 24))
+                continue
             else:
                 continue
 
-            card_poly = [project_iso_point(*pt)[:2] for pt in b_pts]
+            card_poly = [project_iso_point(*pt, card=card_name)[:2] for pt in b_pts]
             fill_c = (45, 30, 75, 55) if edge == "VENTRAL" else (25, 45, 65, 45)
             edge_c = (170, 125, 255) if edge == "VENTRAL" else (65, 175, 215)
             pygame.draw.polygon(alpha_surf, fill_c, card_poly)
@@ -18291,6 +18533,7 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
             elif edge == "NORTH": g_pos = project_iso_point(7.5, 0, 0)[:2]; g_lbl = "NORTH 16-PIN GHOST SLOT [3]"; dx, dy = 0, -35
             elif edge == "SOUTH": g_pos = project_iso_point(7.5, mb_h - 1, 0)[:2]; g_lbl = "SOUTH 16-PIN GHOST SLOT [4]"; dx, dy = 0, 35
             elif edge == "VENTRAL": g_pos = project_iso_point(7.5, 7.5, 0)[:2]; g_lbl = "VENTRAL MIDLINE VIAS [5]"; dx, dy = -105, 40
+            elif edge == "DORSAL": g_pos = project_iso_point(7.5, 5.5, 0)[:2]; g_lbl = "DORSAL MEZZANINE VIAS [6]"; dx, dy = -225, -62
             else: continue
 
             badge_rect = pygame.Rect(g_pos[0] + dx, g_pos[1] + dy, 210, 36)
@@ -18309,7 +18552,8 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     node_depths = []
     for i in range(blueprint.num_neurons):
         c3d = blueprint.node_coords_3d[i]
-        u, v, depth = project_iso_point(c3d[0], c3d[1], c3d[2])
+        card_n = blueprint.get_node_card(i)
+        u, v, depth = project_iso_point(c3d[0], c3d[1], c3d[2], card=card_n)
         proj_coords[i] = (u, v)
         node_depths.append((depth, i))
     node_depths.sort(key=lambda item: item[0])
@@ -18388,7 +18632,9 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
         for d in range(blueprint.num_domains):
             if d not in domain_centers:
                 continue
-            u_pod, v_pod = project_iso_point(*domain_centers[d])[:2]
+            d_nodes = astrocyte_domains[d] if d < len(astrocyte_domains) else []
+            d_card = blueprint.get_node_card(d_nodes[0]) if d_nodes else ""
+            u_pod, v_pod = project_iso_point(*domain_centers[d], card=d_card)[:2]
             levels = [env.dopamine[d], env.serotonin[d], env.norepinephrine[d], env.acetylcholine[d]]
             bar_w = 3 if ISO_COLLAPSE_ALL else 2
             max_h = 11 if ISO_COLLAPSE_ALL else 8
@@ -18456,8 +18702,9 @@ def draw_network_isometric(surface, neuron_health, activations, weights, env, bl
     cog_str = "ON" if ISO_SHOW_CARD_COG_DG and not ISO_COLLAPSE_ALL else "GHOST"
     cb_str = "ON" if ISO_SHOW_CARD_CB and not ISO_COLLAPSE_ALL else "GHOST"
     mid_str = "ON" if ISO_SHOW_CARD_MIDLINE and not ISO_COLLAPSE_ALL else "GHOST"
+    pfc_str = "ON" if ISO_SHOW_CARD_PFC_BG and not ISO_COLLAPSE_ALL else "GHOST"
     mb_mode_str = "MB-ONLY" if ISO_COLLAPSE_ALL else ("XRAY" if ISO_GHOST_MOTHERBOARD else "ON")
-    hud_text = f"[1]V_L:{vis_l_str} [2]V_R:{vis_r_str} [3]COG:{cog_str} [4]CB:{cb_str} [5]MID:{mid_str} [0/M]MB:{mb_mode_str} [Q/E]{ISO_ORBIT_ANGLE}° [I]Iso"
+    hud_text = f"[1]V_L:{vis_l_str} [2]V_R:{vis_r_str} [3]COG:{cog_str} [4]CB:{cb_str} [5]MID:{mid_str} [6]PFC:{pfc_str} [0/M]MB:{mb_mode_str} [Q/E]{ISO_ORBIT_ANGLE}° [I]Iso"
     hud_s = font_mono.render(hud_text, True, (180, 220, 250))
     surface.blit(hud_s, (hud_rect.centerx - hud_s.get_width() // 2, hud_rect.centery - hud_s.get_height() // 2))
 
@@ -18509,7 +18756,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     - Directional synaptic highways (intra-board and inter-board bus highways)
     - Hotkey toggling of individual cards ([1] VIS_L, [2] VIS_R, [3] COG_DG, [0] Motherboard Only)
     """
-    global ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_SHOW_CARD_CB, ISO_SHOW_CARD_MIDLINE, ISO_COLLAPSE_ALL
+    global ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_SHOW_CARD_CB, ISO_SHOW_CARD_MIDLINE, ISO_SHOW_CARD_PFC_BG, ISO_COLLAPSE_ALL
 
     f_mono_title = get_cached_font(11, bold=True, mono=True)
     f_mono_sub = get_cached_font(9, bold=False, mono=True)
@@ -18518,68 +18765,161 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     f_node_lbl = get_cached_font(10 if ISO_COLLAPSE_ALL else 8, bold=False, mono=True)
 
     has_midline_card = any(blueprint.get_node_card(n) == "CARD_MIDLINE" for n in range(blueprint.num_neurons))
-    mb_rect = pygame.Rect(25, 146, 850, 802) if ISO_COLLAPSE_ALL else (
-        pygame.Rect(455, 492, 420, 336) if not has_midline_card else pygame.Rect(345, 492, 370, 336)
-    )
-    mb_title = "[0] MOTHERBOARD (16x16) • BILATERAL CHASSIS (ZOOMED)" if ISO_COLLAPSE_ALL else "[0] MOTHERBOARD (16x16) • BILATERAL CHASSIS"
+    has_pfc_card = any(blueprint.get_node_card(n) == "CARD_PFC_BG" for n in range(blueprint.num_neurons))
+    use_7board = has_pfc_card and (not ISO_COLLAPSE_ALL)
 
-    board_configs = {
-        "CARD_VIS_L": {
-            "title": "[1] CARD_VIS_L (8x8x4) • RETINO-TECTAL",
-            "badge": "WEST BUS (16-PIN)",
-            "rect": pygame.Rect(25, 146, 420, 336),
-            "accent": (80, 210, 245),
-            "bus_label": "WEST SLOT BUS (PINS 0..15)",
-            "edge": "WEST",
-            "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_VIS_L
-        },
-        "CARD_VIS_R": {
-            "title": "[2] CARD_VIS_R (8x8x4) • RETINO-TECTAL",
-            "badge": "EAST BUS (16-PIN)",
-            "rect": pygame.Rect(455, 146, 420, 336),
-            "accent": (80, 210, 245),
-            "bus_label": "EAST SLOT BUS (PINS 0..15)",
-            "edge": "EAST",
-            "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_VIS_R
-        },
-        "CARD_COG_DG": {
-            "title": "[3] CARD_COG_DG (16x6x3) • HIPPOCAMPAL CORE",
-            "badge": "NORTH BUS (16-PIN)",
-            "rect": pygame.Rect(25, 492, 310 if has_midline_card else 420, 336),
-            "accent": (190, 130, 255),
-            "bus_label": "NORTH SLOT BUS (PINS 0..15)",
-            "edge": "NORTH",
-            "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_COG_DG
-        },
-        "MOTHERBOARD": {
-            "title": mb_title,
-            "badge": "BILATERAL 8L/8R (2X)" if ISO_COLLAPSE_ALL else "BILATERAL 8L/8R",
-            "rect": mb_rect,
-            "accent": (100, 255, 180),
-            "bus_label": "SLOT RECEPTACLES (N / W / E / S / VENTRAL)",
-            "edge": "MOTHERBOARD",
-            "active": True
-        },
-        "CARD_CB": {
-            "title": "[4] CARD_CB (16x4) • CEREBELLAR FORWARD MODEL",
-            "badge": "SOUTH BUS (16-PIN)",
-            "rect": pygame.Rect(25, 838, 850, 114),
-            "accent": (255, 140, 80),
-            "bus_label": "SOUTH SLOT BUS (PINS 0..15)",
-            "edge": "SOUTH",
-            "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_CB
+    # Dynamic 16-domain bilateral layout lookup for v12 CARD_COG_DG (zero overlap across 16x16)
+    cog_flat_coords = {}
+    if hasattr(blueprint, "named_domains") and "POS_HD_L" in blueprint.named_domains:
+        cog_row_bases = [
+            ("SUBICULUM", 0), ("CA1", 1), ("CA3", 3), ("MEC_GRID", 5),
+            ("POS_HD", 7), ("CORE3", 8), ("CORE2", 10), ("CORE1", 13),
+        ]
+        for prefix, r_base in cog_row_bases:
+            for suffix, c_base in (("_L", 0), ("_R", 8)):
+                for k, n_idx in enumerate(blueprint.named_domains.get(prefix + suffix, [])):
+                    cog_flat_coords[int(n_idx)] = (c_base + (k % 8), r_base + (k // 8))
+
+    if ISO_COLLAPSE_ALL:
+        mb_rect = pygame.Rect(25, 146, 850, 802)
+        mb_title = "[0] MOTHERBOARD (16x16) • BILATERAL CHASSIS (ZOOMED)"
+        board_configs = {
+            "CARD_VIS_L": {"title": "[1] CARD_VIS_L", "badge": "WEST BUS", "rect": pygame.Rect(25, 146, 420, 336), "accent": (80, 210, 245), "bus_label": "WEST SLOT BUS (PINS 0..15)", "edge": "WEST", "active": False},
+            "CARD_VIS_R": {"title": "[2] CARD_VIS_R", "badge": "EAST BUS", "rect": pygame.Rect(455, 146, 420, 336), "accent": (80, 210, 245), "bus_label": "EAST SLOT BUS (PINS 0..15)", "edge": "EAST", "active": False},
+            "CARD_COG_DG": {"title": "[3] CARD_COG_DG", "badge": "NORTH BUS", "rect": pygame.Rect(25, 492, 310, 336), "accent": (190, 130, 255), "bus_label": "NORTH SLOT BUS (PINS 0..15)", "edge": "NORTH", "active": False},
+            "MOTHERBOARD": {"title": mb_title, "badge": "BILATERAL 8L/8R (2X)", "rect": mb_rect, "accent": (100, 255, 180), "bus_label": "SLOT RECEPTACLES (N / W / E / S / DORSAL / VENTRAL)", "edge": "MOTHERBOARD", "active": True},
+            "CARD_CB": {"title": "[4] CARD_CB", "badge": "SOUTH BUS", "rect": pygame.Rect(25, 838, 850, 114), "accent": (255, 140, 80), "bus_label": "SOUTH SLOT BUS (PINS 0..15)", "edge": "SOUTH", "active": False},
         }
-    }
-    if has_midline_card:
-        board_configs["CARD_MIDLINE"] = {
-            "title": "[5] CARD_MIDLINE (5x16)",
-            "badge": "VENTRAL Z=-1",
-            "rect": pygame.Rect(725, 492, 150, 336),
-            "accent": (205, 150, 255),
-            "bus_label": "VENTRAL VIAS",
-            "edge": "VENTRAL",
-            "active": (not ISO_COLLAPSE_ALL) and ISO_SHOW_CARD_MIDLINE
+        if has_midline_card:
+            board_configs["CARD_MIDLINE"] = {"title": "[5] CARD_MIDLINE (5x16)", "badge": "VENTRAL Z=-1", "rect": pygame.Rect(725, 492, 150, 336), "accent": (205, 150, 255), "bus_label": "VENTRAL VIAS", "edge": "VENTRAL", "active": False}
+        if has_pfc_card:
+            board_configs["CARD_PFC_BG"] = {"title": "[6] CARD_PFC_BG (16x12)", "badge": "DORSAL Z=+1", "rect": pygame.Rect(25, 644, 850, 198), "accent": (110, 235, 210), "bus_label": "DORSAL THROUGH-BOARD VIAS (Z=+1)", "edge": "DORSAL", "active": False}
+    elif use_7board:
+        board_configs = {
+            "CARD_VIS_L": {
+                "title": "[1] CARD_VIS_L (8x8x4) • RETINO-TECTAL",
+                "badge": "WEST BUS (16-PIN)",
+                "rect": pygame.Rect(25, 142, 420, 238),
+                "accent": (80, 210, 245),
+                "bus_label": "WEST SLOT BUS (PINS 0..15)",
+                "edge": "WEST",
+                "active": ISO_SHOW_CARD_VIS_L,
+            },
+            "CARD_VIS_R": {
+                "title": "[2] CARD_VIS_R (8x8x4) • RETINO-TECTAL",
+                "badge": "EAST BUS (16-PIN)",
+                "rect": pygame.Rect(455, 142, 420, 238),
+                "accent": (80, 210, 245),
+                "bus_label": "EAST SLOT BUS (PINS 0..15)",
+                "edge": "EAST",
+                "active": ISO_SHOW_CARD_VIS_R,
+            },
+            "CARD_COG_DG": {
+                "title": "[3] CARD_COG_DG (16x7x3)",
+                "badge": "NORTH BUS",
+                "rect": pygame.Rect(25, 386, 312, 252),
+                "accent": (190, 130, 255),
+                "bus_label": "NORTH SLOT BUS (PINS 0..15)",
+                "edge": "NORTH",
+                "active": ISO_SHOW_CARD_COG_DG,
+            },
+            "MOTHERBOARD": {
+                "title": "[0] MOTHERBOARD (16x16) • BILATERAL",
+                "badge": "8L / 8R",
+                "rect": pygame.Rect(345, 386, 372, 252),
+                "accent": (100, 255, 180),
+                "bus_label": "SLOT RECEPTACLES (N / W / E / S / DORSAL / VENTRAL)",
+                "edge": "MOTHERBOARD",
+                "active": True,
+            },
+            "CARD_MIDLINE": {
+                "title": "[5] MIDLINE",
+                "badge": "5x16 Z=-1",
+                "rect": pygame.Rect(725, 386, 150, 252),
+                "accent": (205, 150, 255),
+                "bus_label": "VENTRAL VIAS",
+                "edge": "VENTRAL",
+                "active": ISO_SHOW_CARD_MIDLINE,
+            },
+            "CARD_PFC_BG": {
+                "title": "[6] CARD_PFC_BG (16x12) • DORSAL PFC / THALAMUS / BG / CTA / GRIP",
+                "badge": "DORSAL VIAS Z=+1",
+                "rect": pygame.Rect(25, 644, 850, 198),
+                "accent": (110, 235, 210),
+                "bus_label": "DORSAL THROUGH-BOARD VIAS (Z=+1)",
+                "edge": "DORSAL",
+                "active": ISO_SHOW_CARD_PFC_BG,
+            },
+            "CARD_CB": {
+                "title": "[4] CARD_CB (16x4) • CEREBELLAR FORWARD MODEL",
+                "badge": "SOUTH BUS (16-PIN)",
+                "rect": pygame.Rect(25, 848, 850, 104),
+                "accent": (255, 140, 80),
+                "bus_label": "SOUTH SLOT BUS (PINS 0..15)",
+                "edge": "SOUTH",
+                "active": ISO_SHOW_CARD_CB,
+            },
         }
+    else:
+        mb_rect = pygame.Rect(455, 492, 420, 336) if not has_midline_card else pygame.Rect(345, 492, 370, 336)
+        mb_title = "[0] MOTHERBOARD (16x16) • BILATERAL CHASSIS"
+        board_configs = {
+            "CARD_VIS_L": {
+                "title": "[1] CARD_VIS_L (8x8x4) • RETINO-TECTAL",
+                "badge": "WEST BUS (16-PIN)",
+                "rect": pygame.Rect(25, 146, 420, 336),
+                "accent": (80, 210, 245),
+                "bus_label": "WEST SLOT BUS (PINS 0..15)",
+                "edge": "WEST",
+                "active": ISO_SHOW_CARD_VIS_L,
+            },
+            "CARD_VIS_R": {
+                "title": "[2] CARD_VIS_R (8x8x4) • RETINO-TECTAL",
+                "badge": "EAST BUS (16-PIN)",
+                "rect": pygame.Rect(455, 146, 420, 336),
+                "accent": (80, 210, 245),
+                "bus_label": "EAST SLOT BUS (PINS 0..15)",
+                "edge": "EAST",
+                "active": ISO_SHOW_CARD_VIS_R,
+            },
+            "CARD_COG_DG": {
+                "title": "[3] CARD_COG_DG (16x6x3) • HIPPOCAMPAL CORE",
+                "badge": "NORTH BUS (16-PIN)",
+                "rect": pygame.Rect(25, 492, 310 if has_midline_card else 420, 336),
+                "accent": (190, 130, 255),
+                "bus_label": "NORTH SLOT BUS (PINS 0..15)",
+                "edge": "NORTH",
+                "active": ISO_SHOW_CARD_COG_DG,
+            },
+            "MOTHERBOARD": {
+                "title": mb_title,
+                "badge": "BILATERAL 8L/8R",
+                "rect": mb_rect,
+                "accent": (100, 255, 180),
+                "bus_label": "SLOT RECEPTACLES (N / W / E / S / VENTRAL)",
+                "edge": "MOTHERBOARD",
+                "active": True,
+            },
+            "CARD_CB": {
+                "title": "[4] CARD_CB (16x4) • CEREBELLAR FORWARD MODEL",
+                "badge": "SOUTH BUS (16-PIN)",
+                "rect": pygame.Rect(25, 838, 850, 114),
+                "accent": (255, 140, 80),
+                "bus_label": "SOUTH SLOT BUS (PINS 0..15)",
+                "edge": "SOUTH",
+                "active": ISO_SHOW_CARD_CB,
+            },
+        }
+        if has_midline_card:
+            board_configs["CARD_MIDLINE"] = {
+                "title": "[5] CARD_MIDLINE (5x16)",
+                "badge": "VENTRAL Z=-1",
+                "rect": pygame.Rect(725, 492, 150, 336),
+                "accent": (205, 150, 255),
+                "bus_label": "VENTRAL VIAS",
+                "edge": "VENTRAL",
+                "active": ISO_SHOW_CARD_MIDLINE,
+            }
 
     if ISO_COLLAPSE_ALL:
         step_x = 48.0
@@ -18587,6 +18927,12 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         grid_w = 15 * step_x
         off_x = (850 - grid_w) / 2.0
         off_y = 58.0
+    elif use_7board:
+        step_x = 22.0
+        step_y = 11.8
+        grid_w = 15 * step_x
+        off_x = (420 - grid_w) / 2.0
+        off_y = 31.0
     else:
         step_x = 22.0
         step_y = 18.0
@@ -18615,7 +18961,9 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             lc = (layer % 2) * 8 + (local % 8)
             lr = (layer // 2) * 8 + (local // 8)
         elif card == "CARD_COG_DG":
-            if n >= 672:
+            if n in cog_flat_coords:
+                lc, lr = cog_flat_coords[n]
+            elif n >= 672:
                 off = n - 672
                 lc = off % 16
                 lr = 5 + (off // 16)
@@ -18627,7 +18975,14 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
                 off = n - 512
                 lc = off % 16
                 lr = 11 + (off // 16)
-            if has_midline_card and not ISO_COLLAPSE_ALL:
+            if use_7board:
+                c_sx = 18.0
+                c_sy = 12.6
+                c_ox = (bw - 15 * c_sx) / 2.0
+                c_oy = 31.0
+                node_screen_pos[n] = (int(bx + c_ox + lc * c_sx), int(by + c_oy + lr * c_sy))
+                continue
+            elif has_midline_card and not ISO_COLLAPSE_ALL:
                 c_sx = 18.0
                 c_ox = (bw - 15 * c_sx) / 2.0
                 node_screen_pos[n] = (int(bx + c_ox + lc * c_sx), int(by + off_y + lr * step_y))
@@ -18637,9 +18992,9 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             lc = off % 16
             lr = off // 16
             cb_step_x = 48.0
-            cb_step_y = 18.0
+            cb_step_y = 16.5 if use_7board else 18.0
             cb_off_x = (850 - 15 * cb_step_x) / 2.0
-            cb_off_y = 30.0
+            cb_off_y = 32.0 if use_7board else 30.0
             sx = bx + cb_off_x + lc * cb_step_x
             sy = by + cb_off_y + lr * cb_step_y
             node_screen_pos[n] = (int(sx), int(sy))
@@ -18649,20 +19004,32 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             lc = off % 5
             lr = off // 5
             m_sx = 25.0
+            m_sy = 12.6 if use_7board else step_y
+            m_oy = 31.0 if use_7board else off_y
             m_ox = (bw - 4 * m_sx) / 2.0
-            node_screen_pos[n] = (int(bx + m_ox + lc * m_sx), int(by + off_y + lr * step_y))
+            node_screen_pos[n] = (int(bx + m_ox + lc * m_sx), int(by + m_oy + lr * m_sy))
             continue
         elif card == "CARD_PFC_BG":
-            off = n - 1168
-            lc = off % 16
-            lr = off // 16
-            node_screen_pos[n] = (int(bx + 20 + lc * 22.0), int(by + off_y + lr * 14.0))
+            lc = int(round(float(blueprint.node_coords_3d[n, 0])))
+            lr = int(round(float(blueprint.node_coords_3d[n, 1])))
+            pfc_sx = 48.0
+            pfc_sy = 12.2
+            pfc_ox = (bw - 15 * pfc_sx) / 2.0
+            pfc_oy = 32.0
+            node_screen_pos[n] = (int(bx + pfc_ox + lc * pfc_sx), int(by + pfc_oy + lr * pfc_sy))
             continue
         else:
             off = n - 768
             lc = off % 16
             lr = off // 16
-            if has_midline_card and not ISO_COLLAPSE_ALL:
+            if use_7board:
+                m_sx = 21.0
+                m_sy = 12.6
+                m_ox = (bw - 15 * m_sx) / 2.0
+                m_oy = 31.0
+                node_screen_pos[n] = (int(bx + m_ox + lc * m_sx), int(by + m_oy + lr * m_sy))
+                continue
+            elif has_midline_card and not ISO_COLLAPSE_ALL:
                 m_sx = 21.0
                 m_ox = (bw - 15 * m_sx) / 2.0
                 node_screen_pos[n] = (int(bx + m_ox + lc * m_sx), int(by + off_y + lr * step_y))
@@ -18673,7 +19040,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         node_screen_pos[n] = (int(sx), int(sy))
 
     # 1. Forensic Top Ribbon HUD
-    hud_rect = pygame.Rect(20, 116, surface.get_width() - 40, 26)
+    hud_rect = pygame.Rect(20, 114 if use_7board else 116, surface.get_width() - 40, 24 if use_7board else 26)
     pygame.draw.rect(surface, (20, 26, 36), hud_rect, border_radius=5)
     pygame.draw.rect(surface, (45, 60, 80), hud_rect, width=1, border_radius=5)
 
@@ -18682,8 +19049,13 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     cog_str = "ON" if board_configs["CARD_COG_DG"]["active"] else "GHOST"
     cb_str = "ON" if board_configs.get("CARD_CB", {}).get("active", False) else "GHOST"
     mid_str = "ON" if board_configs.get("CARD_MIDLINE", {}).get("active", False) else "GHOST"
+    pfc_str = "ON" if board_configs.get("CARD_PFC_BG", {}).get("active", False) else "GHOST"
     mb_str = "ZOOMED" if ISO_COLLAPSE_ALL else "ON"
-    hud_text = f"[1]VIS_L:{vis_l_str} [2]VIS_R:{vis_r_str} [3]COG:{cog_str} [4]CB:{cb_str} [5]MID:{mid_str} [0]MB:{mb_str} [I]Flat"
+    hud_text = (
+        f"[1]VIS_L:{vis_l_str} [2]VIS_R:{vis_r_str} [3]COG:{cog_str} [4]CB:{cb_str} [5]MID:{mid_str} [6]PFC:{pfc_str} [0]MB:{mb_str} [I]Flat"
+        if has_pfc_card
+        else f"[1]VIS_L:{vis_l_str} [2]VIS_R:{vis_r_str} [3]COG:{cog_str} [4]CB:{cb_str} [5]MID:{mid_str} [0]MB:{mb_str} [I]Flat"
+    )
     hud_surf = f_mono_title.render(hud_text, True, (190, 225, 255))
     surface.blit(hud_surf, (hud_rect.centerx - hud_surf.get_width() // 2, hud_rect.centery - hud_surf.get_height() // 2))
 
@@ -18698,71 +19070,82 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
             pygame.draw.rect(surface, (16, 22, 30), rect, border_radius=8)
             pygame.draw.rect(surface, (40, 56, 76), rect, width=1, border_radius=8)
 
-            hdr_rect = pygame.Rect(rect.x, rect.y, rect.width, 26)
+            hdr_rect = pygame.Rect(rect.x, rect.y, rect.width, 25 if use_7board else 26)
             pygame.draw.rect(surface, (24, 33, 46), hdr_rect, border_top_left_radius=8, border_top_right_radius=8)
             pygame.draw.rect(surface, (45, 65, 90), hdr_rect, width=1, border_top_left_radius=8, border_top_right_radius=8)
 
             t_surf = f_mono_title.render(b_info["title"], True, b_info["accent"])
-            surface.blit(t_surf, (rect.x + 12, rect.y + 6))
+            surface.blit(t_surf, (rect.x + 10, rect.y + 6))
 
             b_surf = f_mono_sub.render(b_info["badge"], True, (140, 175, 215))
-            surface.blit(b_surf, (rect.right - b_surf.get_width() - 12, rect.y + 7))
+            surface.blit(b_surf, (rect.right - b_surf.get_width() - 10, rect.y + 7))
+
+            # Subtle vertical midline fissure guides on bilateral boards
+            if b_name in ("CARD_COG_DG", "MOTHERBOARD", "CARD_PFC_BG"):
+                mx = rect.centerx
+                pygame.draw.line(surface, (58, 76, 102), (mx, rect.y + 28), (mx, rect.bottom - 20), 1)
 
             # 16-Pin Connector bus (scaled cleanly to each card's own rect)
             if b_name == "CARD_MIDLINE":
-                py = rect.bottom - 24
-                pygame.draw.rect(surface, (28, 22, 42), (rect.x + 8, py - 2, rect.width - 16, 20), border_radius=4)
-                pygame.draw.rect(surface, (140, 100, 215), (rect.x + 8, py - 2, rect.width - 16, 20), width=1, border_radius=4)
+                py = rect.bottom - 20 if use_7board else rect.bottom - 24
+                pygame.draw.rect(surface, (28, 22, 42), (rect.x + 8, py - 2, rect.width - 16, 18 if use_7board else 20), border_radius=4)
+                pygame.draw.rect(surface, (140, 100, 215), (rect.x + 8, py - 2, rect.width - 16, 18 if use_7board else 20), width=1, border_radius=4)
                 bus_s = f_mono_pin.render("▲ VENTRAL VIAS (Z=-1)", True, (205, 165, 255))
-                surface.blit(bus_s, (rect.centerx - bus_s.get_width() // 2, py + 3))
+                surface.blit(bus_s, (rect.centerx - bus_s.get_width() // 2, py + 2))
+            elif b_name == "CARD_PFC_BG":
+                py = rect.bottom - 20
+                pygame.draw.rect(surface, (18, 38, 36), (rect.x + 10, py - 2, rect.width - 20, 18), border_radius=4)
+                pygame.draw.rect(surface, (85, 200, 180), (rect.x + 10, py - 2, rect.width - 20, 18), width=1, border_radius=4)
+                bus_s = f_mono_pin.render("▼ DORSAL THROUGH-BOARD VIAS (Z=+1)", True, (130, 235, 215))
+                surface.blit(bus_s, (rect.centerx - bus_s.get_width() // 2, py + 2))
             elif b_name == "CARD_CB":
-                pass  # Compact 114px cerebellar strip already houses its 4 laminar rows cleanly
+                pass  # Compact cerebellar strip already houses its 4 laminar rows cleanly
             elif b_name != "MOTHERBOARD":
-                py = rect.bottom - 26
+                py = rect.bottom - 21 if use_7board else rect.bottom - 26
                 c_sx = (rect.width - 40) / 15.0
                 c_ox = 20.0
-                pygame.draw.rect(surface, (22, 28, 38), (rect.x + 10, py - 4, rect.width - 20, 24), border_radius=4)
-                pygame.draw.rect(surface, (50, 65, 85), (rect.x + 10, py - 4, rect.width - 20, 24), width=1, border_radius=4)
-                for p in range(16):
-                    px = rect.x + c_ox + p * c_sx
-                    pygame.draw.rect(surface, (230, 185, 55), (px - 3, py, 6, 7), border_radius=2)
-                bus_s = f_mono_pin.render(f"▼ {b_info['bus_label']}", True, (215, 180, 80))
-                surface.blit(bus_s, (rect.centerx - bus_s.get_width() // 2, py + 9))
+                if not use_7board:
+                    pygame.draw.rect(surface, (22, 28, 38), (rect.x + 10, py - 4, rect.width - 20, 24), border_radius=4)
+                    pygame.draw.rect(surface, (50, 65, 85), (rect.x + 10, py - 4, rect.width - 20, 24), width=1, border_radius=4)
+                    for p in range(16):
+                        px = rect.x + c_ox + p * c_sx
+                        pygame.draw.rect(surface, (230, 185, 55), (px - 3, py, 6, 7), border_radius=2)
+                    bus_s = f_mono_pin.render(f"▼ {b_info['bus_label']}", True, (215, 180, 80))
+                    surface.blit(bus_s, (rect.centerx - bus_s.get_width() // 2, py + 9))
+                else:
+                    for p in range(16):
+                        px = rect.x + c_ox + p * c_sx
+                        pygame.draw.rect(surface, (230, 185, 55), (px - 2, py, 5, 4), border_radius=1)
+                    bus_s = f_mono_pin.render(f"▼ {b_info['bus_label']}", True, (215, 180, 80))
+                    surface.blit(bus_s, (rect.centerx - bus_s.get_width() // 2, py + 6))
             else:
                 mb_sx = (rect.width - 44) / 15.0
                 mb_ox = 22.0
-                ny = rect.y + 28
+                ny = rect.y + 26
                 for p in range(16):
                     px = rect.x + mb_ox + p * mb_sx
-                    pygame.draw.rect(surface, (190, 140, 255), (px - 3, ny, 6, 4), border_radius=1)
-                wx = rect.x + 10
-                for p in range(16):
-                    py = rect.y + off_y + p * step_y
-                    pygame.draw.rect(surface, (80, 210, 245), (wx, py - 3, 4, 7), border_radius=1)
-                ex = rect.right - 14
-                for p in range(16):
-                    py = rect.y + off_y + p * step_y
-                    pygame.draw.rect(surface, (80, 210, 245), (ex, py - 3, 4, 7), border_radius=1)
-
-                mb_bus_s = f_mono_pin.render("N(COG) | W/E(VIS) | S(CB) | ▼ VENTRAL(MID)", True, (130, 215, 180))
-                surface.blit(mb_bus_s, (rect.centerx - mb_bus_s.get_width() // 2, rect.bottom - 16))
+                    pygame.draw.rect(surface, (190, 140, 255), (px - 2, ny, 4, 3), border_radius=1)
+                mb_bus_lbl = "N(COG) W/E(VIS) S(CB) ▲PFC ▼MID" if has_pfc_card else "N(COG) | W/E(VIS) | S(CB) | ▼ VENTRAL(MID)"
+                mb_bus_s = f_mono_pin.render(mb_bus_lbl, True, (130, 215, 180))
+                surface.blit(mb_bus_s, (rect.centerx - mb_bus_s.get_width() // 2, rect.bottom - 14))
         else:
             # Ghost Slot / Unseated card chassis
             pygame.draw.rect(surface, (18, 20, 24), rect, border_radius=8)
             pygame.draw.rect(surface, (140, 105, 45), rect, width=1, border_radius=8)
 
-            hdr_rect = pygame.Rect(rect.x, rect.y, rect.width, 26)
+            hdr_rect = pygame.Rect(rect.x, rect.y, rect.width, 25 if use_7board else 26)
             pygame.draw.rect(surface, (28, 24, 18), hdr_rect, border_top_left_radius=8, border_top_right_radius=8)
-            t_surf = f_mono_title.render(f"{b_info['title'].split('•')[0]}• UNSEATED (GHOST SLOT)", True, (245, 195, 75))
-            surface.blit(t_surf, (rect.x + 12, rect.y + 6))
+            t_surf = f_mono_title.render(f"{b_info['title'].split('•')[0]}• UNSEATED", True, (245, 195, 75))
+            surface.blit(t_surf, (rect.x + 10, rect.y + 6))
 
-            badge_r = pygame.Rect(rect.centerx - 140, rect.centery - 25, 280, 50)
+            bw_badge = min(280, rect.width - 16)
+            badge_r = pygame.Rect(rect.centerx - bw_badge // 2, rect.centery - 22, bw_badge, 44)
             pygame.draw.rect(surface, (25, 22, 18), badge_r, border_radius=6)
             pygame.draw.rect(surface, (215, 175, 60), badge_r, width=1, border_radius=6)
-            g_s1 = f_mono_title.render("CARD UNSEATED / EMPTY SLOT", True, (245, 205, 80))
-            g_s2 = f_mono_sub.render("Press hotkey to seat card into slot bus", True, (200, 180, 140))
-            surface.blit(g_s1, (badge_r.centerx - g_s1.get_width() // 2, badge_r.y + 10))
-            surface.blit(g_s2, (badge_r.centerx - g_s2.get_width() // 2, badge_r.y + 28))
+            g_s1 = f_mono_title.render("UNSEATED" if bw_badge < 180 else "CARD UNSEATED / EMPTY SLOT", True, (245, 205, 80))
+            g_s2 = f_mono_sub.render("Press hotkey to seat" if bw_badge < 180 else "Press hotkey to seat card into slot bus", True, (200, 180, 140))
+            surface.blit(g_s1, (badge_r.centerx - g_s1.get_width() // 2, badge_r.y + 8))
+            surface.blit(g_s2, (badge_r.centerx - g_s2.get_width() // 2, badge_r.y + 24))
 
     # 3. Astrocyte Domain Backdrops
     named_domains = blueprint.raw_json.get("astrocyte_domains", {}) if hasattr(blueprint, "raw_json") else {}
@@ -18784,8 +19167,8 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         cy = (min_y + max_y) // 2
         domain_centers[d_idx] = (cx, cy)
 
-        pad_x = 18 if ISO_COLLAPSE_ALL else 9
-        pad_y = 16 if ISO_COLLAPSE_ALL else 8
+        pad_x = 18 if ISO_COLLAPSE_ALL else (7 if use_7board else 9)
+        pad_y = 16 if ISO_COLLAPSE_ALL else (5 if use_7board else 8)
         rect = pygame.Rect(min_x - pad_x, min_y - pad_y, (max_x - min_x) + pad_x * 2, (max_y - min_y) + pad_y * 2)
         domain_rects[d_idx] = rect
 
@@ -18825,17 +19208,20 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
                             pts_2d = [(r1.centerx, r1.centery), (r1.centerx, r2.centery), (r2.centerx, r2.centery)]
 
                     is_open = is_cx43_bridge_open(env, blueprint, d1, d2)
+                    c1_f = blueprint.get_node_card(blueprint.astrocyte_domains[d1][0]) if blueprint.astrocyte_domains[d1] else ""
+                    c2_f = blueprint.get_node_card(blueprint.astrocyte_domains[d2][0]) if blueprint.astrocyte_domains[d2] else ""
+                    is_compact_f = use_7board and (c1_f in ("CARD_COG_DG", "CARD_CB", "CARD_PFC_BG") or c2_f in ("CARD_COG_DG", "CARD_CB", "CARD_PFC_BG"))
 
                     if is_open:
                         if env is not None and hasattr(env, 'vlpo_state') and env.vlpo_state[0] > 0:
                             gj_col = (100, 200, 255)
-                            gj_w = 15
+                            gj_w = 5 if is_compact_f else 15
                         else:
                             gj_col = (130, 135, 155)
-                            gj_w = 10
+                            gj_w = 3 if is_compact_f else 10
                     else:
                         gj_col = (255, 50, 50)
-                        gj_w = 5
+                        gj_w = 2 if is_compact_f else 5
 
                     cap_r = max(gj_w // 2, 2)
                     if len(pts_2d) == 2:
@@ -18858,7 +19244,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
         surface.blit(tag_s, (rect.x + 6, rect.y + 3))
 
     # 5. Neuron Nodes & Calcium Halos
-    node_rad = 8 if ISO_COLLAPSE_ALL else 5
+    node_rad = 8 if ISO_COLLAPSE_ALL else (4 if use_7board else 5)
     tactile_nodes = getattr(blueprint, 'tactile_sensor_nodes', np.array([getattr(blueprint, 'idx_touch_l', -1), getattr(blueprint, 'idx_touch_r', -1)]))
     idx_bla_set_f = {n for n in (getattr(blueprint, 'idx_amygdala_bla', -1), getattr(blueprint, 'idx_amygdala_bla_r', -1)) if n >= 0}
     idx_cea_set_f = {n for n in (getattr(blueprint, 'idx_amygdala_cea', -1), getattr(blueprint, 'idx_amygdala_cea_r', -1)) if n >= 0}
@@ -19013,7 +19399,7 @@ def draw_network_multiboard_flat(surface, neuron_health, activations, weights, e
     leg_text = (
         f"MOTHERBOARD ZOOMED (16x16) | [0] Restore {num_boards}-Board | [I] 3D Iso | WM:Wht/Rose | RC:Amber | Gold:2-AG"
         if ISO_COLLAPSE_ALL
-        else f"{num_boards} BOARDS | [I] 3D Iso | [1-5] Toggle Cards | [0] Zoom MB | WM:Wht(Exc)/Rose(Inh) | RC:Amber | Gold:2-AG"
+        else f"{num_boards} BOARDS | [I] 3D Iso | [1-{num_boards - 1}] Toggle Cards | [0] Zoom MB | WM:Wht(Exc)/Rose(Inh) | RC:Amber | Gold:2-AG"
     )
     leg_surf = f_mono_sub.render(leg_text, True, (160, 190, 215))
     surface.blit(leg_surf, (leg_rect.centerx - leg_surf.get_width() // 2, leg_rect.centery - leg_surf.get_height() // 2))
@@ -19872,7 +20258,7 @@ def run_shm_monitor(client_id, blueprint, env_blueprint, screen, sim_surface, da
 
 
 def run_main_visualizer():
-    global SHOW_VISION_HEATMAP, SHOW_ISOMETRIC, ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_SHOW_CARD_CB, ISO_SHOW_CARD_MIDLINE, ISO_GHOST_MOTHERBOARD, ISO_COLLAPSE_ALL, ISO_ORBIT_ANGLE, env, initial_dna
+    global SHOW_VISION_HEATMAP, SHOW_ISOMETRIC, ISO_SHOW_CARD_VIS_L, ISO_SHOW_CARD_VIS_R, ISO_SHOW_CARD_COG_DG, ISO_SHOW_CARD_CB, ISO_SHOW_CARD_MIDLINE, ISO_SHOW_CARD_PFC_BG, ISO_GHOST_MOTHERBOARD, ISO_COLLAPSE_ALL, ISO_ORBIT_ANGLE, env, initial_dna
     SHOW_THREE_PANEL = getattr(args, 'three_panel', False) if args is not None else False
     cpg_wave_history = [0.0] * 60
     fast_mode = False
@@ -19948,6 +20334,9 @@ def run_main_visualizer():
                 elif event.key == pygame.K_5:
                     ISO_SHOW_CARD_MIDLINE = not ISO_SHOW_CARD_MIDLINE
                     print(f"🃏 CARD_MIDLINE (Ventral) Toggled -> {'ON' if ISO_SHOW_CARD_MIDLINE else 'OFF (Ghost Vias)'}")
+                elif event.key == pygame.K_6:
+                    ISO_SHOW_CARD_PFC_BG = not ISO_SHOW_CARD_PFC_BG
+                    print(f"🃏 CARD_PFC_BG (Dorsal Mezzanine) Toggled -> {'ON' if ISO_SHOW_CARD_PFC_BG else 'OFF (Ghost Vias)'}")
                 elif event.key == pygame.K_m:
                     ISO_GHOST_MOTHERBOARD = not ISO_GHOST_MOTHERBOARD
                     print(f"🔎 Motherboard X-Ray Mode -> {'ON (Translucent)' if ISO_GHOST_MOTHERBOARD else 'OFF (Standard)'}")
@@ -20677,6 +21066,7 @@ def save_wrapper(state):
         dethrone_streak=state.get('dethrone_streak', 0),
         last_benchmark_gen=state.get('last_benchmark_gen', 0),
         hof_archive=state.get('hof_archive'),
+        vault_node_id=state.get('vault_node_id'),
     )
     if state.get('event_op') in ('val_init', 'val_periodic'):
         return
@@ -21185,6 +21575,108 @@ class UniversalEvolutionEngine:
             return f"I{idx}:WASTE"
         suffix = role.split('_', 1)[1].upper() if '_' in role else role.upper()
         return f"I{idx}:BR_{suffix}"
+
+    @staticmethod
+    def _extract_existing_dot_nids(dot_nodes):
+        nids = []
+        nid_re = re.compile(r'^\s*"([^"]+)"')
+        for line in (dot_nodes or []):
+            m = nid_re.match(line)
+            if m:
+                nids.append(m.group(1))
+        return nids
+
+    @classmethod
+    def _origin_label_from_nid(cls, src_nid, islands=None):
+        if not src_nid:
+            return "Vault"
+        m_isl = re.search(r'(?:^i|_i)(\d+)_', str(src_nid))
+        if m_isl and isinstance(islands, list):
+            idx = int(m_isl.group(1))
+            for isl in islands:
+                if int(isl.get('id', -1)) == idx:
+                    return cls._island_tag(isl)
+            return f"I{idx}"
+        if m_isl:
+            return f"I{m_isl.group(1)}"
+        if str(src_nid).startswith("elite_"):
+            return "I0:ELITE"
+        if str(src_nid).startswith("waste_"):
+            return "WASTE"
+        return "Vault"
+
+    def _resolve_vault_node_id(
+        self, absolute_best_dna, absolute_ceiling_score,
+        islands, hof_archive, dot_nodes, current_node_id,
+        tracked_vault_nid=None,
+    ):
+        existing = set(self._extract_existing_dot_nids(dot_nodes))
+        if tracked_vault_nid and str(tracked_vault_nid) in existing:
+            return str(tracked_vault_nid)
+
+        if isinstance(absolute_best_dna, np.ndarray):
+            for entry in reversed(hof_archive or []):
+                e_nid = str(entry.get('node_id', ''))
+                e_dna = entry.get('dna', None)
+                if e_nid in existing and isinstance(e_dna, np.ndarray) and np.array_equal(e_dna, absolute_best_dna):
+                    return e_nid
+            for isl in (islands or []):
+                i_nid = str(isl.get('node_id', ''))
+                if i_nid in existing:
+                    if isinstance(isl.get('dna'), np.ndarray) and np.array_equal(isl['dna'], absolute_best_dna):
+                        return i_nid
+                    if isinstance(isl.get('anchor_dna'), np.ndarray) and np.array_equal(isl['anchor_dna'], absolute_best_dna):
+                        return i_nid
+                for se in reversed(isl.get('ancestry_stack') or []):
+                    if len(se) >= 2 and str(se[1]) in existing and isinstance(se[0], np.ndarray) and np.array_equal(se[0], absolute_best_dna):
+                        return str(se[1])
+
+        nid_re = re.compile(r'^\s*"([^"]+)"')
+        score_re = re.compile(r'Score (\d+)')
+        ceil_int = int(absolute_ceiling_score or 0)
+        latest_peak_nid = None
+        for line in reversed(dot_nodes or []):
+            m = nid_re.match(line)
+            if not m:
+                continue
+            nid = m.group(1)
+            if nid.startswith("hero_"):
+                continue
+            is_vault_milestone = ("PEAK " in line) or ("peripheries=2" in line) or nid.startswith("doom_winner_")
+            if is_vault_milestone:
+                if latest_peak_nid is None:
+                    latest_peak_nid = nid
+                m_sc = score_re.search(line)
+                if ceil_int > 0 and m_sc and int(m_sc.group(1)) == ceil_int:
+                    return nid
+        if latest_peak_nid is not None:
+            return latest_peak_nid
+
+        if islands and str(islands[0].get('node_id', '')) in existing:
+            return str(islands[0]['node_id'])
+        if current_node_id and str(current_node_id) in existing:
+            return str(current_node_id)
+        return None
+
+    def _emit_heroic_winner_dot(
+        self, generation, absolute_ceiling_score, src_nid,
+        dot_nodes, dot_edges, islands=None,
+    ):
+        existing = self._extract_existing_dot_nids(dot_nodes)
+        for nid in existing:
+            if nid.startswith("hero_"):
+                return nid
+        hero_nid = f"hero_{int(generation)}"
+        origin_lbl = self._origin_label_from_nid(src_nid, islands=islands)
+        hurdle_str = f"\\n(Hero Hurdle {int(self.hero_threshold)})" if self.hero_threshold else ""
+        dot_nodes.append(
+            f'"{hero_nid}" [shape=doubleoctagon, label="HEROIC WINNER\\nVault Champion ({origin_lbl})\\nGen {int(generation)} | Score {int(absolute_ceiling_score or 0)}{hurdle_str}", fillcolor="gold", fontcolor="black", color="darkgoldenrod4", peripheries=2, penwidth=3.0];'
+        )
+        if src_nid and str(src_nid) in set(existing):
+            dot_edges.append(
+                f'"{src_nid}" -> "{hero_nid}" [label="HEROIC WINNER", style=bold, color="darkgoldenrod4", fontcolor="darkgoldenrod4", penwidth=2.8];'
+            )
+        return hero_nid
 
     def _init_or_restore_islands(
         self, state, generation, best_dna, absolute_best_dna, absolute_ceiling_score,
@@ -21762,6 +22254,10 @@ class UniversalEvolutionEngine:
                     force_vault_overwrite=vault_broken,
                     event_island=island,
                     event_op=("vault_break" if vault_broken else winner_tag),
+                    vault_dna=absolute_best_dna,
+                    ceiling_score=absolute_ceiling_score,
+                    doom_val=doom_counter,
+                    vault_nid=(island['node_id'] if vault_broken else None),
                 )
                 island['lineage_total'], island['lineage_count'] = 0.0, 0
         else:
@@ -21844,6 +22340,10 @@ class UniversalEvolutionEngine:
                                 force_vault_overwrite=True,
                                 event_island=island,
                                 event_op="vault_break",
+                                vault_dna=absolute_best_dna,
+                                ceiling_score=absolute_ceiling_score,
+                                doom_val=doom_counter,
+                                vault_nid=island['node_id'],
                             )
                 elif anc0_mean > 0.0 and cur_mean < (0.88 * anc0_mean) and a_t < -2.0:
                     reseeded = self._call_mutate(ref_i0_anc, scale="standard", supports_scale=mutate_supports_scale)
@@ -21916,8 +22416,23 @@ class UniversalEvolutionEngine:
             _isl.setdefault('peak_target_since_rollback', int(_isl.get('local_target_score', 0)))
             _isl.setdefault('drift_steps_since_anchor', 0)
         vault_ref_est = [int(absolute_ceiling_score or 0)]
+        vault_node_id = [
+            self._resolve_vault_node_id(
+                absolute_best_dna, absolute_ceiling_score,
+                islands, hof_archive, dot_nodes, current_node_id,
+                tracked_vault_nid=state.get('vault_node_id'),
+            )
+        ]
 
-        def persist_island_state(batch_best=None, force_vault_overwrite=False, event_island=None, event_op=None):
+        def persist_island_state(
+            batch_best=None, force_vault_overwrite=False, event_island=None, event_op=None,
+            vault_dna=None, ceiling_score=None, doom_val=None, vault_nid=None,
+        ):
+            if vault_nid is not None:
+                vault_node_id[0] = str(vault_nid)
+            eff_vault_dna = vault_dna if vault_dna is not None else absolute_best_dna
+            eff_ceiling = ceiling_score if ceiling_score is not None else absolute_ceiling_score
+            eff_doom = doom_val if doom_val is not None else doom_counter
             elite = islands[0]
             ev_isl = event_island if event_island is not None else elite
             ev_avg = int(ev_isl['lineage_total'] / ev_isl['lineage_count']) if ev_isl['lineage_count'] > 0 else 0
@@ -21933,9 +22448,9 @@ class UniversalEvolutionEngine:
                 'best_dna': elite['dna'],
                 'lineage_total': elite['lineage_total'],
                 'lineage_count': elite['lineage_count'],
-                'absolute_best_dna': absolute_best_dna,
-                'absolute_ceiling_score': absolute_ceiling_score,
-                'doom_counter': doom_counter,
+                'absolute_best_dna': eff_vault_dna,
+                'absolute_ceiling_score': eff_ceiling,
+                'doom_counter': eff_doom,
                 'rollback_count': elite['rollback_count'],
                 'lineage_age': elite['age'],
                 'islands': islands,
@@ -21948,6 +22463,7 @@ class UniversalEvolutionEngine:
                 'event_lineage_avg': ev_avg,
                 'event_op': str(event_op or 'save'),
                 'hof_archive': hof_archive,
+                'vault_node_id': vault_node_id[0],
             }
             if batch_best is not None:
                 payload['batch_best_score'] = batch_best
@@ -22101,6 +22617,8 @@ class UniversalEvolutionEngine:
                             node_color = "lightgreen"
                         elif isl['role'] == 'branch_a':
                             node_color = "lightskyblue"
+                        elif isl['role'] == 'wasteland':
+                            node_color = "plum"
                         else:
                             node_color = "khaki"
                         dot_nodes.append(
@@ -22118,6 +22636,8 @@ class UniversalEvolutionEngine:
                                 f'"{mate_node}" -> "{new_node_id}" [label="sex", style=dashed, color="dodgerblue3", fontcolor="dodgerblue3", penwidth=1.8, constraint=false];'
                             )
                     isl['node_id'] = new_node_id
+                    if vault_ev:
+                        vault_node_id[0] = new_node_id
 
                     istack = isl['ancestry_stack']
                     last_milestone_target = istack[-1][3] if len(istack) > 0 else None
@@ -22483,6 +23003,8 @@ class UniversalEvolutionEngine:
                                     f'"{best_child_mate_node}" -> "{w_node_id}" [label="sex", style=dashed, color="dodgerblue3", fontcolor="dodgerblue3", penwidth=1.8, constraint=false];'
                                 )
                             island['node_id'] = w_node_id
+                            if vault_event:
+                                vault_node_id[0] = w_node_id
 
                         print(
                             f"Gen {generation} [{tag}] | ☢️ STEPPING STONE ({best_child_tag}): "
@@ -23246,8 +23768,20 @@ class UniversalEvolutionEngine:
                 # =========================================================
                 if doom_counter > self.max_doom_patience:
                     if self.hero_threshold and absolute_ceiling_score >= self.hero_threshold:
+                        hero_src_nid = self._resolve_vault_node_id(
+                            absolute_best_dna, absolute_ceiling_score,
+                            islands, hof_archive, dot_nodes, current_node_id,
+                            tracked_vault_nid=vault_node_id[0],
+                        )
+                        self._emit_heroic_winner_dot(
+                            generation, absolute_ceiling_score, hero_src_nid,
+                            dot_nodes, dot_edges, islands=islands,
+                        )
                         print("\n🌟 HERO INSTANTIATED! Saving final state and gracefully powering down cluster...")
-                        persist_island_state()
+                        persist_island_state(
+                            batch_best=int(absolute_ceiling_score),
+                            event_op="hero_winner",
+                        )
                         pool.shutdown(wait=False, cancel_futures=True)
                         sys.exit(0)
 
@@ -23436,6 +23970,8 @@ class UniversalEvolutionEngine:
                         f'"{doom_node_id}" -> "{winner_anchor_id}" [label="winner -> I0", style=bold, color="indigo", fontcolor="indigo", penwidth=2.2];'
                     )
                     elite['node_id'] = winner_anchor_id
+                    if vault_replaced or winner_cid == -1:
+                        vault_node_id[0] = winner_anchor_id
                     elite['ancestry_stack'].clear()
                     elite['ancestry_stack'].append((
                         elite['dna'].copy(), winner_anchor_id, 0.0, int(recalibrated_target), int(recalibrated_target), 0
@@ -23601,6 +24137,11 @@ class UniversalEvolutionEngine:
                                             absolute_best_dna = best_cand_isl['dna'].copy()
                                             absolute_ceiling_score = int(new_r_ceil)
                                             vault_rescued = True
+                                            prev_r_avg = best_cand_isl['lineage_total'] / best_cand_isl['lineage_count'] if best_cand_isl['lineage_count'] > 0 else 0.0
+                                            _emit_core_milestone_dot(
+                                                best_cand_isl, int(r_info_2['cand_tm']), "vault_rescue", None,
+                                                True, False, 0.0, prev_r_avg
+                                            )
                                             self._update_hof_archive(hof_archive, absolute_best_dna, best_cand_isl['node_id'], int(r_info_2['cand_tm']), generation)
                                             print(
                                                 f"Gen {generation} | 🚑 [VAULT RESCUE 2-STAGE] Promoted [{self._island_tag(best_cand_isl)}] into Vault! "
@@ -23612,6 +24153,11 @@ class UniversalEvolutionEngine:
                                         absolute_ceiling_score = max(int(round(old_ceil * 0.97)), int(g_tms[1])) if old_ceil > 0 else int(g_tms[1])
                                         vault_ref_est[0] = int(g_tms[1])
                                         vault_rescued = True
+                                        prev_r_avg = best_cand_isl['lineage_total'] / best_cand_isl['lineage_count'] if best_cand_isl['lineage_count'] > 0 else 0.0
+                                        _emit_core_milestone_dot(
+                                            best_cand_isl, int(g_tms[1]), "vault_rescue", None,
+                                            True, False, 0.0, prev_r_avg
+                                        )
                                         self._update_hof_archive(hof_archive, absolute_best_dna, best_cand_isl['node_id'], int(g_tms[1]), generation)
                                         panel_lbl = f"Guard-{len(rescue_seeds)}" if self.vault_guard_seeds is not None else f"Fresh-{len(rescue_seeds)}"
                                         print(
@@ -24280,8 +24826,17 @@ class UniversalEvolutionEngine:
                     # EVENT A: LINEAGE DOOMED
                     if doom_counter > self.max_doom_patience:       
                         if self.hero_threshold and absolute_ceiling_score >= self.hero_threshold:
+                            hero_src_single = self._resolve_vault_node_id(
+                                absolute_best_dna, absolute_ceiling_score,
+                                None, None, dot_nodes, current_node_id,
+                                tracked_vault_nid=state.get('vault_node_id'),
+                            )
+                            self._emit_heroic_winner_dot(
+                                generation, absolute_ceiling_score, hero_src_single,
+                                dot_nodes, dot_edges, islands=None,
+                            )
                             print("\n🌟 HERO INSTANTIATED! Saving final state and gracefully powering down cluster...")
-                            persist_state()
+                            persist_state(batch_best=int(absolute_ceiling_score))
                             pool.shutdown(wait=False, cancel_futures=True)
                             sys.exit(0)
                             
@@ -24486,7 +25041,7 @@ def _reset_masked_weights_numba(dna_src, dna_dst, combined_mask, weights_dst, sy
         weights_dst[i] = abs(dna_src[i]) * combined_mask[i]
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def refresh_synaptic_maturity_numba(
     weights, num_neurons, allowed_node_mask, out_maturity,
     csr_indices=None, csr_indptr=None
@@ -24530,7 +25085,7 @@ def refresh_synaptic_maturity_numba(
 # =====================================================================
 # --- 3. THE NUMBA PHYSICS ENGINE (THE "ENGINE ROOM") ---
 # =====================================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def fast_physics_step(
     # --- 1. Context & Environment ---
     fast_mode, frames_lived,
@@ -24664,7 +25219,12 @@ def fast_physics_step(
     cog_state=None,
     env_objects=None,
     foods_meta=None,
-    sensor_meta=None
+    sensor_meta=None,
+    pos_hd_exc_nodes=None,
+    mec_grid_exc_nodes=None,
+    node_in_domain_pos=None,
+    hipp_pfc_nodes=None,
+    gm_rmax_enforced=False
 ):
     if active_mask_buf is not None:
         active_mask = active_mask_buf
@@ -24796,15 +25356,28 @@ def fast_physics_step(
         if v_real > 0.01 or abs(omega_real) > 0.005:
             hd_phase = worm_angle[0]
             spd_drive = min(1.0, v_real * 0.28)
-            for i_h in range(num_neurons):
-                bt_h = node_biophysics_type[i_h]
-                if bt_h == 14 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
-                    pref = (float(i_h % 6) / 6.0) * (2.0 * math.pi)
-                    c_val = math.cos(hd_phase - pref)
-                    if c_val > 0.35:
-                        inputs[i_h] = max(inputs[i_h], 0.35 + (0.45 * c_val))
-                elif bt_h == 15 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
-                    inputs[i_h] = max(inputs[i_h], spd_drive)
+            if pos_hd_exc_nodes is not None and mec_grid_exc_nodes is not None:
+                for k_h in range(len(pos_hd_exc_nodes)):
+                    i_h = pos_hd_exc_nodes[k_h]
+                    if allowed_node_mask[i_h]:
+                        pref = (float(i_h % 6) / 6.0) * (2.0 * math.pi)
+                        c_val = math.cos(hd_phase - pref)
+                        if c_val > 0.35:
+                            inputs[i_h] = max(inputs[i_h], 0.35 + (0.45 * c_val))
+                for k_g in range(len(mec_grid_exc_nodes)):
+                    i_h = mec_grid_exc_nodes[k_g]
+                    if allowed_node_mask[i_h]:
+                        inputs[i_h] = max(inputs[i_h], spd_drive)
+            else:
+                for i_h in range(num_neurons):
+                    bt_h = node_biophysics_type[i_h]
+                    if bt_h == 14 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
+                        pref = (float(i_h % 6) / 6.0) * (2.0 * math.pi)
+                        c_val = math.cos(hd_phase - pref)
+                        if c_val > 0.35:
+                            inputs[i_h] = max(inputs[i_h], 0.35 + (0.45 * c_val))
+                    elif bt_h == 15 and node_signs[i_h] > 0.0 and allowed_node_mask[i_h]:
+                        inputs[i_h] = max(inputs[i_h], spd_drive)
 
     #inputs[idx_eye_l] = eye_l_activation
     #inputs[idx_eye_r] = eye_r_activation
@@ -25090,7 +25663,10 @@ def fast_physics_step(
         scratch_di,
         scratch_db,
         p_struct,
-        cog_state
+        cog_state,
+        node_in_domain_pos,
+        hipp_pfc_nodes,
+        gm_rmax_enforced
     )
 
     if vlpo_state[0] == 1:
@@ -25153,29 +25729,31 @@ def fast_physics_step(
         death_reason_code = 4
 
     # Terminal Catatonic Stupor Detection (Not Moving + Not Thinking + Not Sleeping)
-    cog_active_count = 0
-    for idx in range(num_neurons):
-        if allowed_node_mask[idx] and neuron_health[idx] > 0.0:
-            d = node_to_domain[idx]
-            is_sensory = protected_nodes_mask[idx] and not motor_domain_mask[d]
-            if not is_sensory and activations[idx] > 0.01:
-                cog_active_count += 1
-
     is_asleep = (vlpo_state[0] > 0)
     is_motionless = (speed_array[0] < 0.05 and total_muscle_exertion < 0.05)
-    is_cognitively_dead = (cog_active_count <= 1)
 
     if len(coma_counter) > 1:
         if frames_lived < int(p_embryo):
             # Embryonic grace period: incubating egg is exempt from catatonic coma
             coma_counter[1] = 0
-        elif not is_asleep and (not is_lpgi_frozen) and is_motionless and is_cognitively_dead:
-            coma_counter[1] += 1
-            if coma_counter[1] > (p_coma_thresh * 2):
-                is_dead = True
-                death_reason_code = 6
+        elif is_asleep or is_lpgi_frozen or speed_array[0] >= 0.1:
+            coma_counter[1] = 0
         else:
-            if speed_array[0] >= 0.1 or cog_active_count > 1 or is_asleep or is_lpgi_frozen:
+            cog_active_count = 0
+            for idx in range(num_neurons):
+                if allowed_node_mask[idx] and neuron_health[idx] > 0.0:
+                    d = node_to_domain[idx]
+                    is_sensory = protected_nodes_mask[idx] and not motor_domain_mask[d]
+                    if not is_sensory and activations[idx] > 0.01:
+                        cog_active_count += 1
+                        if cog_active_count > 1:
+                            break
+            if is_motionless and cog_active_count <= 1:
+                coma_counter[1] += 1
+                if coma_counter[1] > (p_coma_thresh * 2):
+                    is_dead = True
+                    death_reason_code = 6
+            elif cog_active_count > 1:
                 coma_counter[1] = 0
 
     # Stage 2 Motility Audit (The Sin of Sloth):
@@ -25236,7 +25814,7 @@ def fast_physics_step(
 # =====================================================================
 # --- 3.5 UNIFIED AMORTIZED SIMULATION KERNEL (ZERO-GIL HEADLESS LOOP) ---
 # =====================================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def run_amortized_headless_kernel(
     max_steps, frames_lived,
     birds_active, birds_x, birds_y,
@@ -25350,7 +25928,13 @@ def run_amortized_headless_kernel(
     cog_state=None,
     env_objects=None,
     foods_meta=None,
-    sensor_meta=None
+    sensor_meta=None,
+    pos_hd_exc_nodes=None,
+    mec_grid_exc_nodes=None,
+    node_in_domain_pos=None,
+    hipp_pfc_nodes=None,
+    syncytium_edges=None,
+    gm_rmax_enforced=False
 ):
     steps_executed = 0
     is_dead = False
@@ -25488,7 +26072,12 @@ def run_amortized_headless_kernel(
             cog_state,
             env_objects,
             foods_meta,
-            sensor_meta
+            sensor_meta,
+            pos_hd_exc_nodes,
+            mec_grid_exc_nodes,
+            node_in_domain_pos,
+            hipp_pfc_nodes,
+            gm_rmax_enforced
         )
 
         step_gain = food_yield if meal_triggered else 0.0
@@ -25544,7 +26133,8 @@ def run_amortized_headless_kernel(
                 syncytium_weights,
                 domain_activity,
                 domain_hemisphere,
-                dom_active_sync
+                dom_active_sync,
+                syncytium_edges
             )
 
         # Stage 1 & Heterochronous Stage 2 Culmination: The Harrowing
@@ -25988,11 +26578,17 @@ class WormEnvironment:
             crowd_capacity=6,
             survival_coeff=0.08,
             phylogenetic_mask=self.phylogenetic_mask,
-            flat_anatomy_mask=self.blueprint.flat_anatomy_mask
+            flat_anatomy_mask=self.blueprint.flat_anatomy_mask,
+            pcdh_nbr_indices=getattr(self.blueprint, 'pcdh_nbr_indices', None),
+            pcdh_nbr_indptr=getattr(self.blueprint, 'pcdh_nbr_indptr', None),
+            pcdh_r_crowd=getattr(self.blueprint, 'pcdh_r_crowd', 3.5)
         )
 
         self.compile_sparse_matrices()
-        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
+        init_p_struct_pnn(
+            self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(self.blueprint, 'purkinje_nodes', None)
+        )
         refresh_synaptic_maturity_numba(
             self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
             self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
@@ -26096,12 +26692,14 @@ class WormEnvironment:
             crowd_capacity=6,
             survival_coeff=0.08,
             phylogenetic_mask=self.phylogenetic_mask,
-            flat_anatomy_mask=self.blueprint.flat_anatomy_mask
+            flat_anatomy_mask=self.blueprint.flat_anatomy_mask,
+            pcdh_nbr_indices=getattr(self.blueprint, 'pcdh_nbr_indices', None),
+            pcdh_nbr_indptr=getattr(self.blueprint, 'pcdh_nbr_indptr', None),
+            pcdh_r_crowd=getattr(self.blueprint, 'pcdh_r_crowd', 3.5)
         )
 
         # 2. Recompile sparse matrices
         self.compile_sparse_matrices()
-        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
         refresh_synaptic_maturity_numba(
             self.weights, self.blueprint.num_neurons, self.allowed_node_mask,
             self.node_synaptic_maturity, self.csr_indices, self.csr_indptr
@@ -26130,7 +26728,10 @@ class WormEnvironment:
         self.metabolic_waste.fill(0.0)
         self.neuron_fatigue.fill(0.0)
         self.synaptic_tags.fill(0.0)
-        init_p_struct_pnn(self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct)
+        init_p_struct_pnn(
+            self.weights, self.blueprint.node_biophysics_type, self.blueprint.num_neurons, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(self.blueprint, 'purkinje_nodes', None)
+        )
         self.cog_state.fill(0.0)
         self.vesicles.fill(self.max_vesicle_pool)
         self.vesicular_zinc.fill(1.0)
@@ -26361,26 +26962,30 @@ class WormEnvironment:
             return float(det_rng.uniform(lo, hi)) if det_rng is not None else random.uniform(lo, hi)
 
         def _sample_pt(min_spawn=75.0, min_wall=55.0, avoid=None, min_sep=65.0):
-            for _ in range(40):
+            best_pt = None
+            best_clear = -1e9
+            for _ in range(60):
                 ang = _u(0.0, 2.0 * math.pi)
                 r = _u(min_spawn, max(min_spawn + 10.0, rad_bound))
                 px = max(min_wall, min(w - min_wall, sx + math.cos(ang) * r))
                 py = max(min_wall, min(h - min_wall, sy + math.sin(ang) * r))
                 if math.hypot(px - sx, py - sy) < min_spawn:
                     continue
-                ok = True
-                if avoid is not None:
-                    for ax, ay, sep in avoid:
-                        if math.hypot(px - ax, py - ay) < (sep + min_sep):
-                            ok = False
-                            break
-                if ok:
+                if not avoid:
                     return px, py
+                min_c = min(math.hypot(px - ax, py - ay) - (sep + min_sep) for ax, ay, sep in avoid)
+                if min_c >= 0.0:
+                    return px, py
+                if min_c > best_clear:
+                    best_clear = min_c
+                    best_pt = (px, py)
+            if best_pt is not None:
+                return best_pt
             return max(min_wall, min(w - min_wall, sx + min_spawn + 10.0)), max(min_wall, min(h - min_wall, sy))
 
-        # 1. Thermal microclimates (rows 0..5)
+        # 1. Thermal microclimates (rows 0..5): strictly non-overlapping so Hot & Cold areas never overlap
+        placed_thermals = []
         for z_i in range(n_therm):
-            zx, zy = _sample_pt(min_spawn=80.0, min_wall=70.0)
             zr = _u(95.0, 125.0)
             if z_i == 2 and n_therm >= 3:
                 # Tier 5+ hydrothermal spring: warm oasis at night, scalding midday hazard
@@ -26389,7 +26994,59 @@ class WormEnvironment:
                 delta_c = 14.0
             else:
                 delta_c = -14.0
+
+            therm_wall = max(70.0, zr + 12.0)
+            therm_sep = 16.0
+            zx = None
+            zy = None
+            therm_bound = max(rad_bound, 290.0)
+            # Phase A: sample around spawn within arena bounds keeping separation
+            for _ in range(120):
+                ang = _u(0.0, 2.0 * math.pi)
+                r_try = _u(80.0, max(90.0, therm_bound))
+                px = max(therm_wall, min(w - therm_wall, sx + math.cos(ang) * r_try))
+                py = max(therm_wall, min(h - therm_wall, sy + math.sin(ang) * r_try))
+                if math.hypot(px - sx, py - sy) < 80.0:
+                    continue
+                if all(math.hypot(px - ax, py - ay) >= (zr + ar + therm_sep) for ax, ay, ar in placed_thermals):
+                    zx, zy = px, py
+                    break
+
+            # Phase B: guaranteed non-overlap fallback across full playable arena
+            if zx is None:
+                best_cand = None
+                best_clear = -1e9
+                x_lo = min(therm_wall, w * 0.5)
+                x_hi = max(x_lo, w - therm_wall)
+                y_lo = min(therm_wall, h * 0.5)
+                y_hi = max(y_lo, h - therm_wall)
+                for try_i in range(160):
+                    px = _u(x_lo, x_hi) if x_hi > x_lo else x_lo
+                    py = _u(y_lo, y_hi) if y_hi > y_lo else y_lo
+                    if try_i < 120 and math.hypot(px - sx, py - sy) < 60.0:
+                        continue
+                    if not placed_thermals:
+                        zx, zy = px, py
+                        break
+                    min_clear = min(math.hypot(px - ax, py - ay) - (zr + ar) for ax, ay, ar in placed_thermals)
+                    if min_clear >= therm_sep:
+                        zx, zy = px, py
+                        break
+                    if min_clear > best_clear:
+                        best_clear = min_clear
+                        best_cand = (px, py)
+                if zx is None and best_cand is not None:
+                    zx, zy = best_cand
+                    max_allowed_r = max(
+                        20.0,
+                        min(math.hypot(zx - ax, zy - ay) - ar - 4.0 for ax, ay, ar in placed_thermals),
+                    )
+                    zr = min(zr, max_allowed_r)
+                elif zx is None:
+                    zx, zy = x_lo, y_lo
+
             eo[z_i] = (zx, zy, zr, delta_c, 1.0, 0.0)
+            placed_thermals.append((zx, zy, zr))
 
         placed_rocks = []
         # 2. Solid rock obstacles (rows 6..11)
@@ -26608,7 +27265,13 @@ class WormEnvironment:
                 self.cog_state,
                 self.env_objects,
                 self.foods_meta,
-                getattr(self.blueprint, "sensor_meta", None)
+                getattr(self.blueprint, "sensor_meta", None),
+                getattr(self.blueprint, "pos_hd_exc_nodes", None),
+                getattr(self.blueprint, "mec_grid_exc_nodes", None),
+                getattr(self.blueprint, "node_in_domain_pos", None),
+                getattr(self.blueprint, "hipp_pfc_nodes", None),
+                getattr(self.blueprint, "syncytium_edges", None),
+                True
             )
 
             self.frames_lived += steps_done
@@ -26830,7 +27493,12 @@ class WormEnvironment:
             self.cog_state,
             self.env_objects,
             self.foods_meta,
-            getattr(self.blueprint, "sensor_meta", None)
+            getattr(self.blueprint, "sensor_meta", None),
+            getattr(self.blueprint, "pos_hd_exc_nodes", None),
+            getattr(self.blueprint, "mec_grid_exc_nodes", None),
+            getattr(self.blueprint, "node_in_domain_pos", None),
+            getattr(self.blueprint, "hipp_pfc_nodes", None),
+            True
         )
 
         step_gain = self.food_yield if meal_triggered else 0.0
@@ -26859,7 +27527,8 @@ class WormEnvironment:
                 self.syncytium_weights,
                 self.domain_activity,
                 getattr(self.blueprint, 'domain_hemisphere', None),
-                self.dom_active_sync
+                self.dom_active_sync,
+                getattr(self.blueprint, 'syncytium_edges', None)
             )
 
         # ====================================================================
@@ -27715,9 +28384,11 @@ def _extract_dot_gen(nid):
 
 
 def _dot_execution_phase(nid):
-    """Sub-generation ordering: normal events (0) -> Tournament (1) -> post-Tournament winner/reseed (2)."""
+    """Sub-generation ordering: normal events (0) -> Tournament (1) -> post-Tournament winner/reseed (2) -> Heroic Winner (3)."""
     if not nid:
         return 0
+    if nid.startswith("hero_"):
+        return 3
     if nid.startswith(("doom_reseed_", "doom_winner_")):
         return 2
     if nid.startswith("doom_"):
@@ -27821,11 +28492,11 @@ def _write_lineage_dot(tier_dot_file, nodes, edges, islands=None):
             f.write('        <TR>\n')
             f.write('          <TD BGCOLOR="white">Box: Asexual (micro/std/macro)</TD>\n')
             f.write('          <TD BGCOLOR="lightyellow">Double Gold Border: Vault Peak (Strict Up)</TD>\n')
-            f.write('          <TD BGCOLOR="#e8edf2">Double Slate Border: Vault Dethrone (H2H)</TD>\n')
+            f.write('          <TD BGCOLOR="gold"><B>Gold Double-Oct: Heroic Winner</B></TD>\n')
             f.write('          <TD BGCOLOR="lightcoral">Red: Stagnation Rollback</TD>\n')
             f.write('        </TR>\n')
             f.write('        <TR>\n')
-            f.write('          <TD COLSPAN="4" BGCOLOR="white"><FONT COLOR="dodgerblue3">--&gt; sex</FONT> | <FONT COLOR="darkmagenta">--&gt; graft</FONT> | <FONT COLOR="indigo">=&gt; winner</FONT> | <FONT COLOR="darkorange3">=&gt; repop</FONT></TD>\n')
+            f.write('          <TD COLSPAN="4" BGCOLOR="white"><FONT COLOR="dodgerblue3">--&gt; sex</FONT> | <FONT COLOR="darkmagenta">--&gt; graft</FONT> | <FONT COLOR="indigo">=&gt; winner</FONT> | <FONT COLOR="darkorange3">=&gt; repop</FONT> | <FONT COLOR="darkgoldenrod4"><B>=&gt; HEROIC WINNER</B></FONT></TD>\n')
             f.write('        </TR>\n')
             f.write('      </TABLE>\n')
             f.write('    >];\n')
@@ -27977,6 +28648,93 @@ def _write_lineage_dot(tier_dot_file, nodes, edges, islands=None):
     os.replace(dot_tmp_file, tier_dot_file)
 
 
+def _pack_sparse_dna(dna):
+    """Losslessly compresses a dense 1D DNA numpy array into sparse (int32 idx, float64 val)."""
+    if not isinstance(dna, np.ndarray) or dna.ndim != 1:
+        return dna
+    nz_idx = np.flatnonzero(dna).astype(np.int32)
+    return {
+        '__sparse_dna__': True,
+        'length': int(len(dna)),
+        'dtype': str(dna.dtype),
+        'idx': nz_idx,
+        'val': np.ascontiguousarray(dna[nz_idx]),
+    }
+
+
+def _unpack_sparse_dna(obj):
+    """Restores a sparse-encoded DNA dict back to an exact dense 1D numpy array (passes legacy dense through)."""
+    if isinstance(obj, dict) and obj.get('__sparse_dna__', False):
+        length = int(obj['length'])
+        dtype = np.dtype(obj.get('dtype', 'float64'))
+        dense = np.zeros(length, dtype=dtype)
+        idx = obj['idx']
+        if len(idx) > 0:
+            dense[idx] = obj['val']
+        return dense
+    return obj
+
+
+def _pack_stack_sparse(stack):
+    """Returns a new list with entry[0] sparse-packed without mutating caller objects."""
+    packed = []
+    for entry in stack:
+        if entry is None:
+            continue
+        packed.append((_pack_sparse_dna(entry[0]),) + tuple(entry[1:]))
+    return packed
+
+
+def _pack_islands_sparse(islands):
+    """Returns shallow-copied island dicts with DNA arrays sparse-packed without mutating caller state."""
+    packed_islands = []
+    for isl in islands:
+        if not isinstance(isl, dict):
+            packed_islands.append(isl)
+            continue
+        isl_copy = dict(isl)
+        if 'dna' in isl_copy:
+            isl_copy['dna'] = _pack_sparse_dna(isl_copy['dna'])
+        if 'anchor_dna' in isl_copy:
+            isl_copy['anchor_dna'] = _pack_sparse_dna(isl_copy['anchor_dna'])
+        if isinstance(isl_copy.get('ancestry_stack', None), list):
+            isl_copy['ancestry_stack'] = _pack_stack_sparse(isl_copy['ancestry_stack'])
+        packed_islands.append(isl_copy)
+    return packed_islands
+
+
+def _pack_hof_sparse(hof_archive):
+    """Returns shallow-copied Hall-of-Fame entries with DNA sparse-packed without mutating caller state."""
+    packed = []
+    for entry in hof_archive:
+        if isinstance(entry, dict) and 'dna' in entry:
+            e_copy = dict(entry)
+            e_copy['dna'] = _pack_sparse_dna(entry['dna'])
+            packed.append(e_copy)
+        else:
+            packed.append(entry)
+    return packed
+
+
+def _stacks_match(stack_a, stack_b):
+    """Fast structural equality check to avoid duplicating islands[0]['ancestry_stack'] at top-level."""
+    if stack_a is stack_b:
+        return True
+    if not isinstance(stack_a, list) or not isinstance(stack_b, list) or len(stack_a) != len(stack_b):
+        return False
+    for ea, eb in zip(stack_a, stack_b):
+        if ea is None or eb is None or len(ea) != len(eb):
+            return False
+        if tuple(ea[1:]) != tuple(eb[1:]):
+            return False
+        if isinstance(ea[0], np.ndarray) and isinstance(eb[0], np.ndarray):
+            if ea[0] is not eb[0] and not np.array_equal(ea[0], eb[0]):
+                return False
+        elif ea[0] != eb[0]:
+            return False
+    return True
+
+
 def save_and_log_state(
     generation,
     best_score,
@@ -28003,6 +28761,7 @@ def save_and_log_state(
     dethrone_streak=0,
     last_benchmark_gen=0,
     hof_archive=None,
+    vault_node_id=None,
 ):
     """
     Saves the DNA, the visual Graphviz tree, and full session memory atomically.
@@ -28024,19 +28783,29 @@ def save_and_log_state(
     _write_lineage_dot(tier_dot_file, nodes, edges, islands=islands)
 
     # 2. Serialize evolutionary memory state (separating active search from earned vault)
+    # Losslessly sparse-pack all 1D DNA arrays inside tier_*_state.pkl (888 MB -> ~12 MB)
+    # while leaving tier_*_best.npz dense and backward-compatible.
     target_score_to_save = int(local_target_score if local_target_score is not None else best_score)
     local_best_to_save = int(local_best_score if local_best_score is not None else best_score)
     earned_ceiling = int(absolute_ceiling_score) if absolute_ceiling_score is not None else None
+    ancestry_list = list(ancestry)
+    ancestry_from_island0 = (
+        islands is not None
+        and len(islands) > 0
+        and isinstance(islands[0], dict)
+        and _stacks_match(ancestry_list, islands[0].get('ancestry_stack', None))
+    )
     state = {
         'generation': generation,
         'best_score': local_best_to_save,
         'local_target_score': target_score_to_save,
         'stagnation_counter': stag_counter,
-        'ancestry_stack': list(ancestry),
+        'ancestry_stack': [] if ancestry_from_island0 else _pack_stack_sparse(ancestry_list),
+        'ancestry_from_island0': bool(ancestry_from_island0),
         'current_node_id': node_id,
         'dot_nodes': nodes,
         'dot_edges': edges,
-        'active_dna': dna,
+        'active_dna': _pack_sparse_dna(dna),
         'lineage_total': lineage_total,
         'lineage_count': lineage_count,
         'seed': int(seed) if seed is not None else None,
@@ -28048,10 +28817,12 @@ def save_and_log_state(
         'last_benchmark_gen': max(0, int(last_benchmark_gen)),
     }
     if islands is not None:
-        state['islands'] = islands
+        state['islands'] = _pack_islands_sparse(islands)
         state['island_wave_idx'] = int(island_wave_idx)
     if hof_archive is not None:
-        state['hof_archive'] = list(hof_archive)[:12]
+        state['hof_archive'] = _pack_hof_sparse(list(hof_archive)[:12])
+    if vault_node_id is not None:
+        state['vault_node_id'] = str(vault_node_id)
 
     state_tmp_file = f"{tier_state_file}.tmp"
     with open(state_tmp_file, "wb") as f:
@@ -28133,7 +28904,8 @@ def _upgrade_stack(ancestry_stack, blueprint, expected_len):
     for entry in ancestry_stack:
         if entry is None:
             continue
-        anc_dna = _upgrade_physio_tail_if_compatible(entry[0], blueprint, expected_len)
+        anc_dna = _unpack_sparse_dna(entry[0])
+        anc_dna = _upgrade_physio_tail_if_compatible(anc_dna, blueprint, expected_len)
         if isinstance(anc_dna, np.ndarray) and len(anc_dna) == expected_len:
             valid_stack.append((anc_dna,) + tuple(entry[1:]))
     if len(valid_stack) != len(ancestry_stack):
@@ -28150,12 +28922,14 @@ def _upgrade_islands(islands, blueprint, expected_len):
         if not isinstance(isl, dict) or 'dna' not in isl:
             return None
         isl_copy = dict(isl)
-        isl_dna = _upgrade_physio_tail_if_compatible(isl_copy['dna'], blueprint, expected_len)
+        isl_dna = _unpack_sparse_dna(isl_copy['dna'])
+        isl_dna = _upgrade_physio_tail_if_compatible(isl_dna, blueprint, expected_len)
         if not isinstance(isl_dna, np.ndarray) or len(isl_dna) != expected_len:
             return None
         isl_copy['dna'] = isl_dna.copy()
-        if isinstance(isl_copy.get('anchor_dna', None), np.ndarray):
-            anc_dna = _upgrade_physio_tail_if_compatible(isl_copy['anchor_dna'], blueprint, expected_len)
+        raw_anc = _unpack_sparse_dna(isl_copy.get('anchor_dna', None))
+        if isinstance(raw_anc, np.ndarray):
+            anc_dna = _upgrade_physio_tail_if_compatible(raw_anc, blueprint, expected_len)
             if isinstance(anc_dna, np.ndarray) and len(anc_dna) == expected_len:
                 isl_copy['anchor_dna'] = anc_dna.copy()
             else:
@@ -28174,7 +28948,8 @@ def _upgrade_hof_archive(hof_archive, blueprint, expected_len, max_size=12):
     for entry in hof_archive:
         if not isinstance(entry, dict) or 'dna' not in entry:
             continue
-        e_dna = _upgrade_physio_tail_if_compatible(entry['dna'], blueprint, expected_len)
+        e_dna = _unpack_sparse_dna(entry['dna'])
+        e_dna = _upgrade_physio_tail_if_compatible(e_dna, blueprint, expected_len)
         if not isinstance(e_dna, np.ndarray) or len(e_dna) != expected_len:
             continue
         upgraded.append({
@@ -28203,6 +28978,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
     dethrone_streak = 0
     last_benchmark_gen = 0
     hof_archive = []
+    vault_node_id = None
     if seed is None:
         seed = getattr(curriculum, 'seed', getattr(blueprint, 'topology_seed', getattr(blueprint, 'seed', None)))
 
@@ -28244,7 +29020,10 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
         if isinstance(raw_islands, list):
             islands = _upgrade_islands(raw_islands, blueprint, len(expected_dna))
             island_wave_idx = int(state.get('island_wave_idx', 0))
+            if state.get('ancestry_from_island0', False) and islands and len(islands) > 0:
+                ancestry_stack = list(islands[0].get('ancestry_stack', []))
         hof_archive = _upgrade_hof_archive(state.get('hof_archive', []), blueprint, len(expected_dna))
+        vault_node_id = state.get('vault_node_id', None)
 
         # 3. Restore modern vs. legacy state, guarding against unearned inherited hurdles in .npz
         has_modern_ceiling = ('absolute_ceiling_score' in state and state['absolute_ceiling_score'] is not None)
@@ -28258,7 +29037,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             dethrone_streak = max(0, int(state.get('dethrone_streak', 0)))
             last_benchmark_gen = max(0, int(state.get('last_benchmark_gen', 0)))
 
-            active_cand = state.get('active_dna', None)
+            active_cand = _unpack_sparse_dna(state.get('active_dna', None))
             if isinstance(active_cand, np.ndarray):
                 active_cand = _upgrade_physio_tail_if_compatible(active_cand, blueprint, len(expected_dna))
             if isinstance(active_cand, np.ndarray) and len(active_cand) == len(expected_dna):
@@ -28411,6 +29190,7 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
             'dethrone_streak': dethrone_streak,
             'last_benchmark_gen': last_benchmark_gen,
             'hof_archive': hof_archive,
+            'vault_node_id': vault_node_id,
         }
 
     return (

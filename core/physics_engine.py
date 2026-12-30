@@ -8,7 +8,7 @@ from core.vision_engine import calculate_retinotopic_vision
 # =======================================================
 # 0. THREAD-SAFE ZERO-ALLOCATION DETERMINISTIC PRNG (CRN)
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _xorshift64_uniform(rng_state):
     """Advances a per-environment uint64[1] xorshift64* PRNG state and returns [0.0, 1.0)."""
     s = rng_state[0]
@@ -22,7 +22,7 @@ def _xorshift64_uniform(rng_state):
     return float(val) * (1.0 / 9007199254740992.0)
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _xorshift64_randint(rng_state, low, high):
     """Deterministic inclusive integer in [low, high] using per-environment uint64[1] state."""
     span = (high - low) + 1
@@ -34,7 +34,7 @@ def _xorshift64_randint(rng_state, low, high):
     return r
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _is_in_burrow(px, py, env_objects):
     """Returns True if (px, py) lies inside any active safe burrow (rows 16..18)."""
     if env_objects is None:
@@ -49,7 +49,7 @@ def _is_in_burrow(px, py, env_objects):
     return False
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _seg_occluded_by_rock(ax, ay, bx, by, env_objects):
     """Returns True if 2D segment A->B intersects any active rock obstacle (rows 6..11)."""
     if env_objects is None:
@@ -76,7 +76,7 @@ def _seg_occluded_by_rock(ax, ay, bx, by, env_objects):
     return False
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def local_temperature_at(px, py, base_ambient, sun_intensity, sun_x, sun_y, env_objects):
     """Computes local ambient temperature with thermal zones, boulder shade, and burrow buffering."""
     temp = base_ambient
@@ -124,7 +124,7 @@ def local_temperature_at(px, py, base_ambient, sun_intensity, sun_x, sun_y, env_
 # =======================================================
 # 1. PROTO-SOCIAL NPC BOT LOGIC
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def step_bots(
     bots_active, bots_x, bots_y, bots_vx, bots_vy, bots_state, bots_timer, bots_speed,
     foods_x, foods_y, foods_active, birds_x, birds_y, birds_active,
@@ -283,7 +283,7 @@ def step_bots(
 # =======================================================
 # 2. TACTILE & WHISKER SIGNALS
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def calculate_tactile_signals(
     worm_x, worm_y, worm_angle, head_radius,
     foods_x, foods_y, foods_active,
@@ -360,13 +360,13 @@ def calculate_tactile_signals(
 # =======================================================
 # 3. THERMODYNAMICS & TEMPERATURE PHYSICS
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude):
     """Calculates global ambient temperature in Celsius based on solar elevation."""
     return base_temp + (sun_intensity * temp_amplitude)
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def calculate_thermal_sensors(ambient_temp, inputs, hot_sensor_indices, cold_sensor_indices):
     """
     Maps thermal kinetic energy to TRPV1 (hot) and TRPM8 (cold) receptor channels.
@@ -394,7 +394,7 @@ def calculate_thermal_sensors(ambient_temp, inputs, hot_sensor_indices, cold_sen
 # =======================================================
 # 4. PREDATOR KINEMATICS ENGINE
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def step_predators(
     birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
     worm_x, worm_y, last_worm_x, last_worm_y, worm_health, active_mask,
@@ -582,7 +582,7 @@ def step_predators(
 # =======================================================
 # 5. CONTINUOUS CARDIOID OLFACTION (RECEPTOR GRADIENTS)
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def calculate_olfactory_signals(
     worm_x, worm_y, worm_angle, head_radius,
     targets_x, targets_y, targets_active,
@@ -775,7 +775,7 @@ def calculate_olfactory_signals(
 # =======================================================
 # 6. MASTER PHYSICS STEP
 # =======================================================
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def physics_step(
     frames_lived, 
     motor_l, motor_r,

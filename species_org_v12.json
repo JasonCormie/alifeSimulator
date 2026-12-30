@@ -217,10 +217,10 @@
                 }
             },
             "CARD_COG_DG": {
-                "description": "Bilateral Hippocampal Spatial Loop Sandwich (L x=0..7 | R x=8..15; DG/Hilus z=1, PoS/MEC/CA3 z=4, CA1/Sub z=6)",
+                "description": "Bilateral Hippocampal Spatial Loop 3-Blade Sandwich (L x=0..7 | R x=8..15; DG/Hilus z=1..3, PoS/MEC/CA3 z=4..5, CA1/Sub z=6..7)",
                 "card_size": [
                     16,
-                    6
+                    7
                 ],
                 "slot_bus": {
                     "edge": "NORTH",

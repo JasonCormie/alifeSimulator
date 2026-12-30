@@ -16,6 +16,7 @@ Verification Suite for species_org_v12.json (Full Neuro-Glial Cognition 2.5D):
 """
 import os
 os.environ["SDL_VIDEODRIVER"] = "dummy"
+os.environ["SDL_AUDIODRIVER"] = "dummy"
 
 import numpy as np
 import pygame
@@ -156,6 +157,80 @@ def test_v12_live_simulation_and_headed_render():
     headed.draw_three_panel_anatomical_display(surf, env, bp, 1000)
 
 
+def test_v12_card_cog_and_pfc_layouts_and_toggle():
+    bp = OrganismBlueprint(V12_PATH)
+    curr = Curriculum(blueprint=bp)
+    env_bp = EnvironmentBlueprint()
+    dna = np.zeros(bp.dna_length, dtype=np.float64)
+    dna[bp.synapse_count:] = bp.physio_start.copy()
+    env = WormEnvironment(dna=dna, blueprint=bp, curriculum=curr, env_blueprint=env_bp, curriculum_tier=6)
+
+    # 1. CARD_COG_DG metadata height updated to 7 without touching node_coords_3d
+    import json
+    with open(V12_PATH, "r", encoding="utf-8") as f:
+        spec = json.load(f)
+    cog_meta = spec["topology_2_5d"]["daughterboards"]["CARD_COG_DG"]
+    assert cog_meta["card_size"] == [16, 7], f"Expected CARD_COG_DG card_size [16, 7], got {cog_meta['card_size']}"
+
+    # 2. Capture all astrocyte slab rects drawn for CARD_COG_DG & CARD_PFC_BG in flat multiboard view
+    pygame.font.init()
+    surf = pygame.Surface((900, 1000))
+    orig_draw_rect = pygame.draw.rect
+    captured_rects = []
+
+    def spy_rect(surface, color, rect, *args, **kwargs):
+        if isinstance(rect, pygame.Rect):
+            captured_rects.append((rect.x, rect.y, rect.w, rect.h, color))
+        elif len(rect) == 4:
+            captured_rects.append((rect[0], rect[1], rect[2], rect[3], color))
+        return orig_draw_rect(surface, color, rect, *args, **kwargs)
+
+    # Inspect exact per-domain rects via blueprint coordinates mirroring headed.py's 7-board layout
+    cog_domains = [d for d in range(bp.num_domains) if bp.get_node_card(bp.astrocyte_domains[d][0]) == "CARD_COG_DG"]
+    pfc_domains = [d for d in range(bp.num_domains) if bp.get_node_card(bp.astrocyte_domains[d][0]) == "CARD_PFC_BG"]
+    assert len(cog_domains) == 16
+    assert len(pfc_domains) == 18
+
+    # Assert zero pairwise node coordinate overlap inside CARD_PFC_BG flat coords (x, y)
+    pfc_xy = {}
+    for d in pfc_domains:
+        for n in bp.astrocyte_domains[d]:
+            key = (round(float(bp.node_coords_3d[n, 0]), 3), round(float(bp.node_coords_3d[n, 1]), 3))
+            assert key not in pfc_xy, f"CARD_PFC_BG node overlap at {key}: {pfc_xy[key]} vs {n}"
+            pfc_xy[key] = n
+
+    # Assert zero pairwise node coordinate overlap inside CARD_COG_DG (x, y, z)
+    cog_xyz = {}
+    for d in cog_domains:
+        for n in bp.astrocyte_domains[d]:
+            key = (round(float(bp.node_coords_3d[n, 0]), 3), round(float(bp.node_coords_3d[n, 1]), 3), round(float(bp.node_coords_3d[n, 2]), 3))
+            assert key not in cog_xyz, f"CARD_COG_DG 3D overlap at {key}: {cog_xyz[key]} vs {n}"
+            cog_xyz[key] = n
+
+    # Verify draw_network_multiboard_flat and [6] ISO_SHOW_CARD_PFC_BG toggle execute cleanly
+    pygame.draw.rect = spy_rect
+    try:
+        headed.ISO_SHOW_CARD_PFC_BG = True
+        headed.draw_network_multiboard_flat(surf, env.neuron_health, env.activations, env.weights, env, bp)
+        # Check domain slab rects (exact dark grey/indigo fill or border drawn inside CARD_COG_DG & CARD_PFC_BG)
+        pfc_slabs = [r for r in captured_rects if r[1] >= 610 and r[1] <= 800 and 150 <= r[2] <= 420 and 10 <= r[3] <= 32]
+        for i in range(len(pfc_slabs)):
+            ri = pygame.Rect(pfc_slabs[i][:4])
+            for j in range(i + 1, len(pfc_slabs)):
+                rj = pygame.Rect(pfc_slabs[j][:4])
+                if ri != rj:
+                    assert not ri.colliderect(rj), f"Overlapping CARD_PFC_BG flat slabs: {ri} vs {rj}"
+    finally:
+        pygame.draw.rect = orig_draw_rect
+
+    # Verify [6] toggle switches between active & ghost views in isometric mode
+    headed.ISO_SHOW_CARD_PFC_BG = True
+    headed.draw_network_isometric(surf, env.neuron_health, env.activations, env.weights, env, bp)
+    headed.ISO_SHOW_CARD_PFC_BG = False
+    headed.draw_network_isometric(surf, env.neuron_health, env.activations, env.weights, env, bp)
+    headed.ISO_SHOW_CARD_PFC_BG = True
+
+
 if __name__ == "__main__":
     test_v12_accounting_partitions_and_curriculum_sanity()
     print("✅ test_v12_accounting_partitions_and_curriculum_sanity passed")
@@ -163,4 +238,6 @@ if __name__ == "__main__":
     print("✅ test_v12_bbb_rules_syncytium_and_zero_dead_ends passed")
     test_v12_live_simulation_and_headed_render()
     print("✅ test_v12_live_simulation_and_headed_render passed")
+    test_v12_card_cog_and_pfc_layouts_and_toggle()
+    print("✅ test_v12_card_cog_and_pfc_layouts_and_toggle passed")
     print("ALL v12 BLUEPRINT TESTS PASSED!")

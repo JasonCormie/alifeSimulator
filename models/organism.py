@@ -1023,6 +1023,45 @@ class OrganismBlueprint:
             if 0 <= n_idx < self.num_neurons:
                 self.node_metab_weight[n_idx] = 1.00
 
+        # Precomputed read-only index tables for zero-drift Numba hot paths (Phases B & D)
+        edges_list = []
+        n_dom = len(self.astrocyte_domains)
+        for d1 in range(n_dom):
+            for d2 in range(d1 + 1, n_dom):
+                if self.syncytium_adjacency[d1, d2] == 1:
+                    edges_list.append((d1, d2))
+        if edges_list:
+            self.syncytium_edges = np.array(edges_list, dtype=np.int32)
+        else:
+            self.syncytium_edges = np.zeros((0, 2), dtype=np.int32)
+
+        bt_arr = self.node_biophysics_type
+        sgn_arr = self.node_signs
+        self.pos_hd_exc_nodes = np.flatnonzero((bt_arr == 14) & (sgn_arr > 0.0)).astype(np.int32)
+        self.mec_grid_exc_nodes = np.flatnonzero((bt_arr == 15) & (sgn_arr > 0.0)).astype(np.int32)
+        self.hipp_pfc_nodes = np.flatnonzero((bt_arr >= 14) & (bt_arr <= 20)).astype(np.int32)
+        self.purkinje_nodes = np.flatnonzero(bt_arr == 11).astype(np.int32)
+
+        self.node_in_domain_pos = np.zeros(self.num_neurons, dtype=np.int32)
+        for d_idx_p in range(len(self.domain_offsets) - 1):
+            d_st = int(self.domain_offsets[d_idx_p])
+            d_en = int(self.domain_offsets[d_idx_p + 1])
+            for k_pos in range(d_st, d_en):
+                nid = int(self.flat_domains[k_pos])
+                if 0 <= nid < self.num_neurons:
+                    self.node_in_domain_pos[nid] = k_pos - d_st
+
+        self.pcdh_r_crowd = 3.5
+        N_bp = self.num_neurons
+        dist_2d_bp = self.distance_buffer.reshape((N_bp, N_bp))
+        same_bt_bp = (bt_arr[:, None] == bt_arr[None, :])
+        pcdh_mask = (dist_2d_bp <= self.pcdh_r_crowd) & same_bt_bp
+        np.fill_diagonal(pcdh_mask, False)
+        row_counts_bp = np.sum(pcdh_mask, axis=1, dtype=np.int32)
+        self.pcdh_nbr_indptr = np.zeros(N_bp + 1, dtype=np.int32)
+        np.cumsum(row_counts_bp, out=self.pcdh_nbr_indptr[1:])
+        self.pcdh_nbr_indices = np.nonzero(pcdh_mask)[1].astype(np.int32)
+
     def resolve_node_id(self, val):
         """Resolves an anatomical node label (e.g. 'OUT_L_1') or integer index to a valid neuron index."""
         if isinstance(val, (int, np.integer)):
@@ -2549,7 +2588,7 @@ class OrganismBlueprint:
         return labels
 
     def get_physio_labels(self):
-        """Returns descriptive human labels for the 38-gene physiological alleles."""
+        """Returns descriptive human labels for the 42-gene physiological alleles."""
         gene_names = [
             "Hebbian Learning Rate",
             "Dopamine Decay Tax",

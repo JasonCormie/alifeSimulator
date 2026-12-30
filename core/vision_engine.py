@@ -6,7 +6,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def _cast_shadow_ray(
     hx, hy, hz,
     ls_x, ls_y, ls_z, sun_dist,
@@ -135,7 +135,7 @@ def _cast_shadow_ray(
     return 1.0
 
 
-@njit(fastmath=True, nogil=True)
+@njit(fastmath=True, nogil=True, cache=True)
 def calculate_retinotopic_vision(
     worm_x, worm_y, worm_angle,
     eye_offset_angle_deg, fov_deg, res_x, res_y, start_node_idx,
