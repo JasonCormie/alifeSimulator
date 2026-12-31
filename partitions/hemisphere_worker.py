@@ -20,8 +20,10 @@ from core.physics_engine import (
     calculate_retinotopic_vision,
 )
 from core.physiology_engine import (
+    apply_pcdh_culling,
     brain_step,
     compile_sparse_matrices_numba,
+    init_p_struct_pnn,
 )
 from systems.ipc_shm import (
     OrganismSharedMemory,
@@ -30,7 +32,10 @@ from systems.ipc_shm import (
     MAX_BIRDS,
     MAX_OTHER_WORMS,
     MAX_HEMI_DOMAINS,
+    EXT_ADOPTION_EPOCH,
+    EXT_MAX_STOMACH,
 )
+from systems.mmo_protocol import unpack_sparse_dna_bytes
 
 
 def attach_to_gateway(client_id: int, timeout: float = 10.0) -> OrganismSharedMemory:
@@ -60,6 +65,7 @@ class HemisphereWorker:
         schema_path: str = "species_org_v12.json",
         dna=None,
         tier: int = 6,
+        seed: int = None,
         tau_callosum: int = None,
         tau_fast: int = None,
         env_width: float = 1000.0,
@@ -74,8 +80,8 @@ class HemisphereWorker:
         self.env_width = float(env_width)
         self.env_height = float(env_height)
 
-        self.blueprint = OrganismBlueprint(schema_path)
-        self.curriculum = Curriculum(blueprint=self.blueprint)
+        self.blueprint = OrganismBlueprint(schema_path, seed=seed)
+        self.curriculum = Curriculum(blueprint=self.blueprint, seed=seed)
         self.tau_callosum = int(self.blueprint.tau_callosum if tau_callosum is None else tau_callosum)
         self.tau_fast = int(self.blueprint.tau_callosum_fast if tau_fast is None else tau_fast)
 
@@ -145,7 +151,7 @@ class HemisphereWorker:
         self.ecb_2ag = np.zeros(N, dtype=np.float64)
         self.domain_ip3 = np.zeros(D, dtype=np.float64)
         self.domain_lactate = np.full(D, 1.5, dtype=np.float64)
-        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25], dtype=np.float64)
+        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
         self.domain_potassium = np.full(D, 4.0, dtype=np.float64)
         self.domain_d_serine = np.full(D, 0.35, dtype=np.float64)
         self.domain_glycine = np.full(D, 0.20, dtype=np.float64)
@@ -153,7 +159,7 @@ class HemisphereWorker:
         self.oxytocin = np.zeros(D, dtype=np.float64)
         self.oxt_metabolite = np.zeros(D, dtype=np.float64)
         self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
-        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0], dtype=np.float64)
+        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.cx43_state = np.zeros((D, 4), dtype=np.float64)
         self.cx43_state[:, 0] = 0.75
         self.dopegal = np.full(D, 1.4, dtype=np.float64)
@@ -176,11 +182,52 @@ class HemisphereWorker:
         self.csc_indices = np.zeros(bp.synapse_count, dtype=np.int32)
         self.csc_indptr = np.zeros(N + 1, dtype=np.int32)
         self.compile_sparse_matrices()
+        init_p_struct_pnn(
+            self.weights, bp.node_biophysics_type, N, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(bp, 'purkinje_nodes', None)
+        )
+        self.adoption_epoch = 0
 
         # Ipsilateral sensory subsets
         self.eye_start = bp.idx_eye_l if self.side == "L" else bp.idx_eye_r
         self.eye_angle = -30.0 if self.side == "L" else 30.0
         self.ipsi_motors = bp.motor_l if self.side == "L" else bp.motor_r
+
+    def reinitialize_from_shm_zygote(self, epoch: int):
+        """Hot-reloads adopted sexual zygote DNA from shm_zygote in lockstep across workers."""
+        ep, comp = self.shm.read_zygote_dna()
+        if ep <= self.adoption_epoch or not comp:
+            return False
+        bp = self.blueprint
+        new_dna = unpack_sparse_dna_bytes(comp)
+        self.dna = new_dna.copy()
+        self.weights = np.abs(self.dna[:bp.synapse_count]) * (bp.flat_anatomy_mask * self.flat_tier_mask)
+        if len(self.dna) >= bp.synapse_count + len(bp.physio_start):
+            self.physio_dna = self.dna[bp.synapse_count:bp.synapse_count + len(bp.physio_start)].copy()
+        self.neuron_health = np.where(self.allowed_node_mask, 1.0, 0.0).astype(np.float64)
+        apply_pcdh_culling(
+            self.num_neurons, self.weights, self.neuron_health,
+            bp.distance_buffer, bp.protected_nodes_mask, bp.node_biophysics_type,
+            r_crowd=3.5, crowd_capacity=6, survival_coeff=0.08,
+            phylogenetic_mask=None, flat_anatomy_mask=bp.flat_anatomy_mask,
+            pcdh_nbr_indices=getattr(bp, 'pcdh_nbr_indices', None),
+            pcdh_nbr_indptr=getattr(bp, 'pcdh_nbr_indptr', None),
+            pcdh_r_crowd=getattr(bp, 'pcdh_r_crowd', 3.5),
+        )
+        self.compile_sparse_matrices()
+        init_p_struct_pnn(
+            self.weights, bp.node_biophysics_type, self.num_neurons, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(bp, 'purkinje_nodes', None)
+        )
+        self.activations.fill(0.0)
+        self.inputs.fill(0.0)
+        self.calcium.fill(0.0)
+        self.node_traces.fill(0.0)
+        self.synaptic_tags.fill(0.0)
+        self.cog_state.fill(0.0)
+        self.signal_history.fill(0.0)
+        self.adoption_epoch = int(ep)
+        return True
 
     def compile_sparse_matrices(self):
         compile_sparse_matrices_numba(
@@ -312,6 +359,10 @@ class HemisphereWorker:
         bp = self.blueprint
         N = self.num_neurons
         sun_intensity = 1.0
+        if sensory_slot is not None and len(sensory_slot) > EXT_ADOPTION_EPOCH:
+            ep_in = int(sensory_slot[EXT_ADOPTION_EPOCH])
+            if ep_in > self.adoption_epoch:
+                self.reinitialize_from_shm_zygote(ep_in)
         if inject_sensors and sensory_slot is not None:
             sun_intensity = self._inject_ipsilateral_world_sensors(sensory_slot)
         else:
@@ -404,6 +455,8 @@ class HemisphereWorker:
             scratch_db=self.brain_scratch_db,
             p_struct=self.p_struct,
             cog_state=self.cog_state,
+            node_in_domain_pos=getattr(bp, 'node_in_domain_pos', None),
+            hipp_pfc_nodes=getattr(bp, 'hipp_pfc_nodes', None),
         )
 
         # Zero non-local activations so this hemisphere stays strictly partitioned
@@ -447,6 +500,7 @@ def run_hemisphere_worker():
     parser.add_argument("--schema", type=str, default="species_org_v12.json")
     parser.add_argument("--dna", type=str, default="")
     parser.add_argument("--tier", type=int, default=6)
+    parser.add_argument("--seed", type=int, default=839149)
     parser.add_argument("--tau-callosum", type=int, default=None)
     parser.add_argument("--tau-fast", type=int, default=None)
     args = parser.parse_args()
@@ -458,7 +512,7 @@ def run_hemisphere_worker():
         dna = d["dna"] if "dna" in d else d["weights"]
 
     worker = HemisphereWorker(
-        shm_ctx, side=args.side, schema_path=args.schema, dna=dna, tier=args.tier,
+        shm_ctx, side=args.side, schema_path=args.schema, dna=dna, tier=args.tier, seed=args.seed,
         tau_callosum=args.tau_callosum, tau_fast=args.tau_fast
     )
     print(f"⚡ HEMISPHERE_{args.side} operational (tau_callosum={worker.tau_callosum}, tau_fast={worker.tau_fast}).")

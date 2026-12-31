@@ -3,643 +3,962 @@
 FILE: client.py
 ========================================
 
-# Autonomous MMO Biological Client
-# Reuses core/physics_engine.py and core/physiology_engine.py directly.
-# Streams individual actuator intents (thrusters, bite) matching headed.py.
-# All comments and markers strictly use Python # syntax throughout.
-import time
+# client.py
+# Autonomous MMO Biological Client (v12 + Priority 4 Ecology + Dual-Channel UDP/TCP)
+# Preserves Weismann Barrier (immutable germline_dna on server) and saves Dale-signed
+# somatic plasticity on graceful shutdown ("Saving the Soul") to champions/client_<id>_soul.npz.
+# All comments strictly use Python # syntax throughout.
+import argparse
+import math
+import os
+import random
+import signal
 import socket
 import struct
-import argparse
+import time
 import numpy as np
-import traceback
-import math
 
-from core.physiology_engine import (
-    brain_step,
-    syncytium_step,
-    compile_sparse_matrices_numba
-)
+from core.curriculum import Curriculum
+from core.genetics import generate_dna
 from core.physics_engine import (
     calculate_olfactory_signals,
-    calculate_thermal_sensors
+    calculate_tactile_signals,
+    calculate_thermal_sensors,
+    local_temperature_at,
+)
+from core.physiology_engine import (
+    apply_pcdh_culling,
+    apply_the_harrowing,
+    brain_step,
+    compile_sparse_matrices_numba,
+    init_p_struct_pnn,
+    syncytium_step,
 )
 from core.vision_engine import calculate_retinotopic_vision
-from core.genetics import mutate_dna
-from core.curriculum import Curriculum
 from models.organism import OrganismBlueprint
 from systems.mmo_protocol import (
     SERVER_IP, SERVER_PORT,
     OP_HANDSHAKE, OP_TICK, OP_ACK, OP_ERROR, OP_DISCONNECT,
-    OP_EGG_LAY, OP_ADOPT_EGG,
-    FMT_SERVER_TICK_HDR, SZ_SERVER_TICK_HDR,
+    OP_EGG_LAY, OP_EGG_HATCH, OP_ADOPT_EGG, OP_REBIRTH, OP_EGG_ACK,
+    OESTRUS_OESTRUS,
+    TcpFrameBuffer, send_tcp_frame, recv_tcp_frame_blocking,
+    pack_handshake_tcp, unpack_ack_tcp, unpack_adopt_egg_tcp,
+    CFLAG_ASLEEP, CFLAG_FROZEN, CFLAG_RECEPTIVE,
+    SFLAG_TOUCH_L, SFLAG_TOUCH_R, SFLAG_PAIN_L, SFLAG_PAIN_R,
+    SFLAG_BIRD_ATTACK, SFLAG_MEAL, SFLAG_MATED, SFLAG_TOXIN_CRAMP,
+    SFLAG_IN_BURROW, SFLAG_SPERMATHECA,
+    EGG_ACK_ACCEPTED,
     FMT_CLIENT_TICK_HDR,
-    FMT_EGG_LAY_HDR,
-    FMT_ADOPT_EGG_HDR, SZ_ADOPT_EGG_HDR
+    FMT_SERVER_TICK_HDR, SZ_SERVER_TICK_HDR,
+    FMT_TICK_FOOD, SZ_TICK_FOOD,
+    FMT_TICK_BIRD, SZ_TICK_BIRD,
+    FMT_TICK_PEBBLE, SZ_TICK_PEBBLE,
+    FMT_TICK_PEER, SZ_TICK_PEER,
+    FMT_EGG_LAY_HDR, FMT_EGG_ACK, SZ_EGG_ACK,
+    FMT_REBIRTH_TCP,
 )
+from systems.simulator import refresh_synaptic_maturity_numba
+from systems.state_manager import _upgrade_physio_tail_if_compatible
 
-def main():
-    parser = argparse.ArgumentParser(description="Autonomous MMO Biological Client")
-    parser.add_argument('--id', type=int, default=1, help="Client entity ID.")
-    parser.add_argument('--dna', type=str, default="champions/tier_0_best.npz", help="Path to champion DNA npz.")
-    parser.add_argument('--schema', type=str, default="species_org_v12.json", help="Path to species JSON schema.")
-    parser.add_argument('--server', type=str, default=SERVER_IP, help="Server IP address.")
-    parser.add_argument('--port', type=int, default=SERVER_PORT, help="Server UDP port.")
-    parser.add_argument('--tier', type=int, default=0, help="Curriculum Tier.")
-    args = parser.parse_args()
 
-    print(f"🧬 Booting MMO Organism Client #{args.id}...")
+def _safe_soul_path(client_id: int, requested_path: str) -> str:
+    """Prevents client soul saves from ever overwriting evolutionary tier_*_best.npz vaults."""
+    default_path = os.path.join("champions", f"client_{int(client_id)}_soul.npz")
+    if not requested_path:
+        return default_path
+    base = os.path.basename(requested_path)
+    if base.startswith("tier_") and base.endswith("_best.npz"):
+        print(f"⚠️ Refusing to overwrite vault {requested_path}; redirecting soul save to {default_path}")
+        return default_path
+    return requested_path
 
-    with open(args.schema, "r") as f:
-        schema_str = f.read()
 
-    blueprint = OrganismBlueprint(args.schema)
-    curriculum = Curriculum(blueprint=blueprint)
+def _is_in_burrow_py(px, py, env_objects):
+    for b_i in range(3):
+        if env_objects[16 + b_i, 4] > 0.5:
+            br = env_objects[16 + b_i, 2]
+            dx = px - env_objects[16 + b_i, 0]
+            dy = py - env_objects[16 + b_i, 1]
+            if (dx * dx + dy * dy) <= (br * br):
+                return True
+    return False
 
-    num_neurons = blueprint.num_neurons
-    num_domains = blueprint.num_domains
-    num_motors = len(blueprint.motor_nodes)
 
-    # 1. Load Initial Genome
-    try:
-        dna_data = np.load(args.dna)
-        current_dna = dna_data['weights'] if 'weights' in dna_data else dna_data['dna']
-        print(f"📄 Loaded champion DNA from {args.dna}")
-    except Exception:
-        from core.genetics import generate_dna
-        current_dna = generate_dna(blueprint, curriculum, args.tier)
-        print("🌱 Generated fresh exploratory DNA.")
+class MMOClient:
+    """
+    Importable v12 autonomous biological client supporting dual-channel UDP+TCP MMO,
+    Priority 4 ecology, realized-kinematics cerebellar/grid anchoring, oestrous heat
+    behaviour, and Dale-compliant somatic soul persistence.
+    """
+    def __init__(
+        self,
+        client_id: int = 1,
+        dna_path: str = "",
+        dna_array=None,
+        schema_path: str = "species_org_v12.json",
+        server_ip: str = SERVER_IP,
+        server_port: int = SERVER_PORT,
+        tier: int = 6,
+        seed: int = 839149,
+        soul_path: str = "",
+        save_soul: bool = True,
+    ):
+        self.client_id = int(client_id)
+        self.schema_path = schema_path
+        self.server_ip = server_ip
+        self.server_port = int(server_port)
+        self.tier = int(tier)
+        self.seed = int(seed)
+        self.save_soul_enabled = bool(save_soul)
+        self.soul_path = _safe_soul_path(self.client_id, soul_path)
 
-    weights = np.abs(current_dna[:blueprint.synapse_count]).copy()
-    physio_dna = current_dna[blueprint.synapse_count:].copy()
-    worm_cpg = max(1, int(physio_dna[2]))
+        with open(self.schema_path, "r") as f:
+            self.schema_str = f.read()
 
-    # 2. Pre-allocate Static Biological Memory Buffers
-    activations = np.zeros(num_neurons, dtype=np.float64)
-    inputs = np.zeros(num_neurons, dtype=np.float64)
-    calcium = np.zeros(num_neurons, dtype=np.float64)
-    vesicles = np.full(num_neurons, blueprint.max_vesicle_pool, dtype=np.float64)
-    node_traces = np.zeros(num_neurons, dtype=np.float64)
-    astrocyte_gaba = np.full(num_domains, blueprint.max_astrocyte_gaba, dtype=np.float64)
-    ambient_gaba = np.zeros(num_domains, dtype=np.float64)
-    dopamine = np.zeros(num_domains, dtype=np.float64)
-    serotonin = np.zeros(num_domains, dtype=np.float64)
-    norepinephrine = np.zeros(num_domains, dtype=np.float64)
-    acetylcholine = np.ones(num_domains, dtype=np.float64)
-    domain_calcium = np.zeros(num_domains, dtype=np.float64)
-    domain_potassium = np.full(num_domains, 4.0, dtype=np.float64)
-    domain_lactate = np.full(num_domains, 1.5, dtype=np.float64)
-    domain_ip3 = np.zeros(num_domains, dtype=np.float64)
-    domain_d_serine = np.full(num_domains, 0.35, dtype=np.float64)
-    domain_glycine = np.full(num_domains, 0.20, dtype=np.float64)
-    oxytocin = np.zeros(num_domains, dtype=np.float64)
-    oxt_metabolite = np.zeros(num_domains, dtype=np.float64)
-    ecb_2ag = np.zeros(num_neurons, dtype=np.float64)
-    lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
-    cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
-    iprgc_melanopsin = np.zeros(2, dtype=np.float64)
-    lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
-    cx43_state = np.zeros((num_domains, 4), dtype=np.float64)
-    cx43_state[:, 0] = 0.75
-    dopegal = np.full(num_domains, 1.4, dtype=np.float64)
-    signal_history = np.zeros((4, num_neurons), dtype=np.float64)
-    gaba_b_clamp = np.zeros(num_neurons, dtype=np.float64)
-    syncytium_weights = blueprint.syncytium_init_weights.copy() if hasattr(blueprint, "syncytium_init_weights") else blueprint.syncytium_adjacency.astype(np.float64).copy()
-    domain_activity = np.zeros(num_domains, dtype=np.float64)
-    melatonin = np.zeros(1, dtype=np.float64)
-    coma_counter = np.zeros(2, dtype=np.int64)
-    refractory_timers = np.zeros(num_neurons, dtype=np.float64)
-    signals = np.zeros(num_neurons, dtype=np.float64)
-    adenosine_pool = np.zeros(num_domains, dtype=np.float64)
-    metabolic_waste = np.zeros(num_neurons, dtype=np.float64)
-    vlpo_state = np.zeros(5, dtype=np.int32)
-    stomach = np.array([1000.0], dtype=np.float64)
-    neuron_health = np.ones(num_neurons, dtype=np.float64)
-    neuron_fatigue = np.zeros(num_neurons, dtype=np.float64)
-    synaptic_tags = np.zeros(num_neurons * num_neurons, dtype=np.float64)
-    p_struct = np.zeros(num_neurons * num_neurons, dtype=np.float32)
-    cog_state = np.zeros((6, num_neurons), dtype=np.float64)
-    vesicular_zinc = np.ones(num_neurons, dtype=np.float64)
-    sac_ach = np.zeros(num_neurons, dtype=np.float64)
-    sac_gaba = np.zeros(num_neurons, dtype=np.float64)
-    nitric_oxide = np.zeros(num_neurons, dtype=np.float64)
-    circadian_phase = np.zeros(1, dtype=np.float64)
-    # Phase 5.6 Sleep-Wake Reciprocal Dynamics & Multi-Scale Satiety Arrays
-    rem_ach = np.array([0.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
-    satiety_cck = np.zeros(1, dtype=np.float64)
-    satiety_leptin = np.full(1, 0.5, dtype=np.float64)
-    satiety_ghrelin = np.zeros(1, dtype=np.float64)
-    a1_receptors = np.zeros(num_domains, dtype=np.float64)
-    brain_scratch_nf = np.zeros((12, num_neurons), dtype=np.float64)
-    brain_scratch_nb = np.zeros((1, num_neurons), dtype=np.bool_)
-    brain_scratch_df = np.zeros((18, num_domains), dtype=np.float64)
-    brain_scratch_di = np.zeros((5, num_domains), dtype=np.int32)
-    brain_scratch_db = np.zeros((11, num_domains), dtype=np.bool_)
+        self.blueprint = OrganismBlueprint(self.schema_path, seed=self.seed)
+        self.curriculum = Curriculum(blueprint=self.blueprint, seed=self.seed)
+        bp = self.blueprint
+        N = bp.num_neurons
+        D = bp.num_domains
+        self.num_neurons = N
+        self.num_domains = D
+        self.num_motors = len(bp.motor_nodes)
 
-    resurrected_nodes = np.zeros(num_neurons, dtype=np.bool_)
-    resurrected_domains = np.zeros(num_neurons, dtype=np.int32)
-    allowed_node_mask = np.zeros(num_neurons, dtype=np.bool_)
-    allowed_nodes = curriculum.get_all_unlocked_nodes_up_to(args.tier)
-    allowed_node_mask[allowed_nodes] = True
-    dom_active_sync = np.array(
-        [any(allowed_node_mask[blueprint.astrocyte_domains[d]]) if d < len(blueprint.astrocyte_domains) else False for d in range(num_domains)],
-        dtype=np.bool_
-    )
-    tier_mask_2d = np.outer(allowed_node_mask, allowed_node_mask)
-    flat_tier_mask = tier_mask_2d.flatten().astype(np.float64)
+        # 1. Load initial germline genome (immutable Weismann copy)
+        if dna_array is not None:
+            loaded_dna = np.asarray(dna_array, dtype=np.float64).copy()
+        elif dna_path and os.path.exists(dna_path):
+            with np.load(dna_path) as data:
+                raw = data['weights'] if 'weights' in data else data['dna']
+                loaded_dna = np.asarray(raw, dtype=np.float64).copy()
+        else:
+            loaded_dna = generate_dna(bp, self.curriculum, target_tier=self.tier)
 
-    node_to_domain = np.zeros(num_neurons, dtype=np.int32)
-    for domain_idx, nodes in enumerate(blueprint.astrocyte_domains):
-        for node in nodes:
-            node_to_domain[node] = domain_idx
+        loaded_dna = _upgrade_physio_tail_if_compatible(loaded_dna, bp, bp.dna_length)
+        self.germline_dna = loaded_dna.copy()
 
-    max_synapses = num_neurons * num_neurons
-    csr_indices = np.zeros(max_synapses, dtype=np.int32)
-    csr_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
-    csc_indices = np.zeros(max_synapses, dtype=np.int32)
-    csc_indptr = np.zeros(num_neurons + 1, dtype=np.int32)
+        # World/tier parameters (updated by server OP_ACK / OP_ADOPT_EGG)
+        active_tier = self.curriculum.get_tier(self.tier)
+        self.env_width = 1000.0
+        self.env_height = 800.0
+        self.max_stomach = float(active_tier.max_stomach if getattr(active_tier, 'max_stomach', None) is not None else bp.max_stomach)
+        self.food_yield = float(active_tier.food_yield if getattr(active_tier, 'food_yield', None) is not None else 500.0)
+        self.egg_cost = float(active_tier.egg_cost if getattr(active_tier, 'egg_cost', None) is not None else (0.35 * self.max_stomach))
+        self.connectome_ratio_u = float(getattr(active_tier, 'connectome_ratio_u', 1.0))
+        self.radius_ratio_r = float(getattr(active_tier, 'radius_ratio_r', 1.0))
+        self.env_objects = np.zeros((32, 6), dtype=np.float64)
+        self.foods_meta = np.zeros((64, 5), dtype=np.float64)
 
-    compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr)
-    p_decay_rate = physio_dna[1]
+        # Phylogenetic & tier masks
+        self.allowed_node_mask = np.zeros(N, dtype=np.bool_)
+        self.allowed_node_mask[self.curriculum.get_all_unlocked_nodes_up_to(self.tier)] = True
+        self.phylogenetic_mask = np.zeros(N, dtype=np.bool_)
+        if self.tier > 0:
+            self.phylogenetic_mask[self.curriculum.get_all_unlocked_nodes_up_to(self.tier - 1)] = True
+        self.flat_tier_mask = np.outer(self.allowed_node_mask, self.allowed_node_mask).flatten().astype(np.float64)
+        self.combined_tier_anatomy_mask = bp.flat_anatomy_mask * self.flat_tier_mask
+        self.dom_active_sync = np.array(
+            [any(self.allowed_node_mask[bp.astrocyte_domains[d]]) if d < len(bp.astrocyte_domains) else False for d in range(D)],
+            dtype=np.bool_
+        )
+        self.node_to_domain = np.zeros(N, dtype=np.int32)
+        for d_idx, d_nodes in enumerate(bp.astrocyte_domains):
+            for n_i in d_nodes:
+                self.node_to_domain[n_i] = d_idx
 
-    # Pre-Warm Local Numba C-Engine
-    print("⚙️ Warming up Numba C-Engine locally (eliminates network lag spike)...")
-    _ = brain_step(
-        0,
-        activations, weights, inputs, neuron_health,
-        calcium, vesicles, node_traces,
-        astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
-        stomach, blueprint.max_stomach,
-        allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
-        refractory_timers, node_to_domain,
-        signals, blueprint.node_signs,
-        adenosine_pool, metabolic_waste,
-        neuron_fatigue, synaptic_tags,
-        csr_indices, csr_indptr, csc_indices, csc_indptr,
-        blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
-        vesicular_zinc,
-        sac_ach, sac_gaba,
-        num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
-        blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
-        blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,
-        num_domains, blueprint.trace_decay, p_decay_rate,
-        blueprint.flat_domains, blueprint.domain_offsets, blueprint.max_vesicle_pool,
-        physio_dna,
-        blueprint.flat_anatomy_mask, flat_tier_mask,
-        blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-        blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
-        blueprint.idx_eye_l, blueprint.idx_eye_r,
-        vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
-        blueprint.motor_domain_mask,
-        blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
-        circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
-        rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
-        nitric_oxide,
-        getattr(blueprint, 'idx_stomach_cramp', -1),
-        getattr(blueprint, 'visual_domains_mask', None),
-        getattr(blueprint, 'abgc_domains_mask', None),
-        getattr(blueprint, 'dg_domains_mask', None),
-        getattr(blueprint, 'idx_bite', -1),
-        ecb_2ag, domain_ip3, domain_lactate,
-        blueprint.idx_lhb_lateral, blueprint.idx_lhb_medial, lhb_state,
-        domain_potassium, blueprint.idx_amygdala_bla, domain_d_serine, domain_glycine,
-        cb_state,
-        blueprint.idx_io_climbing_l, blueprint.idx_io_climbing_r,
-        blueprint.idx_vestib_proprio_l, blueprint.idx_vestib_proprio_r,
-        getattr(blueprint, 'aldoc_domains_mask', None),
-        getattr(blueprint, 'cerebellar_domains_mask', None),
-        oxytocin, oxt_metabolite, blueprint.idx_oxytocin_pvn,
-        getattr(blueprint, 'idx_smell_bots_l', -1),
-        getattr(blueprint, 'idx_smell_bots_r', -1),
-        blueprint.idx_touch_l, blueprint.idx_touch_r,
-        iprgc_melanopsin, 1.0, lc_state, cx43_state, dopegal,
-        blueprint.node_hemisphere, blueprint.domain_hemisphere,
-        signal_history, blueprint.splenial_seam_mask,
-        blueprint.tau_callosum, blueprint.tau_callosum_fast,
-        gaba_b_clamp,
-        blueprint.idx_amygdala_bla_r, blueprint.idx_amygdala_cea_r,
-        blueprint.idx_lhb_lateral_r, blueprint.idx_lhb_medial_r,
-        getattr(blueprint, 'spinal_domain_mask', None),
-        scratch_nf=brain_scratch_nf, scratch_nb=brain_scratch_nb,
-        scratch_df=brain_scratch_df, scratch_di=brain_scratch_di,
-        scratch_db=brain_scratch_db
-    )
-    print("✅ Local Numba matrix compiled. Ready to stream!")
+        # Biological buffers (exact v12 shapes)
+        self.weights = np.zeros(bp.synapse_count, dtype=np.float64)
+        self.physio_dna = bp.physio_start.copy()
+        self.worm_decay = float(self.physio_dna[1])
+        self.worm_cpg = max(1, int(self.physio_dna[2]))
+        self.activations = np.zeros(N, dtype=np.float64)
+        self.inputs = np.zeros(N, dtype=np.float64)
+        self.calcium = np.zeros(N, dtype=np.float64)
+        self.vesicles = np.full(N, bp.max_vesicle_pool, dtype=np.float64)
+        self.node_traces = np.zeros(N, dtype=np.float64)
+        self.astrocyte_gaba = np.full(D, bp.max_astrocyte_gaba, dtype=np.float64)
+        self.ambient_gaba = np.zeros(D, dtype=np.float64)
+        self.dopamine = np.zeros(D, dtype=np.float64)
+        self.serotonin = np.zeros(D, dtype=np.float64)
+        self.norepinephrine = np.zeros(D, dtype=np.float64)
+        self.acetylcholine = np.ones(D, dtype=np.float64)
+        self.domain_calcium = np.zeros(D, dtype=np.float64)
+        self.domain_potassium = np.full(D, 4.0, dtype=np.float64)
+        self.domain_lactate = np.full(D, 1.5, dtype=np.float64)
+        self.domain_ip3 = np.zeros(D, dtype=np.float64)
+        self.domain_d_serine = np.full(D, 0.35, dtype=np.float64)
+        self.domain_glycine = np.full(D, 0.20, dtype=np.float64)
+        self.oxytocin = np.zeros(D, dtype=np.float64)
+        self.oxt_metabolite = np.zeros(D, dtype=np.float64)
+        self.ecb_2ag = np.zeros(N, dtype=np.float64)
+        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
+        self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
+        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.cx43_state = np.zeros((D, 4), dtype=np.float64)
+        self.cx43_state[:, 0] = 0.75
+        self.dopegal = np.full(D, 1.4, dtype=np.float64)
+        self.signal_history = np.zeros((4, N), dtype=np.float64)
+        self.gaba_b_clamp = np.zeros(N, dtype=np.float64)
+        self.syncytium_weights = bp.syncytium_init_weights.copy() if hasattr(bp, "syncytium_init_weights") else bp.syncytium_adjacency.astype(np.float64).copy()
+        self.domain_activity = np.zeros(D, dtype=np.float64)
+        self.domain_metab_state = np.zeros(D, dtype=np.float64)
+        self.node_metab_weight = np.asarray(getattr(bp, 'node_metab_weight', np.full(N, 0.75, dtype=np.float64)), dtype=np.float64)
+        self.node_synaptic_maturity = np.ones(N, dtype=np.float64)
+        self.raw_bird_odor = np.zeros(max(2, len(getattr(bp, 'bird_sensor_nodes', []))), dtype=np.float64)
+        self.bird_odor_state = np.zeros(16, dtype=np.float64)
+        self.bird_odor_state[0] = 1.0
+        self.bird_odor_state[1] = 1.0
+        self.metab_ema_state = np.array([0.85, 0.0], dtype=np.float64)
+        self.brain_rng_state = np.array([random.getrandbits(63) | 1, random.getrandbits(63) | 1], dtype=np.uint64)
 
-    def reinitialize_biology(new_dna):
-        nonlocal weights, physio_dna, current_dna, worm_cpg, p_decay_rate, egg_cooldown
-        current_dna = new_dna
-        weights = np.abs(new_dna[:blueprint.synapse_count]).copy()
-        physio_dna = new_dna[blueprint.synapse_count:].copy()
-        worm_cpg = max(1, int(physio_dna[2]))
-        p_decay_rate = physio_dna[1]
-        p_emb = physio_dna[18]
-        p_juv = physio_dna[19]
-        egg_cooldown = int(p_emb + p_juv)
+        self.melatonin = np.zeros(1, dtype=np.float64)
+        self.coma_counter = np.zeros(2, dtype=np.int64)
+        self.refractory_timers = np.zeros(N, dtype=np.float64)
+        self.signals = np.zeros(N, dtype=np.float64)
+        self.adenosine_pool = np.zeros(D, dtype=np.float64)
+        self.metabolic_waste = np.zeros(N, dtype=np.float64)
+        self.vlpo_state = np.zeros(5, dtype=np.int32)
+        self.stomach = np.array([self.max_stomach], dtype=np.float64)
+        self.neuron_health = np.ones(N, dtype=np.float64)
+        self.neuron_fatigue = np.zeros(N, dtype=np.float64)
+        self.synaptic_tags = np.zeros(bp.synapse_count, dtype=np.float64)
+        self.p_struct = np.zeros(bp.synapse_count, dtype=np.float32)
+        self.cog_state = np.zeros((6, N), dtype=np.float64)
+        self.vesicular_zinc = np.ones(N, dtype=np.float64)
+        self.sac_ach = np.zeros(N, dtype=np.float64)
+        self.sac_gaba = np.zeros(N, dtype=np.float64)
+        self.nitric_oxide = np.zeros(N, dtype=np.float64)
+        self.circadian_phase = np.zeros(1, dtype=np.float64)
+        self.resurrected_nodes = np.zeros(N, dtype=np.bool_)
+        self.resurrected_domains = np.zeros(N, dtype=np.int32)
+        self.rem_ach = np.array([0.0, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self.satiety_cck = np.zeros(1, dtype=np.float64)
+        self.satiety_leptin = np.full(1, 0.5, dtype=np.float64)
+        self.satiety_ghrelin = np.zeros(1, dtype=np.float64)
+        self.a1_receptors = np.zeros(D, dtype=np.float64)
+        self.brain_scratch_nf = np.zeros((12, N), dtype=np.float64)
+        self.brain_scratch_nb = np.zeros((1, N), dtype=np.bool_)
+        self.brain_scratch_df = np.zeros((18, D), dtype=np.float64)
+        self.brain_scratch_di = np.zeros((5, D), dtype=np.int32)
+        self.brain_scratch_db = np.zeros((11, D), dtype=np.bool_)
 
-        compile_sparse_matrices_numba(weights, num_neurons, csr_indices, csr_indptr, csc_indices, csc_indptr)
-        activations.fill(0.0)
-        calcium.fill(0.0)
-        vesicles.fill(blueprint.max_vesicle_pool)
-        node_traces.fill(0.0)
-        astrocyte_gaba.fill(blueprint.max_astrocyte_gaba)
-        ambient_gaba.fill(0.0)
-        dopamine.fill(0.0)
-        serotonin.fill(0.0)
-        norepinephrine.fill(0.0)
-        acetylcholine.fill(1.0)
-        adenosine_pool.fill(0.0)
-        metabolic_waste.fill(0.0)
-        neuron_fatigue.fill(0.0)
-        synaptic_tags.fill(0.0)
-        nitric_oxide.fill(0.0)
-        ecb_2ag.fill(0.0)
-        domain_d_serine.fill(0.35)
-        domain_glycine.fill(0.20)
-        domain_potassium.fill(4.0)
-        domain_lactate.fill(1.5)
-        domain_ip3.fill(0.0)
-        oxytocin.fill(0.0)
-        oxt_metabolite.fill(0.0)
-        lhb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0]
-        cb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
-        iprgc_melanopsin.fill(0.0)
-        lc_state[:] = [0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        cx43_state.fill(0.0)
-        cx43_state[:, 0] = 0.75
-        dopegal.fill(1.4)
-        signal_history.fill(0.0)
-        gaba_b_clamp.fill(0.0)
-        rem_ach[:] = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+        max_syn = bp.synapse_count
+        self.csr_indices = np.zeros(max_syn, dtype=np.int32)
+        self.csr_indptr = np.zeros(N + 1, dtype=np.int32)
+        self.csc_indices = np.zeros(max_syn, dtype=np.int32)
+        self.csc_indptr = np.zeros(N + 1, dtype=np.int32)
 
-        stomach[0] = 1000.0
-        neuron_health.fill(1.0)
-        coma_counter.fill(0)
-        vlpo_state.fill(0)
+        # Lifecycle & networking state
+        self.session_token = 0
+        self.tcp_sock = None
+        self.udp_sock = None
+        self.tcp_buf = TcpFrameBuffer()
+        self.frames_lived = 0
+        self.ticks_processed = 0
+        self.oestrous_phase = 0.0
+        self.oestrous_stage = 0
+        self.egg_cooldown = 0
+        self.clutch_seq = 0
+        self.pending_clutch_seq = 0
+        self.pending_clutch_time = 0.0
+        self.is_perished = False
+        self.last_rebirth_attempt = 0.0
+        self.last_brain_atp_burned = 0.0
+        self.motor_intents = [0.0] * self.num_motors
+        self.last_cflags = 0
+        self.adoptions_count = 0
+        self.eggs_accepted_count = 0
+        self.mated_events_count = 0
 
-    session_token = 0
-    client_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    print(f"📡 Sending Handshake to {args.server}:{args.port}...")
+        self.reinitialize_biology(self.germline_dna)
 
-    json_bytes = schema_str.encode('utf-8')
-    handshake_payload = struct.pack(f'<B I I {len(json_bytes)}s', OP_HANDSHAKE, args.id, len(json_bytes), json_bytes)
-    client_socket.sendto(handshake_payload, (args.server, args.port))
+    def reinitialize_biology(self, new_dna):
+        """Full v12 developmental reset: PCDH culling, CSR/CSC build, PNN scaffold, and maturity."""
+        bp = self.blueprint
+        N = self.num_neurons
+        new_dna = _upgrade_physio_tail_if_compatible(np.asarray(new_dna, dtype=np.float64), bp, bp.dna_length)
+        self.germline_dna = new_dna.copy()
+        self.weights = np.abs(self.germline_dna[:bp.synapse_count]) * self.combined_tier_anatomy_mask
+        self.physio_dna = self.germline_dna[bp.synapse_count:].copy()
+        self.worm_decay = float(self.physio_dna[1])
+        self.worm_cpg = max(1, int(self.physio_dna[2]))
+        p_emb = float(self.physio_dna[18])
+        p_juv = float(self.physio_dna[19])
+        self.egg_cooldown = int(p_emb + p_juv)
+        self.frames_lived = 0
 
-    client_socket.settimeout(5.0)
-    try:
-        data, _ = client_socket.recvfrom(65535)
-        opcode = struct.unpack('<B', data[:1])[0]
+        self.neuron_health.fill(1.0)
+        self.neuron_health[~self.allowed_node_mask] = 0.0
+        apply_pcdh_culling(
+            N, self.weights, self.neuron_health,
+            bp.distance_buffer, bp.protected_nodes_mask, bp.node_biophysics_type,
+            r_crowd=3.5, crowd_capacity=6, survival_coeff=0.08,
+            phylogenetic_mask=self.phylogenetic_mask,
+            flat_anatomy_mask=bp.flat_anatomy_mask,
+            pcdh_nbr_indices=getattr(bp, 'pcdh_nbr_indices', None),
+            pcdh_nbr_indptr=getattr(bp, 'pcdh_nbr_indptr', None),
+            pcdh_r_crowd=getattr(bp, 'pcdh_r_crowd', 3.5),
+        )
 
-        if opcode == OP_ACK:
-            _, _, token = struct.unpack('<B I I', data[:9])
-            session_token = token
-            print(f"✅ Handshake Accepted. Token: {session_token}. Entering World.")
-        elif opcode == OP_ADOPT_EGG:
-            _, _, token, spawn_x, spawn_y, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
-            session_token = token
-            dna_bytes = data[SZ_ADOPT_EGG_HDR:SZ_ADOPT_EGG_HDR + (dna_len * 4)]
-            adopted_dna = np.frombuffer(dna_bytes, dtype=np.float32).astype(np.float64)
-            reinitialize_biology(adopted_dna)
-            print(f"🐣 [EGG ADOPTED ON SPAWN] Reincarnated at nest ({spawn_x:.1f}, {spawn_y:.1f})!")
-        elif opcode == OP_ERROR:
-            print(f"❌ Handshake Rejected: ID {args.id} is taken or server is full!")
+        compile_sparse_matrices_numba(self.weights, N, self.csr_indices, self.csr_indptr, self.csc_indices, self.csc_indptr)
+        init_p_struct_pnn(self.weights, bp.node_biophysics_type, N, self.p_struct, self.csr_indices, self.csr_indptr, getattr(bp, 'purkinje_nodes', None))
+        refresh_synaptic_maturity_numba(self.weights, N, self.allowed_node_mask, self.node_synaptic_maturity, self.csr_indices, self.csr_indptr)
+
+        self.activations.fill(0.0)
+        self.inputs.fill(0.0)
+        self.signals.fill(0.0)
+        self.calcium.fill(0.0)
+        self.vesicles.fill(bp.max_vesicle_pool)
+        self.vesicular_zinc.fill(1.0)
+        self.sac_ach.fill(0.0)
+        self.sac_gaba.fill(0.0)
+        self.node_traces.fill(0.0)
+        self.astrocyte_gaba.fill(bp.max_astrocyte_gaba)
+        self.ambient_gaba.fill(0.0)
+        self.dopamine.fill(0.0)
+        self.serotonin.fill(0.0)
+        self.norepinephrine.fill(0.0)
+        self.acetylcholine.fill(1.0)
+        self.adenosine_pool.fill(0.0)
+        self.metabolic_waste.fill(0.0)
+        self.neuron_fatigue.fill(0.0)
+        self.synaptic_tags.fill(0.0)
+        self.cog_state.fill(0.0)
+        self.nitric_oxide.fill(0.0)
+        self.ecb_2ag.fill(0.0)
+        self.domain_d_serine.fill(0.35)
+        self.domain_glycine.fill(0.20)
+        self.domain_potassium.fill(4.0)
+        self.domain_lactate.fill(1.5)
+        self.domain_ip3.fill(0.0)
+        self.oxytocin.fill(0.0)
+        self.oxt_metabolite.fill(0.0)
+        self.lhb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0]
+        self.cb_state[:] = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        self.iprgc_melanopsin.fill(0.0)
+        self.lc_state[:] = [0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        self.cx43_state.fill(0.0)
+        self.cx43_state[:, 0] = 0.75
+        self.dopegal.fill(1.4)
+        self.signal_history.fill(0.0)
+        self.gaba_b_clamp.fill(0.0)
+        self.domain_activity.fill(0.0)
+        self.domain_metab_state.fill(0.0)
+        self.raw_bird_odor.fill(0.0)
+        self.bird_odor_state.fill(0.0)
+        self.bird_odor_state[0] = 1.0
+        self.bird_odor_state[1] = 1.0
+        self.metab_ema_state[:] = [0.85, 0.0]
+        self.rem_ach[:] = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+        self.satiety_cck.fill(0.0)
+        self.satiety_leptin.fill(0.5)
+        self.satiety_ghrelin.fill(0.0)
+        self.a1_receptors.fill(0.0)
+        self.resurrected_nodes.fill(False)
+        self.resurrected_domains.fill(0)
+        self.stomach[0] = self.max_stomach
+        self.coma_counter.fill(0)
+        self.vlpo_state.fill(0)
+        self.pending_clutch_seq = 0
+
+    def connect(self, timeout: float = 5.0):
+        """Establishes TCP handshake on port 5555 and binds non-blocking UDP socket."""
+        self.tcp_sock = socket.create_connection((self.server_ip, self.server_port), timeout=timeout)
+        hs_payload = pack_handshake_tcp(self.client_id, self.tier, self.schema_str, self.germline_dna)
+        send_tcp_frame(self.tcp_sock, OP_HANDSHAKE, hs_payload)
+        op, payload = recv_tcp_frame_blocking(self.tcp_sock, timeout=timeout)
+
+        if op == OP_ACK:
+            info = unpack_ack_tcp(payload)
+            self._apply_world_info(info)
+            self.session_token = info['token']
+            self.oestrous_phase = info['init_oestrous_phase']
+        elif op == OP_ADOPT_EGG:
+            info = unpack_adopt_egg_tcp(payload)
+            self._apply_world_info(info)
+            self.session_token = info['token']
+            self.oestrous_phase = info['init_oestrous_phase']
+            self.reinitialize_biology(info['zygote_dna'])
+            self.adoptions_count += 1
+        elif op == OP_ERROR:
+            raise RuntimeError(f"Server rejected handshake for client #{self.client_id}")
+        else:
+            raise RuntimeError(f"Unexpected handshake reply opcode: {op}")
+
+        self.tcp_sock.setblocking(False)
+        self.udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp_sock.setblocking(False)
+        self.send_intent_udp()
+
+    def _apply_world_info(self, info: dict):
+        self.env_width = float(info['env_width'])
+        self.env_height = float(info['env_height'])
+        self.max_stomach = float(info['max_stomach'])
+        self.food_yield = float(info['food_yield'])
+        self.egg_cost = float(info['egg_cost'])
+        self.connectome_ratio_u = float(info['connectome_ratio_u'])
+        self.radius_ratio_r = float(info['radius_ratio_r'])
+        self.env_objects[:, :] = info['env_objects']
+        self.stomach[0] = self.max_stomach
+
+    def build_intent_packet(self) -> bytes:
+        hdr = struct.pack(
+            FMT_CLIENT_TICK_HDR,
+            OP_TICK, self.client_id, self.session_token,
+            self.last_cflags, int(self.vlpo_state[0]), int(self.oestrous_stage),
+            self.num_motors, float(self.oestrous_phase), float(self.last_brain_atp_burned)
+        )
+        return hdr + struct.pack(f'<{self.num_motors}f', *self.motor_intents)
+
+    def send_intent_udp(self):
+        if self.udp_sock is not None:
+            self.udp_sock.sendto(self.build_intent_packet(), (self.server_ip, self.server_port))
+
+    def process_server_tick(self, data: bytes, now: float):
+        if len(data) < SZ_SERVER_TICK_HDR:
             return
-    except socket.timeout:
-        print("❌ Server did not respond to Handshake.")
-        return
+        (
+            _, _,
+            w_x, w_y, w_angle, v_real, omega_real,
+            w_stomach, w_max_stomach, w_health, body_temp_c,
+            sun_intensity, sun_x, sun_y, ambient_temp, wind_x, wind_y,
+            sflags, carried_pebble, server_oes_stage,
+            num_foods, num_birds, num_pebbles, num_peers
+        ) = struct.unpack(FMT_SERVER_TICK_HDR, data[:SZ_SERVER_TICK_HDR])
 
-    client_socket.setblocking(False)
-    running = True
-    frames_lived = 0
-    p_emb = physio_dna[18]
-    p_juv = physio_dna[19]
-    egg_cooldown = int(p_emb + p_juv)
-    ticks_processed = 0
+        self.max_stomach = float(w_max_stomach)
+        self.stomach[0] = float(w_stomach)
+        self.oestrous_stage = int(server_oes_stage)
+        self.env_objects[25, 0] = float(carried_pebble)
+        self.env_objects[25, 3] = float(body_temp_c)
+        self.env_objects[25, 4] = 1.0 if (sflags & SFLAG_IN_BURROW) else 0.0
 
-    is_perished = False
-    last_handshake_attempt = 0.0
+        off = SZ_SERVER_TICK_HDR
+        foods_x = np.zeros(num_foods, dtype=np.float64)
+        foods_y = np.zeros(num_foods, dtype=np.float64)
+        foods_active = np.zeros(num_foods, dtype=np.bool_)
+        for f in range(num_foods):
+            fx, fy, k_b, m_b = struct.unpack(FMT_TICK_FOOD, data[off:off + SZ_TICK_FOOD])
+            off += SZ_TICK_FOOD
+            foods_x[f] = fx
+            foods_y[f] = fy
+            if k_b == 255:
+                foods_active[f] = False
+                if f < len(self.foods_meta):
+                    self.foods_meta[f, 0] = 0.0
+            else:
+                foods_active[f] = True
+                if f < len(self.foods_meta):
+                    self.foods_meta[f, 0] = float(k_b)
+                    self.foods_meta[f, 1] = float(m_b)
 
-    motor_intents = [0.0] * num_motors
-    intent_hdr = struct.pack(FMT_CLIENT_TICK_HDR, OP_TICK, args.id, session_token, 0, 0, num_motors)
-    intent_payload = intent_hdr + struct.pack(f'<{num_motors}f', *motor_intents)
+        birds_x = np.zeros(max(1, num_birds), dtype=np.float32)
+        birds_y = np.zeros(max(1, num_birds), dtype=np.float32)
+        birds_active = np.zeros(max(1, num_birds), dtype=np.bool_)
+        birds_state = np.zeros(max(1, num_birds), dtype=np.uint32)
+        for b in range(num_birds):
+            bx, by, bs = struct.unpack(FMT_TICK_BIRD, data[off:off + SZ_TICK_BIRD])
+            off += SZ_TICK_BIRD
+            birds_x[b] = bx
+            birds_y[b] = by
+            birds_active[b] = True
+            birds_state[b] = bs
 
-    try:
-        while running:
-            current_time = time.time()
+        for p_i in range(min(6, num_pebbles)):
+            px, py, _holder = struct.unpack(FMT_TICK_PEBBLE, data[off:off + SZ_TICK_PEBBLE])
+            off += SZ_TICK_PEBBLE
+            self.env_objects[19 + p_i, 0] = px
+            self.env_objects[19 + p_i, 1] = py
+            self.env_objects[19 + p_i, 4] = 1.0
 
+        peers_x = np.zeros(max(1, num_peers), dtype=np.float64)
+        peers_y = np.zeros(max(1, num_peers), dtype=np.float64)
+        peers_active = np.zeros(max(1, num_peers), dtype=np.bool_)
+        has_peer_near = False
+        for p in range(num_peers):
+            _pw, pwx, pwy, _pa, _po, _pf = struct.unpack(FMT_TICK_PEER, data[off:off + SZ_TICK_PEER])
+            off += SZ_TICK_PEER
+            peers_x[p] = pwx
+            peers_y[p] = pwy
+            peers_active[p] = True
+            if math.hypot(pwx - w_x, pwy - w_y) <= 45.0:
+                has_peer_near = True
+
+        # Post-mating & oestrous neuroendocrine pulses
+        if sflags & SFLAG_MATED:
+            self.mated_events_count += 1
+            self.oxytocin[:] = np.minimum(5.0, self.oxytocin + 0.45)
+            self.dopamine[:] = np.minimum(5.0, self.dopamine + 0.35)
+        if self.oestrous_stage == OESTRUS_OESTRUS:
+            self.oxytocin[:] = np.minimum(5.0, self.oxytocin + 0.015)
+            if num_peers > 0:
+                self.dopamine[:] = np.minimum(5.0, self.dopamine + 0.01)
+
+        bp = self.blueprint
+        self.inputs.fill(0.0)
+
+        # Full v12 Priority 4 sensory pipelines
+        calculate_olfactory_signals(
+            w_x, w_y, w_angle, bp.head_radius,
+            foods_x, foods_y, foods_active,
+            bp.food_sensor_nodes, bp.food_sensor_angles, bp.food_sensor_radii,
+            50.0, self.inputs, wind_x, wind_y, self.frames_lived,
+            None, self.foods_meta[:num_foods], getattr(bp, 'sensor_meta', None), self.env_objects
+        )
+        calculate_olfactory_signals(
+            w_x, w_y, w_angle, bp.head_radius,
+            birds_x, birds_y, birds_active,
+            bp.bird_sensor_nodes, bp.bird_sensor_angles, bp.bird_sensor_radii,
+            50.0, self.inputs, wind_x, wind_y, self.frames_lived,
+            self.raw_bird_odor, None, None, self.env_objects
+        )
+        if hasattr(bp, 'bots_sensor_nodes') and num_peers > 0:
+            calculate_olfactory_signals(
+                w_x, w_y, w_angle, bp.head_radius,
+                peers_x, peers_y, peers_active,
+                bp.bots_sensor_nodes, bp.bots_sensor_angles, bp.bots_sensor_radii,
+                50.0, self.inputs, wind_x, wind_y, self.frames_lived,
+                None, None, None, self.env_objects
+            )
+
+        calculate_tactile_signals(
+            w_x, w_y, w_angle, bp.head_radius,
+            foods_x, foods_y, foods_active,
+            bp.tactile_sensor_nodes, bp.tactile_sensor_angles, bp.tactile_sensor_radii,
+            self.inputs, self.env_width, self.env_height,
+            peers_x, peers_y, peers_active, self.env_objects
+        )
+
+        # Stereo thermoreception including local microclimates & peer huddling warmth
+        smeta = getattr(bp, 'sensor_meta', None)
+        if smeta is not None:
+            huddle_warmth = 0.0
+            raw_t = local_temperature_at(w_x, w_y, ambient_temp, sun_intensity, sun_x, sun_y, self.env_objects)
+            if raw_t < 20.0 and num_peers > 0:
+                hs = 0.0
+                for p in range(num_peers):
+                    hd = math.hypot(w_x - peers_x[p], w_y - peers_y[p])
+                    if hd < 60.0:
+                        hs += 1.0 - (hd / 60.0)
+                if hs > 0.0:
+                    huddle_warmth = (20.0 - raw_t) * min(0.85, 0.55 * hs)
+            for h_i in range(int(smeta[15, 0])):
+                idx_h = int(smeta[h_i, 0])
+                if 0 <= idx_h < len(self.inputs):
+                    ah = w_angle + smeta[h_i, 1]
+                    rh = bp.head_radius * smeta[h_i, 2]
+                    ts = local_temperature_at(w_x + math.cos(ah) * rh, w_y + math.sin(ah) * rh, ambient_temp, sun_intensity, sun_x, sun_y, self.env_objects) + huddle_warmth
+                    self.inputs[idx_h] = min(1.0, (ts - 25.0) / 25.0) if ts > 25.0 else 0.0
+            for c_i in range(int(smeta[15, 1])):
+                idx_c = int(smeta[2 + c_i, 0])
+                if 0 <= idx_c < len(self.inputs):
+                    ac = w_angle + smeta[2 + c_i, 1]
+                    rc = bp.head_radius * smeta[2 + c_i, 2]
+                    ts = local_temperature_at(w_x + math.cos(ac) * rc, w_y + math.sin(ac) * rc, ambient_temp, sun_intensity, sun_x, sun_y, self.env_objects) + huddle_warmth
+                    self.inputs[idx_c] = min(1.0, (20.0 - ts) / 20.0) if ts < 20.0 else 0.0
+        else:
+            calculate_thermal_sensors(body_temp_c, self.inputs, bp.hot_sensor_indices, bp.cold_sensor_indices)
+
+        # Dual 8x8 3D retinotopic vision with birds_state, peers, rocks & food morphs
+        calculate_retinotopic_vision(
+            w_x, w_y, w_angle, -30.0, 60.0, 8, 8, bp.idx_eye_l,
+            foods_x, foods_y, foods_active, 5.0,
+            birds_x, birds_y, birds_active, 8.0,
+            self.env_width, self.env_height, self.inputs,
+            sun_x, sun_y, sun_intensity, birds_state,
+            peers_x, peers_y, peers_active, 8.0,
+            self.env_objects, self.foods_meta[:num_foods]
+        )
+        calculate_retinotopic_vision(
+            w_x, w_y, w_angle, 30.0, 60.0, 8, 8, bp.idx_eye_r,
+            foods_x, foods_y, foods_active, 5.0,
+            birds_x, birds_y, birds_active, 8.0,
+            self.env_width, self.env_height, self.inputs,
+            sun_x, sun_y, sun_intensity, birds_state,
+            peers_x, peers_y, peers_active, 8.0,
+            self.env_objects, self.foods_meta[:num_foods]
+        )
+
+        # Touch, bilateral pain, and spinothalamic amygdala drives
+        touch_l = bool(sflags & SFLAG_TOUCH_L)
+        touch_r = bool(sflags & SFLAG_TOUCH_R)
+        pain_l = bool(sflags & SFLAG_PAIN_L)
+        pain_r = bool(sflags & SFLAG_PAIN_R)
+        bird_attack = bool(sflags & SFLAG_BIRD_ATTACK)
+        meal_trig = bool(sflags & SFLAG_MEAL)
+        toxin_cramp = bool(sflags & SFLAG_TOXIN_CRAMP)
+
+        if touch_l and bp.idx_touch_l >= 0: self.inputs[bp.idx_touch_l] = max(self.inputs[bp.idx_touch_l], 1.0)
+        if touch_r and bp.idx_touch_r >= 0: self.inputs[bp.idx_touch_r] = max(self.inputs[bp.idx_touch_r], 1.0)
+        if pain_l and bp.idx_pain_l >= 0: self.inputs[bp.idx_pain_l] = 1.0
+        if pain_r and bp.idx_pain_r >= 0: self.inputs[bp.idx_pain_r] = 1.0
+        if bird_attack and bp.idx_pain_int >= 0: self.inputs[bp.idx_pain_int] = 1.0
+
+        sp_l = max(1.0 if bird_attack else 0.0, 1.0 if pain_l else 0.0)
+        sp_r = max(1.0 if bird_attack else 0.0, 1.0 if pain_r else 0.0)
+        if bp.idx_amygdala_cea >= 0: self.inputs[bp.idx_amygdala_cea] = sp_l
+        if bp.idx_amygdala_bla >= 0: self.inputs[bp.idx_amygdala_bla] = min(1.0, 0.5 * sp_l)
+        if bp.idx_amygdala_cea_r >= 0: self.inputs[bp.idx_amygdala_cea_r] = sp_r
+        if bp.idx_amygdala_bla_r >= 0: self.inputs[bp.idx_amygdala_bla_r] = min(1.0, 0.5 * sp_r)
+
+        # Interoception & delayed visceral CTA cramp
+        stomach_ratio = max(0.0, min(1.0, self.stomach[0] / max(1.0, self.max_stomach)))
+        if bp.idx_hunger_hypothalamus >= 0:
+            self.inputs[bp.idx_hunger_hypothalamus] = min(1.0, (0.45 - stomach_ratio) / 0.30) if stomach_ratio < 0.45 else 0.0
+        if bp.idx_sated >= 0:
+            self.inputs[bp.idx_sated] = min(1.0, (stomach_ratio - 0.50) / 0.35) if stomach_ratio > 0.50 else 0.0
+        if bp.idx_stomach_cramp >= 0:
+            cramp_v = min(1.0, (0.10 - stomach_ratio) / 0.08) if stomach_ratio < 0.10 else 0.0
+            if toxin_cramp:
+                cramp_v = max(cramp_v, 0.92)
+            self.inputs[bp.idx_stomach_cramp] = cramp_v
+
+        if meal_trig:
+            self.satiety_cck[0] = min(1.0, self.satiety_cck[0] + 0.35)
+            orexin_lvl = max(0.0, min(1.0, (self.satiety_ghrelin[0] * 0.65) + ((1.0 - self.satiety_leptin[0]) * 0.35)))
+            self.dopamine[:] += ((3.0 / self.num_domains) * (1.0 + (orexin_lvl * 2.0)))
+
+        # Realized-kinematics cerebellar SPE + PoS_HD heading ring + MEC_GRID speed torus
+        v_pred = max(0.0, float(self.cb_state[4]))
+        omega_pred = float(self.cb_state[5])
+        spe_l = max(0.0, min(1.5, abs(v_real - v_pred) + max(0.0, omega_pred - omega_real)))
+        spe_r = max(0.0, min(1.5, abs(v_real - v_pred) + max(0.0, omega_real - omega_pred)))
+        if bp.idx_vestib_proprio_l >= 0 and bp.idx_vestib_proprio_r >= 0:
+            d_cb = int(self.node_to_domain[bp.idx_vestib_proprio_l])
+            g_evs = 0.50 + 0.50 * min(1.0, float(self.acetylcholine[d_cb]))
+            self.inputs[bp.idx_vestib_proprio_l] = max(0.0, min(1.0, (0.28 + v_real * 0.45 - omega_real * 1.25) * g_evs))
+            self.inputs[bp.idx_vestib_proprio_r] = max(0.0, min(1.0, (0.28 + v_real * 0.45 + omega_real * 1.25) * g_evs))
+        if bp.idx_io_climbing_l >= 0:
+            self.inputs[bp.idx_io_climbing_l] = max(self.inputs[bp.idx_io_climbing_l], spe_l)
+        if bp.idx_io_climbing_r >= 0:
+            self.inputs[bp.idx_io_climbing_r] = max(self.inputs[bp.idx_io_climbing_r], spe_r)
+
+        if v_real > 0.01 or abs(omega_real) > 0.005:
+            spd_drive = min(1.0, v_real * 0.28)
+            for i_h in getattr(bp, 'pos_hd_exc_nodes', ()):
+                if self.allowed_node_mask[i_h]:
+                    pref = (float(i_h % 6) / 6.0) * (2.0 * math.pi)
+                    c_val = math.cos(w_angle - pref)
+                    if c_val > 0.35:
+                        self.inputs[i_h] = max(self.inputs[i_h], 0.35 + (0.45 * c_val))
+            for i_g in getattr(bp, 'mec_grid_exc_nodes', ()):
+                if self.allowed_node_mask[i_g]:
+                    self.inputs[i_g] = max(self.inputs[i_g], spd_drive)
+
+        # 6 biological sub-frames per 10Hz network tick
+        accumulated = np.zeros(self.num_motors, dtype=np.float64)
+        stomach_before = float(self.stomach[0])
+        brain_dead = False
+        p_emb = float(self.physio_dna[18])
+        p_juv = float(self.physio_dna[19])
+        min_mat = int(p_emb + p_juv)
+        deferred_mask = getattr(bp, 'deferred_harrowing_mask', None)
+
+        for _ in range(6):
+            self.frames_lived += 1
+            if self.worm_cpg > 0 and bp.idx_cpg_pacemaker >= 0:
+                self.inputs[bp.idx_cpg_pacemaker] = math.sin(self.frames_lived * (2.0 * math.pi / float(self.worm_cpg)))
+            if self.frames_lived % 60 == 0:
+                refresh_synaptic_maturity_numba(self.weights, self.num_neurons, self.allowed_node_mask, self.node_synaptic_maturity, self.csr_indices, self.csr_indptr)
+
+            brain_dead = brain_step(
+                self.frames_lived,
+                self.activations, self.weights, self.inputs, self.neuron_health,
+                self.calcium, self.vesicles, self.node_traces,
+                self.astrocyte_gaba, self.ambient_gaba, self.dopamine, self.serotonin,
+                self.norepinephrine, self.acetylcholine, self.melatonin,
+                self.stomach, self.max_stomach,
+                self.allowed_node_mask, self.resurrected_nodes, self.resurrected_domains, self.coma_counter,
+                self.refractory_timers, self.node_to_domain,
+                self.signals, bp.node_signs,
+                self.adenosine_pool, self.metabolic_waste,
+                self.neuron_fatigue, self.synaptic_tags,
+                self.csr_indices, self.csr_indptr, self.csc_indices, self.csc_indptr,
+                bp.neuron_type, bp.distance_buffer, bp.r_max, bp.node_biophysics_type,
+                self.vesicular_zinc, self.sac_ach, self.sac_gaba,
+                self.num_neurons, bp.max_astrocyte_gaba, bp.gaba_recovery_rate,
+                bp.gaba_atp_tax, bp.calcium_spike, bp.calcium_decay,
+                bp.vesicle_depletion_rate, bp.vesicle_recovery_rate,
+                self.num_domains, bp.trace_decay, self.worm_decay,
+                bp.flat_domains, bp.domain_offsets, bp.max_vesicle_pool,
+                self.physio_dna, bp.flat_anatomy_mask, self.flat_tier_mask,
+                bp.protected_nodes_mask, bp.neuro_domains_mask,
+                bp.idx_hunger_hypothalamus, bp.idx_amygdala_cea, bp.idx_sated,
+                bp.idx_eye_l, bp.idx_eye_r,
+                self.vlpo_state, bp.idx_pain_l, bp.idx_pain_r, bp.idx_pain_int,
+                bp.motor_domain_mask,
+                bp.coma_threshold, bp.toxic_threshold, bp.sleep_threshold,
+                self.circadian_phase, bp.idx_scn, bp.hot_sensor_indices, bp.cold_sensor_indices,
+                self.rem_ach, self.satiety_cck, self.satiety_leptin, self.satiety_ghrelin, self.a1_receptors,
+                bp.fear_domains_mask, self.nitric_oxide,
+                getattr(bp, 'idx_stomach_cramp', -1),
+                getattr(bp, 'visual_domains_mask', None),
+                getattr(bp, 'abgc_domains_mask', None),
+                getattr(bp, 'dg_domains_mask', None),
+                getattr(bp, 'idx_bite', -1),
+                self.ecb_2ag, self.domain_ip3, self.domain_lactate,
+                bp.idx_lhb_lateral, bp.idx_lhb_medial, self.lhb_state,
+                self.domain_potassium, bp.idx_amygdala_bla, self.domain_d_serine, self.domain_glycine,
+                self.cb_state,
+                bp.idx_io_climbing_l, bp.idx_io_climbing_r,
+                bp.idx_vestib_proprio_l, bp.idx_vestib_proprio_r,
+                getattr(bp, 'aldoc_domains_mask', None),
+                getattr(bp, 'cerebellar_domains_mask', None),
+                self.oxytocin, self.oxt_metabolite, bp.idx_oxytocin_pvn,
+                getattr(bp, 'idx_smell_bots_l', -1), getattr(bp, 'idx_smell_bots_r', -1),
+                bp.idx_touch_l, bp.idx_touch_r,
+                self.iprgc_melanopsin, sun_intensity, self.lc_state, self.cx43_state, self.dopegal,
+                bp.node_hemisphere, bp.domain_hemisphere,
+                self.signal_history, bp.splenial_seam_mask,
+                bp.tau_callosum, bp.tau_callosum_fast,
+                self.gaba_b_clamp,
+                bp.idx_amygdala_bla_r, bp.idx_amygdala_cea_r,
+                bp.idx_lhb_lateral_r, bp.idx_lhb_medial_r,
+                getattr(bp, 'spinal_domain_mask', None),
+                self.brain_rng_state,
+                self.node_metab_weight, self.node_synaptic_maturity, self.connectome_ratio_u,
+                self.raw_bird_odor, bp.bird_sensor_nodes, self.bird_odor_state, self.domain_metab_state,
+                self.brain_scratch_nf, self.brain_scratch_nb,
+                self.brain_scratch_df, self.brain_scratch_di, self.brain_scratch_db,
+                self.p_struct, self.cog_state,
+                getattr(bp, 'node_in_domain_pos', None),
+                getattr(bp, 'hipp_pfc_nodes', None),
+                True
+            )
+
+            # Stage 1 & Heterochronous Stage 2 Harrowing
+            if self.frames_lived == int(p_emb):
+                pruned, _ = apply_the_harrowing(
+                    self.num_neurons, self.weights, self.synaptic_tags, self.node_traces,
+                    bp.protected_nodes_mask, 0.05, 0.04,
+                    phylogenetic_mask=self.phylogenetic_mask, deferred_mask=deferred_mask, only_deferred=False
+                )
+                if pruned > 0:
+                    compile_sparse_matrices_numba(self.weights, self.num_neurons, self.csr_indices, self.csr_indptr, self.csc_indices, self.csc_indptr)
+            elif deferred_mask is not None and self.frames_lived == min_mat:
+                pruned, _ = apply_the_harrowing(
+                    self.num_neurons, self.weights, self.synaptic_tags, self.node_traces,
+                    bp.protected_nodes_mask, 0.05, 0.04,
+                    phylogenetic_mask=self.phylogenetic_mask, deferred_mask=deferred_mask, only_deferred=True
+                )
+                if pruned > 0:
+                    compile_sparse_matrices_numba(self.weights, self.num_neurons, self.csr_indices, self.csr_indptr, self.csc_indices, self.csc_indptr)
+
+            is_lpgi_frozen = (self.lc_state[10] > 0.5)
+            for m_i, node_id in enumerate(bp.motor_nodes):
+                if self.vlpo_state[0] == 0 and self.allowed_node_mask[node_id] and self.neuron_health[node_id] > 0.0:
+                    twitch_onset = (0.65 if self.refractory_timers[node_id] == 0.0 else 0.22) * self.activations[node_id]
+                    m_tension = min(1.0, max(self.calcium[node_id] / 0.90, twitch_onset))
+                    if is_lpgi_frozen and node_id != bp.idx_bite:
+                        m_tension *= 0.15
+                else:
+                    m_tension = 0.0
+                accumulated[m_i] += m_tension
+
+        self.last_brain_atp_burned = max(0.0, stomach_before - float(self.stomach[0]))
+        step_gain = self.food_yield if meal_trig else 0.0
+        self.metab_ema_state[0] = (0.97 * self.metab_ema_state[0]) + (0.03 * (self.last_brain_atp_burned / 6.0))
+        self.metab_ema_state[1] = (0.985 * self.metab_ema_state[1]) + (0.015 * (step_gain - self.last_brain_atp_burned))
+
+        for d in range(self.num_domains):
+            d_nodes = bp.astrocyte_domains[d]
+            if d_nodes:
+                self.domain_calcium[d] = float(np.mean(self.calcium[d_nodes]))
+                self.domain_activity[d] = float(np.mean(self.node_traces[d_nodes]))
+
+        syncytium_step(
+            self.num_domains, bp.syncytium_adjacency,
+            self.dopamine, self.serotonin, self.norepinephrine, self.acetylcholine,
+            self.adenosine_pool, self.stomach, self.max_stomach, self.vlpo_state, 6,
+            self.domain_calcium, bp.seizure_threshold,
+            self.domain_potassium, self.domain_lactate, self.domain_ip3,
+            self.domain_d_serine, self.cx43_state, self.syncytium_weights,
+            self.domain_activity, bp.domain_hemisphere, self.dom_active_sync,
+            getattr(bp, 'syncytium_edges', None)
+        )
+
+        self.motor_intents = [float(accumulated[m_i] / 6.0) for m_i in range(self.num_motors)]
+        if self.egg_cooldown > 0:
+            self.egg_cooldown = max(0, self.egg_cooldown - 6)
+
+        # Hybrid Capital-Income + Oestrous Heat receptivity gate
+        intero_unlocked = (
+            (bp.idx_sated >= 0 and self.allowed_node_mask[bp.idx_sated]) or
+            (bp.idx_hunger_hypothalamus >= 0 and self.allowed_node_mask[bp.idx_hunger_hypothalamus])
+        )
+        capital_ok = (self.stomach[0] >= 0.70 * self.max_stomach) and ((not intero_unlocked) or self.satiety_leptin[0] >= 0.60)
+        p_ema = float(self.metab_ema_state[0])
+        f_net = float(self.metab_ema_state[1])
+        dyn_thresh = min(0.75 * self.max_stomach, self.egg_cost + (2.0 * 280.0 * self.radius_ratio_r * p_ema))
+        income_ok = (self.stomach[0] >= dyn_thresh) and ((not intero_unlocked) or self.satiety_leptin[0] >= 0.45) and (f_net >= 0.05 * p_ema)
+        is_receptive = (
+            self.vlpo_state[0] == 0
+            and self.frames_lived >= min_mat
+            and self.egg_cooldown <= 0
+            and self.oestrous_stage == OESTRUS_OESTRUS
+            and (capital_ok or income_ok)
+            and self.stomach[0] >= self.egg_cost
+        )
+
+        cflags = 0
+        if self.vlpo_state[0] > 0: cflags |= CFLAG_ASLEEP
+        if self.lc_state[10] > 0.5: cflags |= CFLAG_FROZEN
+        if is_receptive: cflags |= CFLAG_RECEPTIVE
+        self.last_cflags = cflags
+
+        # Compact UDP oviposition trigger (no 7.4 MB genome upload!)
+        has_sperm = bool(sflags & SFLAG_SPERMATHECA)
+        if is_receptive and (has_peer_near or has_sperm or num_peers == 0):
+            if self.pending_clutch_seq == 0 or (now - self.pending_clutch_time) > 0.5:
+                self.clutch_seq += 1
+                self.pending_clutch_seq = self.clutch_seq
+                self.pending_clutch_time = now
+                egg_pkt = struct.pack(FMT_EGG_LAY_HDR, OP_EGG_LAY, self.client_id, self.session_token, self.clutch_seq, float(w_x), float(w_y))
+                self.udp_sock.sendto(egg_pkt, (self.server_ip, self.server_port))
+
+        # Check death & request TCP rebirth/adoption
+        if w_health <= 0.0 or self.stomach[0] <= 0.0 or brain_dead:
+            if (not self.is_perished) or (now - self.last_rebirth_attempt > 2.0):
+                self.is_perished = True
+                self.last_rebirth_attempt = now
+                send_tcp_frame(self.tcp_sock, OP_REBIRTH, struct.pack(FMT_REBIRTH_TCP, self.client_id, self.session_token))
+        else:
+            self.is_perished = False
+
+        self.ticks_processed += 1
+
+    def poll_once(self, now: float = None):
+        if now is None:
+            now = time.time()
+        # Non-blocking TCP lifecycle replies (OP_ADOPT_EGG / OP_ACK)
+        if self.tcp_sock is not None:
             try:
                 while True:
-                    data, _ = client_socket.recvfrom(65535)
-                    opcode = struct.unpack('<B', data[:1])[0]
-
-                    if opcode == OP_TICK:
-                        if len(data) < SZ_SERVER_TICK_HDR:
-                            continue
-
-                        (
-                            _, _,
-                            w_x, w_y, w_angle,
-                            w_stomach, w_health,
-                            sun_intensity, sun_x, sun_y, ambient_temp,
-                            touch_l_b, touch_r_b, pain_l_b, pain_r_b,
-                            bird_attacking_b, meal_triggered_b,
-                            num_foods, num_birds, num_other_worms
-                        ) = struct.unpack(FMT_SERVER_TICK_HDR, data[:SZ_SERVER_TICK_HDR])
-
-                        stomach[0] = float(w_stomach)
-                        offset = SZ_SERVER_TICK_HDR
-
-                        foods_x = np.zeros(num_foods, dtype=np.float64)
-                        foods_y = np.zeros(num_foods, dtype=np.float64)
-                        for f in range(num_foods):
-                            fx, fy = struct.unpack('<2f', data[offset:offset+8])
-                            foods_x[f] = fx
-                            foods_y[f] = fy
-                            offset += 8
-
-                        birds_x = np.zeros(num_birds, dtype=np.float64)
-                        birds_y = np.zeros(num_birds, dtype=np.float64)
-                        for b in range(num_birds):
-                            bx, by = struct.unpack('<2f', data[offset:offset+8])
-                            birds_x[b] = bx
-                            birds_y[b] = by
-                            offset += 8
-
-                        other_worms_x = np.zeros(num_other_worms, dtype=np.float64)
-                        other_worms_y = np.zeros(num_other_worms, dtype=np.float64)
-                        for ow in range(num_other_worms):
-                            ow_x, ow_y = struct.unpack('<2f', data[offset:offset+8])
-                            other_worms_x[ow] = ow_x
-                            other_worms_y[ow] = ow_y
-                            offset += 8
-
-                        inputs.fill(0.0)
-
-                        calculate_olfactory_signals(
-                            w_x, w_y, w_angle, blueprint.head_radius,
-                            foods_x, foods_y, np.ones(num_foods, dtype=np.bool_),
-                            blueprint.food_sensor_nodes, blueprint.food_sensor_angles, blueprint.food_sensor_radii,
-                            300.0, inputs
-                        )
-                        calculate_olfactory_signals(
-                            w_x, w_y, w_angle, blueprint.head_radius,
-                            birds_x, birds_y, np.ones(num_birds, dtype=np.bool_),
-                            blueprint.bird_sensor_nodes, blueprint.bird_sensor_angles, blueprint.bird_sensor_radii,
-                            300.0, inputs
-                        )
-                        if num_other_worms > 0 and hasattr(blueprint, 'bots_sensor_nodes'):
-                            calculate_olfactory_signals(
-                                w_x, w_y, w_angle, blueprint.head_radius,
-                                other_worms_x, other_worms_y, np.ones(num_other_worms, dtype=np.bool_),
-                                blueprint.bots_sensor_nodes, blueprint.bots_sensor_angles, blueprint.bots_sensor_radii,
-                                300.0, inputs
-                            )
-
-                        calculate_thermal_sensors(ambient_temp, inputs, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices)
-
-                        calculate_retinotopic_vision(
-                            w_x, w_y, w_angle, -30.0, 60.0, 8, 8, blueprint.idx_eye_l,
-                            foods_x, foods_y, np.ones(num_foods, dtype=np.bool_), 5.0,
-                            birds_x, birds_y, np.ones(num_birds, dtype=np.bool_), 8.0,
-                            900.0, 800.0, inputs, sun_x, sun_y, sun_intensity,
-                            np.zeros(num_birds, dtype=np.uint32),
-                            other_worms_x, other_worms_y, np.ones(num_other_worms, dtype=np.bool_), 8.0
-                        )
-                        calculate_retinotopic_vision(
-                            w_x, w_y, w_angle, 30.0, 60.0, 8, 8, blueprint.idx_eye_r,
-                            foods_x, foods_y, np.ones(num_foods, dtype=np.bool_), 5.0,
-                            birds_x, birds_y, np.ones(num_birds, dtype=np.bool_), 8.0,
-                            900.0, 800.0, inputs, sun_x, sun_y, sun_intensity,
-                            np.zeros(num_birds, dtype=np.uint32),
-                            other_worms_x, other_worms_y, np.ones(num_other_worms, dtype=np.bool_), 8.0
-                        )
-
-                        inputs[blueprint.idx_touch_l] = 1.0 if touch_l_b else 0.0
-                        inputs[blueprint.idx_touch_r] = 1.0 if touch_r_b else 0.0
-                        inputs[blueprint.idx_pain_l] = 1.0 if pain_l_b else 0.0
-                        inputs[blueprint.idx_pain_r] = 1.0 if pain_r_b else 0.0
-                        inputs[blueprint.idx_pain_int] = 1.0 if bird_attacking_b else 0.0
-
-                        # Ascending Spinothalamic Tract: Amygdala Trauma Encoding
-                        spinothalamic_pain = max(inputs[blueprint.idx_pain_int], inputs[blueprint.idx_pain_l], inputs[blueprint.idx_pain_r])
-                        if blueprint.idx_amygdala_cea >= 0:
-                            inputs[blueprint.idx_amygdala_cea] = spinothalamic_pain
-                        if blueprint.idx_amygdala_bla >= 0:
-                            inputs[blueprint.idx_amygdala_bla] = min(1.0, 0.5 * spinothalamic_pain)
-
-                        stomach_ratio = max(0.0, min(1.0, stomach[0] / blueprint.max_stomach))
-
-                        # 1. Gastric Ghrelin / Vagal Empty-Signal (ramps up below 45% stomach, saturates at <= 15%)
-                        if blueprint.idx_hunger_hypothalamus >= 0:
-                            if stomach_ratio < 0.45:
-                                inputs[blueprint.idx_hunger_hypothalamus] = min(1.0, (0.45 - stomach_ratio) / 0.30)
-                            else:
-                                inputs[blueprint.idx_hunger_hypothalamus] = 0.0
-
-                        # 2. Vagal Stretch / Gastric Distension Receptor (ramps up above 50% stomach, saturates at >= 85%)
-                        if blueprint.idx_sated >= 0:
-                            if stomach_ratio > 0.50:
-                                inputs[blueprint.idx_sated] = min(1.0, (stomach_ratio - 0.50) / 0.35)
-                            else:
-                                inputs[blueprint.idx_sated] = 0.0
-
-                        # 3. Acute Ischemic / Agonal Gastric Cramp Nociceptor (ramps up below 10%, saturates at <= 2%)
-                        if hasattr(blueprint, 'idx_stomach_cramp') and blueprint.idx_stomach_cramp >= 0:
-                            if stomach_ratio < 0.10:
-                                inputs[blueprint.idx_stomach_cramp] = min(1.0, (0.10 - stomach_ratio) / 0.08)
-                            else:
-                                inputs[blueprint.idx_stomach_cramp] = 0.0
-
-                        if meal_triggered_b:
-                            if satiety_cck is not None:
-                                satiety_cck[0] = min(1.0, satiety_cck[0] + 0.35)
-                            # VTA Dopamine sensitization gated by neuroendocrine hormones, not raw stomach[0]
-                            orexin_level = max(0.0, min(1.0, (satiety_ghrelin[0] * 0.65) + ((1.0 - satiety_leptin[0]) * 0.35)))
-                            desperation_multiplier = 1.0 + (orexin_level * 2.0)
-                            dopamine[:] += ((3.0 / num_domains) * desperation_multiplier)
-
-                        accumulated_intents = np.zeros(num_motors, dtype=np.float64)
-                        brain_dead = False
-
-                        for _ in range(6):
-                            frames_lived += 1
-
-                            if worm_cpg > 0 and hasattr(blueprint, 'idx_cpg_pacemaker'):
-                                inputs[blueprint.idx_cpg_pacemaker] = math.sin(frames_lived * (2.0 * math.pi / float(worm_cpg)))
-
-                            brain_dead = brain_step(
-                                frames_lived,
-                                activations, weights, inputs, neuron_health,
-                                calcium, vesicles, node_traces,
-                                astrocyte_gaba, ambient_gaba, dopamine, serotonin, norepinephrine, acetylcholine, melatonin,
-                                stomach, blueprint.max_stomach,
-                                allowed_node_mask, resurrected_nodes, resurrected_domains, coma_counter,
-                                refractory_timers, node_to_domain,
-                                signals, blueprint.node_signs,
-                                adenosine_pool, metabolic_waste,
-                                neuron_fatigue, synaptic_tags,
-                                csr_indices, csr_indptr, csc_indices, csc_indptr,
-                                blueprint.neuron_type, blueprint.distance_buffer, blueprint.r_max, blueprint.node_biophysics_type,
-                                vesicular_zinc,
-                                sac_ach, sac_gaba,
-                                num_neurons, blueprint.max_astrocyte_gaba, blueprint.gaba_recovery_rate,
-                                blueprint.gaba_atp_tax, blueprint.calcium_spike, blueprint.calcium_decay,
-                                blueprint.vesicle_depletion_rate, blueprint.vesicle_recovery_rate,
-                                num_domains, blueprint.trace_decay, p_decay_rate,
-                                blueprint.flat_domains, blueprint.domain_offsets, blueprint.max_vesicle_pool,
-                                physio_dna,
-                                blueprint.flat_anatomy_mask, flat_tier_mask,
-                                blueprint.protected_nodes_mask, blueprint.neuro_domains_mask,
-                                blueprint.idx_hunger_hypothalamus, blueprint.idx_amygdala_cea, blueprint.idx_sated,
-                                blueprint.idx_eye_l, blueprint.idx_eye_r,
-                                vlpo_state, blueprint.idx_pain_l, blueprint.idx_pain_r, blueprint.idx_pain_int,
-                                blueprint.motor_domain_mask,
-                                blueprint.coma_threshold, blueprint.toxic_threshold, blueprint.sleep_threshold,
-                                circadian_phase, blueprint.idx_scn, blueprint.hot_sensor_indices, blueprint.cold_sensor_indices,
-                                rem_ach, satiety_cck, satiety_leptin, satiety_ghrelin, a1_receptors, blueprint.fear_domains_mask,
-                                nitric_oxide,
-                                getattr(blueprint, 'idx_stomach_cramp', -1),
-                                getattr(blueprint, 'visual_domains_mask', None),
-                                getattr(blueprint, 'abgc_domains_mask', None),
-                                getattr(blueprint, 'dg_domains_mask', None),
-                                getattr(blueprint, 'idx_bite', -1),
-                                ecb_2ag, domain_ip3, domain_lactate,
-                                blueprint.idx_lhb_lateral, blueprint.idx_lhb_medial, lhb_state,
-                                domain_potassium, blueprint.idx_amygdala_bla, domain_d_serine, domain_glycine,
-                                cb_state,
-                                blueprint.idx_io_climbing_l, blueprint.idx_io_climbing_r,
-                                blueprint.idx_vestib_proprio_l, blueprint.idx_vestib_proprio_r,
-                                getattr(blueprint, 'aldoc_domains_mask', None),
-                                getattr(blueprint, 'cerebellar_domains_mask', None),
-                                oxytocin, oxt_metabolite, blueprint.idx_oxytocin_pvn,
-                                getattr(blueprint, 'idx_smell_bots_l', -1),
-                                getattr(blueprint, 'idx_smell_bots_r', -1),
-                                blueprint.idx_touch_l, blueprint.idx_touch_r,
-                                iprgc_melanopsin, sun_intensity, lc_state, cx43_state, dopegal,
-                                blueprint.node_hemisphere, blueprint.domain_hemisphere,
-                                signal_history, blueprint.splenial_seam_mask,
-                                blueprint.tau_callosum, blueprint.tau_callosum_fast,
-                                gaba_b_clamp,
-                                blueprint.idx_amygdala_bla_r, blueprint.idx_amygdala_cea_r,
-                                blueprint.idx_lhb_lateral_r, blueprint.idx_lhb_medial_r,
-                                getattr(blueprint, 'spinal_domain_mask', None),
-                                scratch_nf=brain_scratch_nf, scratch_nb=brain_scratch_nb,
-                                scratch_df=brain_scratch_df, scratch_di=brain_scratch_di,
-                                scratch_db=brain_scratch_db,
-                                p_struct=p_struct, cog_state=cog_state
-                            )
-
-                            # Accumulate neuromuscular Ca2+ twitch-tetanus contractile tension for each motor node (thrusters and OUT_BITE)
-                            for m_i, node_id in enumerate(blueprint.motor_nodes):
-                                if vlpo_state[0] == 0 and allowed_node_mask[node_id] and neuron_health[node_id] > 0.0:
-                                    twitch_onset = (0.65 if refractory_timers[node_id] == 0.0 else 0.22) * activations[node_id]
-                                    m_tension = min(1.0, max(calcium[node_id] / 0.90, twitch_onset))
-                                else:
-                                    m_tension = 0.0
-                                accumulated_intents[m_i] += m_tension
-
-                        for d in range(num_domains):
-                            d_nodes = blueprint.astrocyte_domains[d] if d < len(blueprint.astrocyte_domains) else []
-                            if len(d_nodes) > 0:
-                                domain_calcium[d] = float(np.mean(calcium[d_nodes]))
-                                domain_activity[d] = float(np.mean(node_traces[d_nodes]))
-
-                        syncytium_step(
-                            num_domains, blueprint.syncytium_adjacency,
-                            dopamine, serotonin, norepinephrine, acetylcholine,
-                            adenosine_pool,
-                            stomach, blueprint.max_stomach, vlpo_state,
-                            6,
-                            domain_calcium, blueprint.seizure_threshold,
-                            domain_potassium, domain_lactate, domain_ip3,
-                            domain_d_serine, cx43_state, syncytium_weights,
-                            domain_activity, blueprint.domain_hemisphere,
-                            dom_active_sync
-                        )
-
-                        # Average motor intents across the 6 temporal integration sub-steps
-                        motor_intents = [float(accumulated_intents[m_i] / 6.0) for m_i in range(num_motors)]
-
-                        if egg_cooldown > 0:
-                            egg_cooldown -= 1
-                            
-                        # Require sexual maturity (frames_lived >= MIN_MATURATION_AGE) before surplus energy can trigger oviposition
-                        p_emb = physio_dna[18]
-                        p_juv = physio_dna[19]
-                        MIN_MATURATION_AGE = int(p_emb + p_juv)
-                        if frames_lived >= MIN_MATURATION_AGE and stomach[0] >= (0.70 * blueprint.max_stomach) and egg_cooldown <= 0:
-                            stomach[0] -= (0.35 * blueprint.max_stomach)
-                            egg_cooldown = 250
-                            child_dna = mutate_dna(current_dna, blueprint, curriculum, args.tier)
-                            dna_f32 = child_dna.astype(np.float32)
-                            dna_bytes = dna_f32.tobytes()
-
-                            egg_hdr = struct.pack(
-                                FMT_EGG_LAY_HDR,
-                                OP_EGG_LAY, args.id, session_token,
-                                float(w_x), float(w_y),
-                                len(dna_f32)
-                            )
-                            client_socket.sendto(egg_hdr + dna_bytes, (args.server, args.port))
-                            print(f"🥚 [OVIPOSITION] Laid egg at ({w_x:.1f}, {w_y:.1f})! Stomach: {stomach[0]:.1f}")
-
-                        is_dead = (w_health <= 0.0) or (stomach[0] <= 0.0) or brain_dead
-                        if is_dead:
-                            if not is_perished:
-                                print(f"💀 Organism #{args.id} perished (Health: {w_health:.1f}, ATP: {stomach[0]:.1f}). Requesting Egg Adoption / Reincarnation...")
-                                is_perished = True
-                                client_socket.sendto(handshake_payload, (args.server, args.port))
-                                last_handshake_attempt = current_time
-                            elif current_time - last_handshake_attempt > 2.0:
-                                client_socket.sendto(handshake_payload, (args.server, args.port))
-                                last_handshake_attempt = current_time
-                        else:
-                            is_perished = False
-
-                        # Package dynamic motor intents packet
-                        is_asleep_flag = 1 if vlpo_state[0] > 0 else 0
-                        sleep_stage_val = int(vlpo_state[0])
-
-                        intent_hdr = struct.pack(
-                            FMT_CLIENT_TICK_HDR,
-                            OP_TICK, args.id, session_token,
-                            is_asleep_flag, sleep_stage_val,
-                            num_motors
-                        )
-                        intent_payload = intent_hdr + struct.pack(f'<{num_motors}f', *motor_intents)
-                        ticks_processed += 1
-                        if ticks_processed == 1:
-                            labels = blueprint.get_node_labels()
-                            motor_names = [labels.get(m, f"M_{m}") for m in blueprint.motor_nodes]
-                            print(f"🚀 Streaming dynamic motor intents ({motor_names}): {motor_intents}")
-
-                    elif opcode == OP_ADOPT_EGG:
-                        _, _, token, spawn_x, spawn_y, dna_len = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
-                        session_token = token
-                        dna_bytes = data[SZ_ADOPT_EGG_HDR:SZ_ADOPT_EGG_HDR + (dna_len * 4)]
-                        adopted_dna = np.frombuffer(dna_bytes, dtype=np.float32).astype(np.float64)
-                        reinitialize_biology(adopted_dna)
-                        is_perished = False
-                        print(f"🐣 [EGG ADOPTED ON DEATH] Reincarnated into offspring at nest ({spawn_x:.1f}, {spawn_y:.1f})!")
-
-                    elif opcode == OP_ACK:
-                        _, _, token = struct.unpack('<B I I', data[:9])
-                        session_token = token
-                        reinitialize_biology(current_dna)
-                        is_perished = False
-                        print(f"🌟 [REINCARNATION] Fresh rebirth accepted. Token: {session_token}. Re-entering world.")
-
+                    chunk = self.tcp_sock.recv(65536)
+                    if not chunk:
+                        break
+                    for op, payload in self.tcp_buf.feed(chunk):
+                        if op == OP_ADOPT_EGG:
+                            info = unpack_adopt_egg_tcp(payload)
+                            self._apply_world_info(info)
+                            self.session_token = info['token']
+                            self.oestrous_phase = info['init_oestrous_phase']
+                            self.reinitialize_biology(info['zygote_dna'])
+                            self.adoptions_count += 1
+                            self.is_perished = False
+                        elif op == OP_ACK:
+                            info = unpack_ack_tcp(payload)
+                            self._apply_world_info(info)
+                            self.session_token = info['token']
+                            self.oestrous_phase = info['init_oestrous_phase']
+                            self.reinitialize_biology(self.germline_dna)
+                            self.is_perished = False
             except BlockingIOError:
                 pass
 
-            client_socket.sendto(intent_payload, (args.server, args.port))
-            time.sleep(0.016)
+        # Non-blocking UDP ticks & egg acks
+        if self.udp_sock is not None:
+            try:
+                while True:
+                    data, _ = self.udp_sock.recvfrom(65535)
+                    if not data:
+                        continue
+                    op = data[0]
+                    if op == OP_TICK:
+                        self.process_server_tick(data, now)
+                    elif op == OP_EGG_ACK and len(data) >= SZ_EGG_ACK:
+                        _, _cid, cseq, _eid, _sid, flags = struct.unpack(FMT_EGG_ACK, data[:SZ_EGG_ACK])
+                        if cseq == self.pending_clutch_seq:
+                            self.pending_clutch_seq = 0
+                        if flags & EGG_ACK_ACCEPTED:
+                            self.eggs_accepted_count += 1
+                            self.egg_cooldown = 250
+            except BlockingIOError:
+                pass
 
-    except Exception as e:
-        print(f"Client Error: {e}")
-        traceback.print_exc()
-    finally:
-        client_socket.sendto(struct.pack('<B I', OP_DISCONNECT, args.id), (args.server, args.port))
+    def save_soul(self) -> str:
+        """
+        "Saving the Soul": Atomically saves learned intra-lifetime somatic weights
+        with Dale's Principle signs restored (never touches tier_*_best.npz vaults).
+        """
+        bp = self.blueprint
+        N = self.num_neurons
+        signed_syn = (np.abs(self.weights).reshape((N, N)) * bp.node_signs[:, None]).ravel()
+        soul_dna = np.concatenate((signed_syn, self.physio_dna))
+        os.makedirs(os.path.dirname(self.soul_path) or ".", exist_ok=True)
+        tmp_path = self.soul_path[:-4] + ".tmp.npz" if self.soul_path.endswith(".npz") else self.soul_path + ".tmp.npz"
+        np.savez(tmp_path, weights=soul_dna, time=np.int64(self.frames_lived), client_id=np.int64(self.client_id), seed=np.int64(self.seed))
+        os.replace(tmp_path, self.soul_path)
+        return self.soul_path
+
+    def close(self):
+        if self.save_soul_enabled:
+            try:
+                p = self.save_soul()
+                print(f"💾 Saved Dale-signed somatic soul to {p}")
+            except Exception as e:
+                print(f"⚠️ Failed to save soul: {e}")
+        if self.udp_sock is not None:
+            try:
+                self.udp_sock.sendto(struct.pack('<B I', OP_DISCONNECT, self.client_id), (self.server_ip, self.server_port))
+            except OSError:
+                pass
+            self.udp_sock.close()
+            self.udp_sock = None
+        if self.tcp_sock is not None:
+            try:
+                self.tcp_sock.close()
+            except OSError:
+                pass
+            self.tcp_sock = None
+
+    def run(self, max_ticks: int = 0):
+        stop = {'flag': False}
+        def _sig_handler(_s, _f):
+            stop['flag'] = True
+        prev_term = signal.signal(signal.SIGTERM, _sig_handler)
+        try:
+            self.connect()
+            print(f"🧬 Client #{self.client_id} connected to {self.server_ip}:{self.server_port} (Tier {self.tier})")
+            while not stop['flag'] and (max_ticks <= 0 or self.ticks_processed < max_ticks):
+                self.poll_once()
+                self.send_intent_udp()
+                time.sleep(0.016)
+        except KeyboardInterrupt:
+            print(f"\n🛑 Client #{self.client_id} shutting down...")
+        finally:
+            signal.signal(signal.SIGTERM, prev_term)
+            self.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Autonomous v12 MMO Biological Client")
+    parser.add_argument('--id', type=int, default=1)
+    parser.add_argument('--dna', type=str, default="champions/tier_0_best.npz")
+    parser.add_argument('--schema', type=str, default="species_org_v12.json")
+    parser.add_argument('--server', type=str, default=SERVER_IP)
+    parser.add_argument('--port', type=int, default=SERVER_PORT)
+    parser.add_argument('--tier', type=int, default=6)
+    parser.add_argument('--seed', type=int, default=839149)
+    parser.add_argument('--soul-path', type=str, default="")
+    parser.add_argument('--no-save-soul', action='store_true')
+    parser.add_argument('--max-ticks', type=int, default=0)
+    args = parser.parse_args()
+
+    cli = MMOClient(
+        client_id=args.id,
+        dna_path=args.dna,
+        schema_path=args.schema,
+        server_ip=args.server,
+        server_port=args.port,
+        tier=args.tier,
+        seed=args.seed,
+        soul_path=args.soul_path,
+        save_soul=(not args.no_save_soul),
+    )
+    cli.run(max_ticks=args.max_ticks)
+
 
 if __name__ == "__main__":
     main()
@@ -650,13 +969,20 @@ FILE: client_gateway.py
 ========================================
 
 # client_gateway.py
+# Dual-Channel Master Gateway for Multi-Core Hemispheric Split (L + R + Midline).
+# Handles TCP lifecycle (OP_HANDSHAKE, OP_ADOPT_EGG, OP_REBIRTH) and UDP 10Hz ticks + OP_EGG_LAY.
+# All comments strictly use Python # syntax throughout.
 import argparse
-import select
+import os
 import socket
 import struct
 import sys
 import time
+import numpy as np
 
+from core.curriculum import Curriculum
+from core.genetics import generate_dna
+from models.organism import OrganismBlueprint
 from systems.ipc_shm import (
     OrganismSharedMemory,
     RING_BUFFER_DEPTH,
@@ -664,252 +990,396 @@ from systems.ipc_shm import (
     MAX_FOODS,
     MAX_BIRDS,
     MAX_OTHER_WORMS,
-    MAX_MOTORS
+    MAX_MOTORS,
+    EXT_V_REAL, EXT_OMEGA_REAL, EXT_MAX_STOMACH, EXT_FOOD_YIELD, EXT_EGG_COST,
+    EXT_BODY_TEMP, EXT_WIND_X, EXT_WIND_Y, EXT_SFLAGS, EXT_CARRIED_PEBBLE,
+    EXT_OESTRUS_STAGE, EXT_OESTRUS_PHASE, EXT_ADOPTION_EPOCH,
+    EXT_FOODS_META_OFF, EXT_BIRDS_STATE_OFF, EXT_PEBBLES_OFF,
+    EGRESS_OVIP_TRIG, EGRESS_EGG_X, EGRESS_EGG_Y, EGRESS_CFLAGS, EGRESS_BRAIN_ATP,
 )
 from systems.mmo_protocol import (
     SERVER_IP, SERVER_PORT,
     OP_HANDSHAKE, OP_TICK, OP_ACK, OP_ERROR, OP_DISCONNECT,
-    OP_ADOPT_EGG,
+    OP_EGG_LAY, OP_ADOPT_EGG, OP_REBIRTH, OP_EGG_ACK,
+    TcpFrameBuffer, send_tcp_frame, recv_tcp_frame_blocking,
+    pack_handshake_tcp, pack_sparse_dna_bytes, unpack_ack_tcp, unpack_adopt_egg_tcp,
     FMT_SERVER_TICK_HDR, SZ_SERVER_TICK_HDR,
-    FMT_CLIENT_TICK_HDR,
-    FMT_ADOPT_EGG_HDR, SZ_ADOPT_EGG_HDR
+    FMT_TICK_FOOD, SZ_TICK_FOOD,
+    FMT_TICK_BIRD, SZ_TICK_BIRD,
+    FMT_TICK_PEBBLE, SZ_TICK_PEBBLE,
+    FMT_TICK_PEER, SZ_TICK_PEER,
+    FMT_CLIENT_TICK_HDR, FMT_EGG_LAY_HDR, FMT_EGG_ACK, SZ_EGG_ACK,
+    FMT_REBIRTH_TCP,
 )
+from systems.state_manager import _upgrade_physio_tail_if_compatible
+
+
+class ClientGateway:
+    """Importable dual-channel SHM gateway coordinating HEMISPHERE_L, R, and MIDLINE_HUB."""
+    def __init__(
+        self,
+        client_id: int = 1,
+        schema_path: str = "species_org_v12.json",
+        dna_path: str = "",
+        dna_array=None,
+        server_ip: str = SERVER_IP,
+        server_port: int = SERVER_PORT,
+        tier: int = 6,
+        seed: int = 839149,
+    ):
+        self.client_id = int(client_id)
+        self.schema_path = schema_path
+        self.server_ip = server_ip
+        self.server_port = int(server_port)
+        self.tier = int(tier)
+        self.seed = int(seed)
+
+        with open(self.schema_path, "r") as f:
+            self.schema_str = f.read()
+
+        bp = OrganismBlueprint(self.schema_path, seed=self.seed)
+        curr = Curriculum(blueprint=bp, seed=self.seed)
+        if dna_array is not None:
+            germline = np.asarray(dna_array, dtype=np.float64).copy()
+        elif dna_path and os.path.exists(dna_path):
+            with np.load(dna_path) as d:
+                raw = d['weights'] if 'weights' in d else d['dna']
+                germline = np.asarray(raw, dtype=np.float64).copy()
+        else:
+            germline = generate_dna(bp, curr, target_tier=self.tier)
+        self.germline_dna = _upgrade_physio_tail_if_compatible(germline, bp, bp.dna_length)
+
+        try:
+            self.shm = OrganismSharedMemory(client_id=self.client_id, create=True)
+        except FileExistsError:
+            stale = OrganismSharedMemory(client_id=self.client_id, create=False)
+            stale.close()
+            stale_own = OrganismSharedMemory(client_id=self.client_id, create=False)
+            stale_own.create = True
+            stale_own.unlink()
+            stale_own.close()
+            self.shm = OrganismSharedMemory(client_id=self.client_id, create=True)
+
+        self.tcp_sock = None
+        self.udp_sock = None
+        self.tcp_buf = TcpFrameBuffer()
+        self.session_token = 0
+        self.adoption_epoch = 1
+        self.tick_counter = 0
+        self.clutch_seq = 0
+        self.max_stomach = float(bp.max_stomach)
+        self.food_yield = 500.0
+        self.egg_cost = 0.35 * self.max_stomach
+        self.oestrous_phase = 0.0
+        self.eggs_dispatched = 0
+
+    def connect(self, timeout: float = 5.0):
+        self.tcp_sock = socket.create_connection((self.server_ip, self.server_port), timeout=timeout)
+        hs = pack_handshake_tcp(self.client_id, self.tier, self.schema_str, self.germline_dna)
+        send_tcp_frame(self.tcp_sock, OP_HANDSHAKE, hs)
+        op, payload = recv_tcp_frame_blocking(self.tcp_sock, timeout=timeout)
+
+        if op == OP_ACK:
+            info = unpack_ack_tcp(payload)
+            self._publish_lifecycle(info, self.germline_dna)
+        elif op == OP_ADOPT_EGG:
+            info = unpack_adopt_egg_tcp(payload)
+            self._publish_lifecycle(info, info['zygote_dna'])
+        elif op == OP_ERROR:
+            raise RuntimeError(f"Gateway handshake rejected for client #{self.client_id}")
+        else:
+            raise RuntimeError(f"Unexpected gateway handshake opcode: {op}")
+
+        self.tcp_sock.setblocking(False)
+        self.udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp_sock.setblocking(False)
+        self._send_intent_udp(0, 0, 0, 0, 1, [0.0], 0.0)
+
+    def _publish_lifecycle(self, info: dict, dna_arr: np.ndarray):
+        self.session_token = int(info['token'])
+        self.max_stomach = float(info['max_stomach'])
+        self.food_yield = float(info['food_yield'])
+        self.egg_cost = float(info['egg_cost'])
+        self.oestrous_phase = float(info['init_oestrous_phase'])
+        self.shm.arena_objects[:, :] = info['env_objects']
+        self.adoption_epoch += 1
+        self.shm.write_zygote_dna(self.adoption_epoch, pack_sparse_dna_bytes(dna_arr))
+
+    def _send_intent_udp(self, cflags, sleep_stage, oes_stage, oes_phase, num_motors, motor_vals, brain_atp):
+        hdr = struct.pack(
+            FMT_CLIENT_TICK_HDR,
+            OP_TICK, self.client_id, self.session_token,
+            int(cflags), int(sleep_stage), int(oes_stage),
+            int(num_motors), float(oes_phase), float(brain_atp)
+        )
+        pkt = hdr + struct.pack(f'<{num_motors}f', *motor_vals)
+        self.udp_sock.sendto(pkt, (self.server_ip, self.server_port))
+
+    def poll_once(self):
+        # 1. Non-blocking TCP lifecycle replies
+        if self.tcp_sock is not None:
+            try:
+                while True:
+                    chunk = self.tcp_sock.recv(65536)
+                    if not chunk:
+                        break
+                    for op, payload in self.tcp_buf.feed(chunk):
+                        if op == OP_ADOPT_EGG:
+                            info = unpack_adopt_egg_tcp(payload)
+                            self._publish_lifecycle(info, info['zygote_dna'])
+                        elif op == OP_ACK:
+                            info = unpack_ack_tcp(payload)
+                            self._publish_lifecycle(info, self.germline_dna)
+            except BlockingIOError:
+                pass
+
+        # 2. Non-blocking UDP ticks
+        if self.udp_sock is not None:
+            try:
+                while True:
+                    data, _ = self.udp_sock.recvfrom(65535)
+                    if not data:
+                        continue
+                    op = data[0]
+                    if op == OP_TICK and len(data) >= SZ_SERVER_TICK_HDR:
+                        self._handle_server_tick(data)
+                    elif op == OP_EGG_ACK and len(data) >= SZ_EGG_ACK:
+                        pass
+            except BlockingIOError:
+                pass
+
+    def _handle_server_tick(self, data: bytes):
+        (
+            _, wid,
+            w_x, w_y, w_angle, v_real, omega_real,
+            w_stomach, w_max_stomach, w_health, body_temp_c,
+            sun_intensity, sun_x, sun_y, ambient_temp, wind_x, wind_y,
+            sflags, carried_pebble, server_oes_stage,
+            num_foods, num_birds, num_pebbles, num_peers
+        ) = struct.unpack(FMT_SERVER_TICK_HDR, data[:SZ_SERVER_TICK_HDR])
+
+        if w_health <= 0.0 or w_stomach <= 0.0:
+            if self.tick_counter % 10 == 0:
+                send_tcp_frame(self.tcp_sock, OP_REBIRTH, struct.pack(FMT_REBIRTH_TCP, self.client_id, self.session_token))
+            return
+
+        ring_idx = self.tick_counter % RING_BUFFER_DEPTH
+        s_slot = self.shm.sensory_ring[ring_idx]
+        s_slot.fill(0.0)
+
+        # Legacy indices [0..19] preserved identically
+        s_slot[0] = float(self.tick_counter)
+        s_slot[1] = float(wid)
+        s_slot[2] = float(w_x)
+        s_slot[3] = float(w_y)
+        s_slot[4] = float(w_angle)
+        s_slot[5] = float(w_stomach)
+        s_slot[6] = float(w_health)
+        s_slot[7] = float(sun_intensity)
+        s_slot[8] = float(sun_x)
+        s_slot[9] = float(sun_y)
+        s_slot[10] = float(ambient_temp)
+        s_slot[11] = 1.0 if (sflags & 1) else 0.0
+        s_slot[12] = 1.0 if (sflags & 2) else 0.0
+        s_slot[13] = 1.0 if (sflags & 4) else 0.0
+        s_slot[14] = 1.0 if (sflags & 8) else 0.0
+        s_slot[15] = 1.0 if (sflags & 16) else 0.0
+        s_slot[16] = 1.0 if (sflags & 32) else 0.0
+        s_slot[17] = float(min(num_foods, MAX_FOODS))
+        s_slot[18] = float(min(num_birds, MAX_BIRDS))
+        s_slot[19] = float(min(num_peers, MAX_OTHER_WORMS))
+
+        off = SZ_SERVER_TICK_HDR
+        c_f = SENSORY_SCALARS_COUNT
+        for f in range(num_foods):
+            fx, fy, k_b, m_b = struct.unpack(FMT_TICK_FOOD, data[off:off + SZ_TICK_FOOD])
+            off += SZ_TICK_FOOD
+            if f < MAX_FOODS:
+                s_slot[c_f + f * 2] = fx
+                s_slot[c_f + f * 2 + 1] = fy
+                s_slot[EXT_FOODS_META_OFF + f] = float(k_b * 10 + m_b)
+
+        c_b = SENSORY_SCALARS_COUNT + MAX_FOODS * 2
+        for b in range(num_birds):
+            bx, by, bs = struct.unpack(FMT_TICK_BIRD, data[off:off + SZ_TICK_BIRD])
+            off += SZ_TICK_BIRD
+            if b < MAX_BIRDS:
+                s_slot[c_b + b * 2] = bx
+                s_slot[c_b + b * 2 + 1] = by
+                s_slot[EXT_BIRDS_STATE_OFF + b] = float(bs)
+
+        for p_i in range(num_pebbles):
+            px, py, phold = struct.unpack(FMT_TICK_PEBBLE, data[off:off + SZ_TICK_PEBBLE])
+            off += SZ_TICK_PEBBLE
+            if p_i < 6:
+                s_slot[EXT_PEBBLES_OFF + p_i * 3] = px
+                s_slot[EXT_PEBBLES_OFF + p_i * 3 + 1] = py
+                s_slot[EXT_PEBBLES_OFF + p_i * 3 + 2] = float(phold)
+
+        c_w = c_b + MAX_BIRDS * 2
+        for p in range(num_peers):
+            _pw, pwx, pwy, _pa, _po, _pf = struct.unpack(FMT_TICK_PEER, data[off:off + SZ_TICK_PEER])
+            off += SZ_TICK_PEER
+            if p < MAX_OTHER_WORMS:
+                s_slot[c_w + p * 2] = pwx
+                s_slot[c_w + p * 2 + 1] = pwy
+
+        # Extended telemetry (>= 212)
+        s_slot[EXT_V_REAL] = float(v_real)
+        s_slot[EXT_OMEGA_REAL] = float(omega_real)
+        s_slot[EXT_MAX_STOMACH] = float(w_max_stomach)
+        s_slot[EXT_FOOD_YIELD] = float(self.food_yield)
+        s_slot[EXT_EGG_COST] = float(self.egg_cost)
+        s_slot[EXT_BODY_TEMP] = float(body_temp_c)
+        s_slot[EXT_WIND_X] = float(wind_x)
+        s_slot[EXT_WIND_Y] = float(wind_y)
+        s_slot[EXT_SFLAGS] = float(sflags)
+        s_slot[EXT_CARRIED_PEBBLE] = float(carried_pebble)
+        s_slot[EXT_OESTRUS_STAGE] = float(server_oes_stage)
+        s_slot[EXT_OESTRUS_PHASE] = float(self.oestrous_phase)
+        s_slot[EXT_ADOPTION_EPOCH] = float(self.adoption_epoch)
+
+        # Read egress intent produced by MIDLINE_HUB & dispatch UDP intent + OP_EGG_LAY
+        egress = self.shm.egress_ring[ring_idx]
+        sleep_stage = int(egress[1])
+        num_motors = max(1, min(int(egress[2]), MAX_MOTORS))
+        motor_vals = [float(egress[3 + m]) for m in range(num_motors)]
+        cflags = int(egress[EGRESS_CFLAGS])
+        if egress[0] > 0.5:
+            cflags |= 1
+        brain_atp = max(0.0, float(egress[EGRESS_BRAIN_ATP]))
+        self._send_intent_udp(cflags, sleep_stage, server_oes_stage, self.oestrous_phase, num_motors, motor_vals, brain_atp)
+
+        if egress[EGRESS_OVIP_TRIG] > 0.5:
+            egg_x = float(egress[EGRESS_EGG_X])
+            egg_y = float(egress[EGRESS_EGG_Y])
+            egress[EGRESS_OVIP_TRIG] = 0.0
+            self.clutch_seq += 1
+            egg_pkt = struct.pack(FMT_EGG_LAY_HDR, OP_EGG_LAY, self.client_id, self.session_token, self.clutch_seq, egg_x, egg_y)
+            self.udp_sock.sendto(egg_pkt, (self.server_ip, self.server_port))
+            self.eggs_dispatched += 1
+
+        self.tick_counter += 1
+
+    def close(self):
+        if self.udp_sock is not None:
+            try:
+                self.udp_sock.sendto(struct.pack('<B I', OP_DISCONNECT, self.client_id), (self.server_ip, self.server_port))
+            except OSError:
+                pass
+            self.udp_sock.close()
+            self.udp_sock = None
+        if self.tcp_sock is not None:
+            try:
+                self.tcp_sock.close()
+            except OSError:
+                pass
+            self.tcp_sock = None
+        self.shm.close()
+        self.shm.unlink()
+
+    def run(self, max_ticks: int = 0):
+        try:
+            self.connect()
+            print(f"🛰️ Gateway #{self.client_id} live -> {self.server_ip}:{self.server_port} (Tier {self.tier})")
+            while max_ticks <= 0 or self.tick_counter < max_ticks:
+                self.poll_once()
+                time.sleep(0.005)
+        except KeyboardInterrupt:
+            print("\n🛑 Gateway shutting down...")
+        finally:
+            self.close()
+
 
 def run_gateway():
-    parser = argparse.ArgumentParser(description="ALife Client Master Gateway")
-    parser.add_argument('--id', type=int, default=1, help="Client organism ID.")
-    parser.add_argument('--schema', type=str, default="species_org_v12.json", help="Blueprint JSON path.")
-    parser.add_argument('--server', type=str, default=SERVER_IP, help="Server IP address.")
-    parser.add_argument('--port', type=int, default=SERVER_PORT, help="Server UDP port.")
+    parser = argparse.ArgumentParser(description="ALife Dual-Channel Client Master Gateway (Hemispheric SHM)")
+    parser.add_argument('--id', type=int, default=1)
+    parser.add_argument('--schema', type=str, default="species_org_v12.json")
+    parser.add_argument('--dna', type=str, default="")
+    parser.add_argument('--server', type=str, default=SERVER_IP)
+    parser.add_argument('--port', type=int, default=SERVER_PORT)
+    parser.add_argument('--tier', type=int, default=6)
+    parser.add_argument('--seed', type=int, default=839149)
+    parser.add_argument('--max-ticks', type=int, default=0)
     args = parser.parse_args()
 
-    print(f"🛰️ Initializing Master Gateway (Hemispheric SHM v11) for Organism #{args.id} [{args.schema}]...")
-
-    # 1. Initialize Shared Memory Layout
-    try:
-        shm_ctx = OrganismSharedMemory(client_id=args.id, create=True)
-    except FileExistsError:
-        # Re-attach and reset if left over from improper shutdown
-        shm_ctx = OrganismSharedMemory(client_id=args.id, create=False)
-        shm_ctx.unlink()
-        shm_ctx = OrganismSharedMemory(client_id=args.id, create=True)
-
-    with open(args.schema, "r") as f:
-        schema_bytes = f.read().encode('utf-8')
-
-    # 2. Handshake Phase
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setblocking(False)
-
-    handshake_payload = struct.pack(
-        f'<B I I {len(schema_bytes)}s',
-        OP_HANDSHAKE, args.id, len(schema_bytes), schema_bytes
+    gw = ClientGateway(
+        client_id=args.id,
+        schema_path=args.schema,
+        dna_path=args.dna,
+        server_ip=args.server,
+        server_port=args.port,
+        tier=args.tier,
+        seed=args.seed,
     )
-    sock.sendto(handshake_payload, (args.server, args.port))
-    print(f"📡 Handshake dispatched to {args.server}:{args.port}. Awaiting acknowledgment...")
+    gw.run(max_ticks=args.max_ticks)
 
-    session_token = 0
-    handshake_confirmed = False
-    start_wait = time.time()
-
-    while time.time() - start_wait < 5.0 and not handshake_confirmed:
-        r, _, _ = select.select([sock], [], [], 0.5)
-        if r:
-            data, _ = sock.recvfrom(65535)
-            opcode = struct.unpack('<B', data[:1])[0]
-            if opcode == OP_ACK:
-                _, _, token = struct.unpack('<B I I', data[:9])
-                session_token = token
-                handshake_confirmed = True
-                print(f"✅ Handshake accepted by server. Session token: {session_token}")
-            elif opcode == OP_ADOPT_EGG:
-                _, _, token, sx, sy, _ = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
-                session_token = token
-                handshake_confirmed = True
-                print(f"🐣 Egg adopted at spawn ({sx:.1f}, {sy:.1f}). Token: {session_token}")
-            elif opcode == OP_ERROR:
-                print(f"❌ Handshake rejected: Entity ID {args.id} is taken or server is full.")
-                shm_ctx.unlink()
-                sys.exit(1)
-
-    if not handshake_confirmed:
-        print("❌ Handshake timed out. Aborting.")
-        shm_ctx.unlink()
-        sys.exit(1)
-
-    # 3. Non-blocking Network Execution Loop
-    tick_counter = 0
-    running = True
-
-    try:
-        while running:
-            # Poll socket for new authoritative ticks
-            r, _, _ = select.select([sock], [], [], 0.005)
-            if r:
-                data, _ = sock.recvfrom(65535)
-                if len(data) < 1:
-                    continue
-
-                opcode = struct.unpack('<B', data[:1])[0]
-
-                if opcode == OP_TICK:
-                    if len(data) < SZ_SERVER_TICK_HDR:
-                        continue
-                    (
-                        _, wid,
-                        w_x, w_y, w_angle,
-                        w_stomach, w_health,
-                        sun_intensity, sun_x, sun_y, ambient_temp,
-                        touch_l, touch_r, pain_l, pain_r,
-                        bird_attacking, meal_triggered,
-                        num_foods, num_birds, num_other_worms
-                    ) = struct.unpack(FMT_SERVER_TICK_HDR, data[:SZ_SERVER_TICK_HDR])
-
-                    # Check for Organism Death and Trigger Rebirth
-                    is_dead = (w_health <= 0.0) or (w_stomach <= 0.0)
-                    if is_dead:
-                        if tick_counter % 20 == 0:
-                            print(f"💀 Organism #{args.id} perished (Health: {w_health:.1f}, Stomach: {w_stomach:.1f}). Requesting rebirth...")
-                            sock.sendto(handshake_payload, (args.server, args.port))
-                        continue
-
-                    ring_idx = tick_counter % RING_BUFFER_DEPTH
-                    sensory_slot = shm_ctx.sensory_ring[ring_idx]
-                    sensory_slot.fill(0.0)
-
-                    # Pack continuous physical and telemetry scalars
-                    sensory_slot[0] = float(tick_counter)
-                    sensory_slot[1] = float(wid)
-                    sensory_slot[2] = float(w_x)
-                    sensory_slot[3] = float(w_y)
-                    sensory_slot[4] = float(w_angle)
-                    sensory_slot[5] = float(w_stomach)
-                    sensory_slot[6] = float(w_health)
-                    sensory_slot[7] = float(sun_intensity)
-                    sensory_slot[8] = float(sun_x)
-                    sensory_slot[9] = float(sun_y)
-                    sensory_slot[10] = float(ambient_temp)
-                    sensory_slot[11] = 1.0 if touch_l else 0.0
-                    sensory_slot[12] = 1.0 if touch_r else 0.0
-                    sensory_slot[13] = 1.0 if pain_l else 0.0
-                    sensory_slot[14] = 1.0 if pain_r else 0.0
-                    sensory_slot[15] = 1.0 if bird_attacking else 0.0
-                    sensory_slot[16] = 1.0 if meal_triggered else 0.0
-                    sensory_slot[17] = float(min(num_foods, MAX_FOODS))
-                    sensory_slot[18] = float(min(num_birds, MAX_BIRDS))
-                    sensory_slot[19] = float(min(num_other_worms, MAX_OTHER_WORMS))
-
-                    # Pack variable coordinates into pre-allocated contiguous slice
-                    offset = SZ_SERVER_TICK_HDR
-                    cursor = SENSORY_SCALARS_COUNT
-
-                    # Unpack Foods
-                    valid_f = min(num_foods, MAX_FOODS)
-                    for f in range(num_foods):
-                        fx, fy = struct.unpack('<2f', data[offset:offset+8])
-                        offset += 8
-                        if f < valid_f:
-                            sensory_slot[cursor] = fx
-                            sensory_slot[cursor + 1] = fy
-                            cursor += 2
-
-                    # Unpack Birds
-                    cursor = SENSORY_SCALARS_COUNT + (MAX_FOODS * 2)
-                    valid_b = min(num_birds, MAX_BIRDS)
-                    for b in range(num_birds):
-                        bx, by = struct.unpack('<2f', data[offset:offset+8])
-                        offset += 8
-                        if b < valid_b:
-                            sensory_slot[cursor] = bx
-                            sensory_slot[cursor + 1] = by
-                            cursor += 2
-
-                    # Unpack Conspecifics
-                    cursor = SENSORY_SCALARS_COUNT + (MAX_FOODS * 2) + (MAX_BIRDS * 2)
-                    valid_w = min(num_other_worms, MAX_OTHER_WORMS)
-                    for w in range(num_other_worms):
-                        ox, oy = struct.unpack('<2f', data[offset:offset+8])
-                        offset += 8
-                        if w < valid_w:
-                            sensory_slot[cursor] = ox
-                            sensory_slot[cursor + 1] = oy
-                            cursor += 2
-
-                    # 4. Dispatch Current Actuator Intent to Server
-                    # Read egress ring buffer matching the current or previous computed tick
-                    egress_slot = shm_ctx.egress_ring[ring_idx]
-                    is_asleep_flag = int(egress_slot[0])
-                    sleep_stage_val = int(egress_slot[1])
-                    num_motors = max(1, min(int(egress_slot[2]), MAX_MOTORS))
-                    motor_vals = [float(egress_slot[3 + m]) for m in range(num_motors)]
-
-                    intent_hdr = struct.pack(
-                        FMT_CLIENT_TICK_HDR,
-                        OP_TICK, args.id, session_token,
-                        is_asleep_flag, sleep_stage_val,
-                        num_motors
-                    )
-                    intent_payload = intent_hdr + struct.pack(f'<{num_motors}f', *motor_vals)
-                    sock.sendto(intent_payload, (args.server, args.port))
-
-                    # Check for Oviposition Trigger
-                    if egress_slot[3 + MAX_MOTORS] > 0.5:
-                        egg_x = egress_slot[3 + MAX_MOTORS + 1]
-                        egg_y = egress_slot[3 + MAX_MOTORS + 2]
-                        # Reset trigger flag immediately
-                        egress_slot[3 + MAX_MOTORS] = 0.0
-                        print(f"🥚 Gateway routed OP_EGG_LAY at ({egg_x:.1f}, {egg_y:.1f})")
-
-                    tick_counter += 1
-
-                elif opcode == OP_ADOPT_EGG:
-                    _, _, token, sx, sy, _ = struct.unpack(FMT_ADOPT_EGG_HDR, data[:SZ_ADOPT_EGG_HDR])
-                    session_token = token
-                    print(f"🐣 Reincarnated into child organism at ({sx:.1f}, {sy:.1f})!")
-
-    except KeyboardInterrupt:
-        print("\n🛑 Gateway shutting down...")
-    finally:
-        sock.sendto(struct.pack('<B I', OP_DISCONNECT, args.id), (args.server, args.port))
-        sock.close()
-        shm_ctx.close()
-        shm_ctx.unlink()
-        print("🧹 Shared memory segments unlinked. Gateway exited.")
 
 if __name__ == "__main__":
     run_gateway()
+
 
 ========================================
 FILE: server.py
 ========================================
 
-# Authoritative MMO Physics Server (Port 5555)
-# Single Source of Truth for Physical Kinematics, Actuator Morphology, Wall Trauma, and Egg Incubation.
-# All comments and markers strictly use Python # syntax throughout.
-import time
-import socket
-import struct
-import numpy as np
+# server.py
+# Authoritative Dual-Channel MMO Physics & Evolution Server (UDP + TCP Port 5555)
+# Single Source of Truth for Kinematics, Priority 4 Ecology, Oestrous Cycle,
+# Spermathecal Storage, In-Situ Sexual Reproduction, and Egg Incubation.
+# All comments strictly use Python # syntax throughout.
+import argparse
+import errno
+import json
+import math
 import random
 import secrets
-import math
-import json
+import select
+import socket
+import struct
+import time
+import numpy as np
 
 from numba import njit
 from models.environment import EnvironmentBlueprint
 from models.organism import OrganismBlueprint
+from core.curriculum import Curriculum
+from core.genetics import (
+    apply_turrigiano_homeostasis,
+    crossover_dna,
+    mutate_dna,
+)
 from core.physics_engine import (
+    _is_in_burrow,
+    _xorshift64_uniform,
+    calculate_ambient_temp,
+    local_temperature_at,
     step_predators,
-    calculate_ambient_temp
 )
 from systems.mmo_protocol import (
     SERVER_PORT,
     OP_HANDSHAKE, OP_TICK, OP_ACK, OP_ERROR, OP_DISCONNECT,
-    OP_SPECTATOR, OP_GLOBAL_STATE, OP_EGG_LAY, OP_EGG_HATCH, OP_ADOPT_EGG,
-    FMT_SERVER_TICK_HDR,
+    OP_SPECTATOR, OP_GLOBAL_STATE, OP_EGG_LAY, OP_EGG_HATCH,
+    OP_ADOPT_EGG, OP_REBIRTH, OP_EGG_ACK,
+    OESTRUS_DIOESTRUS, OESTRUS_PROESTRUS, OESTRUS_OESTRUS, OESTRUS_METOESTRUS,
+    METOESTRUS_ENTRY_PHASE,
+    initial_oestrous_phase, compute_oestrous_stage, advance_oestrous_phase,
+    TcpFrameBuffer, send_tcp_frame,
+    unpack_handshake_tcp, pack_ack_tcp, pack_adopt_egg_tcp,
+    CFLAG_ASLEEP, CFLAG_FROZEN, CFLAG_RECEPTIVE, CFLAG_DROP_PEBBLE,
+    SFLAG_TOUCH_L, SFLAG_TOUCH_R, SFLAG_PAIN_L, SFLAG_PAIN_R,
+    SFLAG_BIRD_ATTACK, SFLAG_MEAL, SFLAG_MATED, SFLAG_TOXIN_CRAMP,
+    SFLAG_IN_BURROW, SFLAG_SPERMATHECA,
+    PFLAG_ASLEEP, PFLAG_RECEPTIVE, PFLAG_FROZEN, PFLAG_IN_BURROW,
+    EGG_ACK_ACCEPTED, EGG_ACK_SEXUAL, EGG_ACK_USED_SPERMATHECA,
     FMT_CLIENT_TICK_HDR, SZ_CLIENT_TICK_HDR,
+    FMT_SERVER_TICK_HDR,
+    FMT_TICK_FOOD, FMT_TICK_BIRD, FMT_TICK_PEBBLE, FMT_TICK_PEER,
     FMT_EGG_LAY_HDR, SZ_EGG_LAY_HDR,
-    FMT_ADOPT_EGG_HDR, FMT_GLOBAL_STATE_HDR
+    FMT_EGG_ACK, FMT_EGG_HATCH,
+    FMT_GLOBAL_STATE_HDR, FMT_SPEC_WORM, FMT_SPEC_EGG, FMT_SPEC_OBJ, FMT_SPEC_ARC,
+    FMT_REBIRTH_TCP, SZ_REBIRTH_TCP,
+    OBJ_THERMAL, OBJ_ROCK, OBJ_PATCH, OBJ_BURROW, OBJ_PEBBLE,
 )
 
 HOST = '0.0.0.0'
@@ -923,21 +1393,34 @@ TIMEOUT_SECONDS = 15.0
 
 EGG_INCUBATION_FRAMES = 250
 EGG_MAX_HEALTH = 50.0
+SPERMATHECA_DURATION_FRAMES = 1800
+MATING_PROXIMITY_PX = 45.0
+COURTSHIP_HUDDLE_PX = 32.0
+COURTSHIP_MIN_TICKS = 3
+WHITTEN_SYNC_PX = 90.0
+SIRE_COOLDOWN_TICKS = 10
+MATING_ARC_TICKS = 15
+MUSCLE_ATP_COST = 0.35
+
 
 @njit(fastmath=True, nogil=True, cache=True)
 def multiplayer_physics_step(
     intent_cache, client_num_motors,
     thruster_l_mask, thruster_r_mask,
     bite_idx_arr, bite_force_arr,
-    active_mask, is_asleep_mask,
-    worm_x, worm_y, worm_angle, stomachs, healths,
+    active_mask, is_asleep_mask, drop_pebble_mask,
+    client_brain_atp, client_carried_pebble, pebble_holder,
+    client_toxin_timers, client_toxin_active,
+    worm_x, worm_y, worm_angle, stomachs, max_stomachs, healths,
+    body_temp_arr, v_real_arr, omega_real_arr,
     touch_l_arr, touch_r_arr, pain_l_arr, pain_r_arr,
-    bird_attacking_arr, meal_triggered_arr,
-    foods_x, foods_y, foods_active,
+    bird_attacking_arr, meal_triggered_arr, toxin_cramp_arr, in_burrow_arr,
+    foods_x, foods_y, foods_active, foods_meta,
     birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
     dummy_bots_active, dummy_bots_x, dummy_bots_y, dummy_bots_health, dummy_bots_speed, dummy_bots_state,
     last_worm_x, last_worm_y, speed_array,
-    env_width, env_height, frames, total_frames, env_params
+    env_width, env_height, frames, total_frames, env_params,
+    env_objects, rng_state, food_yield
 ):
     num_clients = len(worm_x)
     map_center_x = env_width / 2.0
@@ -958,29 +1441,88 @@ def multiplayer_physics_step(
 
     ambient_temp = calculate_ambient_temp(sun_intensity, base_temp, temp_amplitude)
 
-    # SUB-FRAME TEMPORAL INTEGRATION: Executes at 60 Hz identical to simulator.py
+    # Track per-client start pose for realized kinematics (cerebellar SPE / PoS_HD / MEC_GRID)
+    for w in range(num_clients):
+        touch_l_arr[w] = False
+        touch_r_arr[w] = False
+        pain_l_arr[w] = False
+        pain_r_arr[w] = False
+        meal_triggered_arr[w] = False
+        bird_attacking_arr[w] = False
+        toxin_cramp_arr[w] = False
+        v_real_arr[w] = 0.0
+        omega_real_arr[w] = 0.0
+        if active_mask[w] and healths[w] > 0.0:
+            # Deduct clamped neural/astrocyte/WM ATP burned inside client brain_step()
+            b_atp = client_brain_atp[w]
+            if b_atp > 0.0:
+                if b_atp > 50.0:
+                    b_atp = 50.0
+                stomachs[w] = max(0.0, stomachs[w] - b_atp)
+            client_brain_atp[w] = 0.0
+        else:
+            client_brain_atp[w] = 0.0
+            # Release pebble held by dead or inactive client
+            cp = client_carried_pebble[w]
+            if 0 <= cp < 6:
+                pebble_holder[cp] = -1
+                client_carried_pebble[w] = -1
+
+    # Check if any Priority 4 spatial thermal feature exists
+    has_spatial_thermal = False
+    for z_i in range(6):
+        if env_objects[z_i, 4] > 0.5:
+            has_spatial_thermal = True
+            break
+    if not has_spatial_thermal:
+        for r_i in range(6):
+            if env_objects[6 + r_i, 4] > 0.5:
+                has_spatial_thermal = True
+                break
+    if not has_spatial_thermal:
+        for b_i in range(3):
+            if env_objects[16 + b_i, 4] > 0.5:
+                has_spatial_thermal = True
+                break
+
+    # SUB-FRAME TEMPORAL INTEGRATION: 6 sub-frames at 60 Hz identical to simulator.py
     for sub in range(frames):
-        # 1. Step Autonomous Avian Predators
+        # 1. Step Autonomous Avian Predators (with burrow immunity)
         _ = step_predators(
             birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
             worm_x, worm_y, last_worm_x, last_worm_y, healths, active_mask,
             dummy_bots_active, dummy_bots_x, dummy_bots_y, dummy_bots_health, dummy_bots_speed, dummy_bots_state,
-            env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity
+            env_width, env_height, p_bird_kill, p_bird_aware, speed_array, sun_intensity,
+            rng_state, env_objects
         )
 
-        # 2. Step Physical Kinematics & Biology for Each Organism
-        for w in range(num_clients):
-            if sub == 0:
-                touch_l_arr[w] = False
-                touch_r_arr[w] = False
-                pain_l_arr[w] = False
-                pain_r_arr[w] = False
-                meal_triggered_arr[w] = False
-                bird_attacking_arr[w] = False
+        # 2. Regenerate depleted patch foods
+        for f in range(len(foods_x)):
+            if (not foods_active[f]) and foods_meta[f, 2] > 0.0:
+                foods_meta[f, 2] -= 1.0
+                if foods_meta[f, 2] <= 0.0:
+                    p_i = int(foods_meta[f, 4])
+                    if 0 <= p_i < 4 and env_objects[12 + p_i, 4] > 0.5:
+                        px_c = env_objects[12 + p_i, 0]
+                        py_c = env_objects[12 + p_i, 1]
+                        pr_c = max(15.0, env_objects[12 + p_i, 2])
+                        ang_p = _xorshift64_uniform(rng_state) * (2.0 * math.pi)
+                        rad_p = _xorshift64_uniform(rng_state) * pr_c
+                        foods_x[f] = max(20.0, min(env_width - 20.0, px_c + math.cos(ang_p) * rad_p))
+                        foods_y[f] = max(20.0, min(env_height - 20.0, py_c + math.sin(ang_p) * rad_p))
+                    foods_meta[f, 2] = 0.0
+                    foods_active[f] = True
 
+        # 3. Step Physical Kinematics & Priority 4 Ecology for Each Organism
+        for w in range(num_clients):
             if not active_mask[w] or healths[w] <= 0.0:
                 speed_array[w] = 0.0
+                in_burrow_arr[w] = False
                 continue
+
+            prev_x = worm_x[w]
+            prev_y = worm_y[w]
+            prev_ang = worm_angle[w]
 
             # Parasympathetic Healing During Sleep
             if is_asleep_mask[w]:
@@ -988,19 +1530,49 @@ def multiplayer_physics_step(
                     healths[w] = min(100.0, healths[w] + (0.05 / frames))
                     stomachs[w] = max(0.0, stomachs[w] - (0.1 / frames))
 
-            # Dynamic Actuator Calculations (accounting for individual forces and placements)
+            # Delayed Enterotoxin Queue (Toxic Mimic Berries -> 15 s delayed visceral CTA)
+            for tx_i in range(4):
+                if client_toxin_timers[w, tx_i] > 0.0:
+                    client_toxin_timers[w, tx_i] -= 1.0
+                    if client_toxin_timers[w, tx_i] <= 0.0:
+                        client_toxin_timers[w, tx_i] = 0.0
+                        client_toxin_active[w] = 45.0
+            if client_toxin_active[w] > 0.0:
+                client_toxin_active[w] -= 1.0
+                toxin_cramp_arr[w] = True
+                stomachs[w] = max(0.0, stomachs[w] - ((0.85 * food_yield) / 45.0))
+                healths[w] = max(0.0, healths[w] - (12.0 / 45.0))
+
+            # Dynamic Actuator Calculations
             motor_l = 0.0
             motor_r = 0.0
             total_muscle_exertion = 0.0
             n_motors = client_num_motors[w]
-
             for m in range(n_motors):
                 act_val = intent_cache[w, m]
                 motor_l += act_val * thruster_l_mask[w, m]
                 motor_r += act_val * thruster_r_mask[w, m]
                 total_muscle_exertion += act_val
 
-            thrust = motor_l + motor_r
+            bite_idx = bite_idx_arr[w]
+            bite_pwr = 0.0
+            has_bite = (bite_idx >= 0 and bite_idx < n_motors)
+            if has_bite:
+                bite_pwr = intent_cache[w, bite_idx] * bite_force_arr[w]
+
+            # Pebble Drop Check
+            carried_peb = client_carried_pebble[w]
+            if 0 <= carried_peb < 6:
+                if drop_pebble_mask[w] or is_asleep_mask[w] or (has_bite and bite_pwr < 0.04):
+                    env_objects[19 + carried_peb, 0] = max(14.0, min(env_width - 14.0, worm_x[w] + math.cos(worm_angle[w]) * 14.0))
+                    env_objects[19 + carried_peb, 1] = max(14.0, min(env_height - 14.0, worm_y[w] + math.sin(worm_angle[w]) * 14.0))
+                    pebble_holder[carried_peb] = -1
+                    client_carried_pebble[w] = -1
+                    carried_peb = -1
+
+            thrust = (motor_l + motor_r) * 1.5
+            if carried_peb >= 0:
+                thrust *= 0.90  # 10% inertial drag while carrying a stone pebble
             rotation = (motor_l - motor_r) * 0.1
             worm_angle[w] += rotation
             worm_angle[w] = (worm_angle[w] + math.pi) % (2.0 * math.pi) - math.pi
@@ -1009,7 +1581,7 @@ def multiplayer_physics_step(
             next_y = worm_y[w] + math.sin(worm_angle[w]) * thrust
             speed_array[w] = thrust
 
-            # Boundary Collisions & Blunt-Force Wall Trauma (Orientation-aware)
+            # Boundary Collisions & Blunt-Force Wall Trauma
             wall_dx = 0.0
             wall_dy = 0.0
             prox_dx = 0.0
@@ -1037,6 +1609,32 @@ def multiplayer_physics_step(
                     next_y = env_height - 10.0
                     wall_dy += 1.0
 
+            # Rock Obstacle Sliding Collisions & Head-On Ramming Pain
+            rock_hit_pain = False
+            for r_i in range(6):
+                if env_objects[6 + r_i, 4] > 0.5:
+                    rx = env_objects[6 + r_i, 0]
+                    ry = env_objects[6 + r_i, 1]
+                    obs_r = env_objects[6 + r_i, 2]
+                    min_d = obs_r + 8.0
+                    dx_r = next_x - rx
+                    dy_r = next_y - ry
+                    d2_r = (dx_r * dx_r) + (dy_r * dy_r)
+                    if d2_r < (min_d * min_d):
+                        d_r = math.sqrt(max(1e-6, d2_r))
+                        nx_r = dx_r / d_r
+                        ny_r = dy_r / d_r
+                        next_x = rx + nx_r * min_d
+                        next_y = ry + ny_r * min_d
+                        if thrust > 1.2:
+                            align = -(math.cos(worm_angle[w]) * nx_r + math.sin(worm_angle[w]) * ny_r)
+                            if align > 0.55:
+                                rock_hit_pain = True
+                                if (nx_r * -math.sin(worm_angle[w]) + ny_r * math.cos(worm_angle[w])) >= 0.0:
+                                    pain_l_arr[w] = True
+                                else:
+                                    pain_r_arr[w] = True
+
             # Orientation-aware proximity touch
             if prox_dx != 0.0 or prox_dy != 0.0:
                 p_ang = math.atan2(prox_dy, prox_dx)
@@ -1050,424 +1648,1220 @@ def multiplayer_physics_step(
                         touch_l_arr[w] = True
                         touch_r_arr[w] = True
 
-            # Orientation-aware blunt trauma pain
+            # Orientation-aware blunt wall trauma
+            wall_hit = False
             if (wall_dx != 0.0 or wall_dy != 0.0) and (motor_l > 0.0 or motor_r > 0.0):
                 w_ang = math.atan2(wall_dy, wall_dx)
                 rel_w = (w_ang - worm_angle[w] + math.pi) % (2.0 * math.pi) - math.pi
                 if abs(rel_w) <= (math.pi / 2.0 + 0.1):
-                    if rel_w < -0.1:
-                        if motor_l > 0.0:
-                            pain_l_arr[w] = True
-                    elif rel_w > 0.1:
-                        if motor_r > 0.0:
-                            pain_r_arr[w] = True
+                    if rel_w < -0.1 and motor_l > 0.0:
+                        pain_l_arr[w] = True
+                        wall_hit = True
+                    elif rel_w > 0.1 and motor_r > 0.0:
+                        pain_r_arr[w] = True
+                        wall_hit = True
                     else:
                         if motor_l > 0.0:
                             pain_l_arr[w] = True
+                            wall_hit = True
                         if motor_r > 0.0:
                             pain_r_arr[w] = True
+                            wall_hit = True
 
             worm_x[w] = next_x
             worm_y[w] = next_y
 
-            if pain_l_arr[w] or pain_r_arr[w]:
-                healths[w] = max(0.0, healths[w] - (0.5 / frames))
+            # Update carried pebble pose & burrow shelter occupancy
+            if 0 <= carried_peb < 6:
+                env_objects[19 + carried_peb, 0] = worm_x[w] + math.cos(worm_angle[w]) * 12.0
+                env_objects[19 + carried_peb, 1] = worm_y[w] + math.sin(worm_angle[w]) * 12.0
+            in_b = _is_in_burrow(worm_x[w], worm_y[w], env_objects)
+            in_burrow_arr[w] = in_b
 
-            # Muscular metabolic drain matching simulator.py (MUSCLE_ATP_COST = 0.5)
-            muscle_drain = (total_muscle_exertion * 0.5) / frames
+            # Realized kinematics accumulation for client cerebellar SPE / PoS_HD / MEC_GRID
+            dx_real = worm_x[w] - prev_x
+            dy_real = worm_y[w] - prev_y
+            d_ang = (worm_angle[w] - prev_ang + math.pi) % (2.0 * math.pi) - math.pi
+            v_real_arr[w] += math.sqrt((dx_real * dx_real) + (dy_real * dy_real))
+            omega_real_arr[w] += d_ang
+
+            if wall_hit:
+                healths[w] = max(0.0, healths[w] - (0.5 / frames))
+            elif rock_hit_pain:
+                healths[w] = max(0.0, healths[w] - (0.25 / frames))
+
+            # Muscular metabolic drain matching simulator.py (MUSCLE_ATP_COST = 0.35)
+            muscle_drain = (total_muscle_exertion * 0.35) / frames
             stomachs[w] = max(0.0, stomachs[w] - (0.01 / frames + muscle_drain))
 
-            # Food Consumption & The Active OUT_BITE Mechanic
-            bite_idx = bite_idx_arr[w]
-            bite_pwr = 0.0
-            has_bite = (bite_idx >= 0 and bite_idx < n_motors)
-            if has_bite:
-                bite_pwr = intent_cache[w, bite_idx] * bite_force_arr[w]
+            # Pebble Tool Use: Nut Cracking or Pickup
+            if 0 <= carried_peb < 6:
+                px_car = env_objects[19 + carried_peb, 0]
+                py_car = env_objects[19 + carried_peb, 1]
+                for f in range(len(foods_x)):
+                    if foods_active[f] and foods_meta[f, 0] > 1.5:
+                        ndx = foods_x[f] - px_car
+                        ndy = foods_y[f] - py_car
+                        if (ndx * ndx + ndy * ndy) <= 324.0:
+                            foods_meta[f, 0] = 0.0
+                            foods_meta[f, 3] = 1.75
+                            env_objects[25, 5] += 1.0
+            elif bite_pwr > 0.12 and (not is_asleep_mask[w]):
+                for p_i in range(6):
+                    if pebble_holder[p_i] == -1 and env_objects[19 + p_i, 4] > 0.5:
+                        pdx = env_objects[19 + p_i, 0] - worm_x[w]
+                        pdy = env_objects[19 + p_i, 1] - worm_y[w]
+                        p_dist = math.sqrt((pdx * pdx) + (pdy * pdy))
+                        if p_dist < p_eat_dist:
+                            p_ang = math.atan2(pdy, pdx)
+                            p_diff = (p_ang - worm_angle[w] + math.pi) % (2.0 * math.pi) - math.pi
+                            if abs(p_diff) < 1.047:
+                                pebble_holder[p_i] = w
+                                client_carried_pebble[w] = p_i
+                                carried_peb = p_i
+                                break
 
+            # Food Consumption (Berries, Hard-Shelled Nuts + Rock Anvil, Toxic Mimics)
             for f in range(len(foods_x)):
                 if foods_active[f]:
                     dx = foods_x[f] - worm_x[w]
                     dy = foods_y[f] - worm_y[w]
-                    dist = math.sqrt(dx**2 + dy**2)
+                    dist = math.sqrt((dx * dx) + (dy * dy))
                     if dist < p_eat_dist:
                         food_angle = math.atan2(dy, dx)
                         angle_diff = (food_angle - worm_angle[w] + math.pi) % (2.0 * math.pi) - math.pi
-                        if abs(angle_diff) < 1.047:  # Frontal mouth arc (+/- 60 degrees)
-                            can_eat = True
-                            if has_bite:
-                                # Active bite required: must exceed threshold
-                                can_eat = (bite_pwr > 0.08)
-
+                        if abs(angle_diff) < 1.047:
+                            can_eat = (bite_pwr > 0.08) if has_bite else True
                             if can_eat:
-                                foods_active[f] = False
-                                stomachs[w] = min(2000.0, stomachs[w] + 2000.0)
-                                healths[w] = min(100.0, healths[w] + 10.0)
-                                meal_triggered_arr[w] = True
-                                foods_x[f] = np.random.uniform(50.0, env_width - 50.0)
-                                foods_y[f] = np.random.uniform(50.0, env_height - 50.0)
-                                foods_active[f] = True
+                                f_kind = foods_meta[f, 0]
+                                f_mult = foods_meta[f, 3]
+                                if f_mult <= 0.0:
+                                    f_mult = 1.0
+                                f_patch = int(foods_meta[f, 4])
 
-            # Check Avian Attack Proximity
-            for b in range(len(birds_x)):
-                if birds_active[b]:
-                    d = math.sqrt((birds_x[b] - worm_x[w])**2 + (birds_y[b] - worm_y[w])**2)
-                    if d < 25.0:
-                        bird_attacking_arr[w] = True
-                        break
+                                if f_kind > 1.5:
+                                    cracked_anvil = False
+                                    foods_x[f] = max(18.0, min(env_width - 18.0, foods_x[f] + math.cos(worm_angle[w]) * 5.0))
+                                    foods_y[f] = max(18.0, min(env_height - 18.0, foods_y[f] + math.sin(worm_angle[w]) * 5.0))
+                                    for r_i in range(6):
+                                        if env_objects[6 + r_i, 4] > 0.5:
+                                            anv_r = env_objects[6 + r_i, 2] + 16.0
+                                            adx = foods_x[f] - env_objects[6 + r_i, 0]
+                                            ady = foods_y[f] - env_objects[6 + r_i, 1]
+                                            if (adx * adx + ady * ady) <= (anv_r * anv_r):
+                                                foods_meta[f, 0] = 0.0
+                                                foods_meta[f, 3] = 1.75
+                                                env_objects[25, 5] += 1.0
+                                                cracked_anvil = True
+                                                break
+                                    if not cracked_anvil:
+                                        continue
+                                    f_kind = 0.0
+                                    f_mult = 1.75
+
+                                foods_active[f] = False
+                                if 0.5 < f_kind < 1.5:
+                                    # Toxic mimic berry: small yield, NO meal/DA burst, delayed cramp queue
+                                    stomachs[w] = min(max_stomachs[w], stomachs[w] + (0.15 * food_yield))
+                                    for tx_i in range(4):
+                                        if client_toxin_timers[w, tx_i] <= 0.0:
+                                            client_toxin_timers[w, tx_i] = 900.0
+                                            break
+                                else:
+                                    stomachs[w] = min(max_stomachs[w], stomachs[w] + (food_yield * f_mult))
+                                    healths[w] = min(100.0, healths[w] + 10.0)
+                                    meal_triggered_arr[w] = True
+
+                                if f_patch >= 0:
+                                    regen_f = env_objects[30, 5]
+                                    foods_meta[f, 2] = regen_f if regen_f > 0.0 else 750.0
+                                else:
+                                    foods_x[f] = 50.0 + (_xorshift64_uniform(rng_state) * (env_width - 100.0))
+                                    foods_y[f] = 50.0 + (_xorshift64_uniform(rng_state) * (env_height - 100.0))
+                                    foods_active[f] = True
+
+            # Local Temperature + Multi-Worm Nocturnal Social Huddling (<= 60 px)
+            if has_spatial_thermal:
+                b_temp = local_temperature_at(worm_x[w], worm_y[w], ambient_temp, sun_intensity, sun_x, sun_y, env_objects)
+            else:
+                b_temp = ambient_temp
+            if b_temp < 20.0:
+                huddle_score = 0.0
+                for ow in range(num_clients):
+                    if ow != w and active_mask[ow] and healths[ow] > 0.0:
+                        hdx = worm_x[w] - worm_x[ow]
+                        hdy = worm_y[w] - worm_y[ow]
+                        hd2 = (hdx * hdx) + (hdy * hdy)
+                        if hd2 < 3600.0:
+                            huddle_score += (1.0 - (math.sqrt(hd2) / 60.0))
+                if huddle_score > 0.0:
+                    b_temp += (20.0 - b_temp) * min(0.85, 0.55 * huddle_score)
+            body_temp_arr[w] = b_temp
+
+            if b_temp < 16.0:
+                stomachs[w] = max(0.0, stomachs[w] - ((0.12 * (16.0 - b_temp)) / frames))
+                if b_temp < 4.0:
+                    healths[w] = max(0.0, healths[w] - ((0.15 * (4.0 - b_temp)) / frames))
+            elif b_temp > 33.0:
+                stomachs[w] = max(0.0, stomachs[w] - ((0.12 * (b_temp - 33.0)) / frames))
+                if b_temp > 38.0:
+                    healths[w] = max(0.0, healths[w] - ((0.20 * (b_temp - 38.0)) / frames))
+
+            # Avian Attack Proximity (suppressed inside burrows)
+            if not in_b:
+                for b in range(len(birds_x)):
+                    if birds_active[b]:
+                        bdx = birds_x[b] - worm_x[w]
+                        bdy = birds_y[b] - worm_y[w]
+                        if (bdx * bdx + bdy * bdy) < 625.0:
+                            bird_attacking_arr[w] = True
+                            break
 
             if stomachs[w] <= 0.0:
                 healths[w] = max(0.0, healths[w] - (0.2 / frames))
 
+    # Normalize realized kinematics back to per-frame rates
+    inv_f = 1.0 / float(max(1, frames))
+    for w in range(num_clients):
+        v_real_arr[w] *= inv_f
+        omega_real_arr[w] *= inv_f
+
     return sun_intensity, sun_x, sun_y, ambient_temp
 
+
 class ServerEgg:
-    def __init__(self, egg_id, parent_id, x, y, dna):
-        self.egg_id = egg_id
-        self.parent_id = parent_id
+    def __init__(self, egg_id, parent_id, sire_id, is_sexual, generation, x, y, dna):
+        self.egg_id = int(egg_id)
+        self.parent_id = int(parent_id)
+        self.sire_id = int(sire_id)
+        self.is_sexual = bool(is_sexual)
+        self.generation = int(generation)
         self.x = float(x)
         self.y = float(y)
         self.dna = dna
         self.health = EGG_MAX_HEALTH
         self.timer = EGG_INCUBATION_FRAMES
 
-def main():
-    print(f"🌍 Booting Authoritative MMO Server on UDP {HOST}:{PORT}...")
 
-    intent_cache = np.zeros((MAX_CLIENTS, MAX_MOTORS_PER_CLIENT), dtype=np.float64)
-    client_num_motors = np.zeros(MAX_CLIENTS, dtype=np.int32)
-    thruster_l_mask = np.zeros((MAX_CLIENTS, MAX_MOTORS_PER_CLIENT), dtype=np.float64)
-    thruster_r_mask = np.zeros((MAX_CLIENTS, MAX_MOTORS_PER_CLIENT), dtype=np.float64)
-    bite_idx_arr = np.full(MAX_CLIENTS, -1, dtype=np.int32)
-    bite_force_arr = np.zeros(MAX_CLIENTS, dtype=np.float64)
-    client_max_stomachs = np.full(MAX_CLIENTS, 1000.0, dtype=np.float64)
+class MMOServer:
+    """
+    Importable authoritative dual-channel (UDP + TCP same port) MMO server.
+    Supports live Priority 4 ecology, infradian oestrous cycling, spermathecal
+    gamete storage, and v12 in-situ sexual reproduction.
+    """
+    def __init__(
+        self,
+        host: str = HOST,
+        port: int = PORT,
+        tier: int = 6,
+        seed: int = 839149,
+        sex_mode: str = "facultative",
+        schema_path: str = "species_org_v12.json",
+        env_width: float = 1000.0,
+        env_height: float = 800.0,
+    ):
+        self.host = host
+        self.tier = int(tier)
+        self.seed = int(seed)
+        self.sex_mode = str(sex_mode).lower()
+        self.env_width = float(env_width)
+        self.env_height = float(env_height)
 
-    client_directory = {}
-    client_blueprints = {}
-    spectator_directory = set()
-    eggs = {}
-    hatched_pool = []
-    next_egg_id = 1
+        self.rng = random.Random(self.seed)
+        self.rng_state = np.array([int(self.seed) | 1, (int(self.seed) * 6364136223846793005 + 1) & 0x7FFFFFFFFFFFFFFF | 1], dtype=np.uint64)
 
-    active_clients_mask = np.zeros(MAX_CLIENTS, dtype=np.bool_)
-    is_asleep_mask = np.zeros(MAX_CLIENTS, dtype=np.bool_)
-    sleep_stage_array = np.zeros(MAX_CLIENTS, dtype=np.int32)
+        self.default_bp = OrganismBlueprint(schema_path, seed=self.seed)
+        self.curriculum = Curriculum(blueprint=self.default_bp, seed=self.seed)
+        self.active_tier = self.curriculum.get_tier(self.tier)
 
-    server_worm_x = np.full(MAX_CLIENTS, 450.0, dtype=np.float64)
-    server_worm_y = np.full(MAX_CLIENTS, 400.0, dtype=np.float64)
-    server_last_worm_x = np.full(MAX_CLIENTS, 450.0, dtype=np.float64)
-    server_last_worm_y = np.full(MAX_CLIENTS, 400.0, dtype=np.float64)
-    server_stomachs = np.full(MAX_CLIENTS, 1000.0, dtype=np.float64)
-    server_healths = np.full(MAX_CLIENTS, 100.0, dtype=np.float32)
-    server_worm_angle = np.zeros(MAX_CLIENTS, dtype=np.float64)
-    server_speed_array = np.zeros(MAX_CLIENTS, dtype=np.float64)
+        self.max_stomach = float(self.active_tier.max_stomach if getattr(self.active_tier, 'max_stomach', None) is not None else self.default_bp.max_stomach)
+        self.food_yield = float(self.active_tier.food_yield if getattr(self.active_tier, 'food_yield', None) is not None else 500.0)
+        self.egg_cost = float(self.active_tier.egg_cost if getattr(self.active_tier, 'egg_cost', None) is not None else (0.35 * self.max_stomach))
+        self.connectome_ratio_u = float(getattr(self.active_tier, 'connectome_ratio_u', 1.0))
+        self.radius_ratio_r = float(getattr(self.active_tier, 'radius_ratio_r', 1.0))
 
-    touch_l_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
-    touch_r_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
-    pain_l_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
-    pain_r_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
-    bird_attacking_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
-    meal_triggered_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.wind_strength = float(getattr(self.active_tier, 'wind_strength', 0.0))
+        w_ang = self.rng.uniform(0.0, 2.0 * math.pi)
+        self.wind_x = math.cos(w_ang) * self.wind_strength
+        self.wind_y = math.sin(w_ang) * self.wind_strength
 
-    env_width = 1000.0
-    env_height = 800.0
-    env_blueprint = EnvironmentBlueprint(width=env_width, height=env_height)
-    env_params = env_blueprint.env_params.astype(np.float64)
+        # Pre-allocated physics buffers
+        self.intent_cache = np.zeros((MAX_CLIENTS, MAX_MOTORS_PER_CLIENT), dtype=np.float64)
+        self.client_num_motors = np.zeros(MAX_CLIENTS, dtype=np.int32)
+        self.thruster_l_mask = np.zeros((MAX_CLIENTS, MAX_MOTORS_PER_CLIENT), dtype=np.float64)
+        self.thruster_r_mask = np.zeros((MAX_CLIENTS, MAX_MOTORS_PER_CLIENT), dtype=np.float64)
+        self.bite_idx_arr = np.full(MAX_CLIENTS, -1, dtype=np.int32)
+        self.bite_force_arr = np.zeros(MAX_CLIENTS, dtype=np.float64)
+        self.client_max_stomachs = np.full(MAX_CLIENTS, self.max_stomach, dtype=np.float64)
 
-    num_foods = 25
-    foods_x = np.random.uniform(50, env_width - 50, num_foods).astype(np.float64)
-    foods_y = np.random.uniform(50, env_height - 50, num_foods).astype(np.float64)
-    foods_active = np.ones(num_foods, dtype=np.bool_)
+        self.active_clients_mask = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.is_asleep_mask = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.is_frozen_mask = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.is_receptive_mask = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.drop_pebble_mask = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.sleep_stage_array = np.zeros(MAX_CLIENTS, dtype=np.int32)
 
-    num_birds = 3
-    birds_active = np.ones(num_birds, dtype=np.bool_)
-    birds_x = np.random.uniform(100, env_width - 100, num_birds).astype(np.float32)
-    birds_y = np.random.uniform(100, env_height - 100, num_birds).astype(np.float32)
-    birds_vx = np.zeros(num_birds, dtype=np.float32)
-    birds_vy = np.zeros(num_birds, dtype=np.float32)
-    birds_state = np.zeros(num_birds, dtype=np.int32)
-    birds_timer = np.zeros(num_birds, dtype=np.int32)
+        self.client_brain_atp = np.zeros(MAX_CLIENTS, dtype=np.float64)
+        self.client_carried_pebble = np.full(MAX_CLIENTS, -1, dtype=np.int32)
+        self.pebble_holder = np.full(6, -1, dtype=np.int32)
+        self.client_toxin_timers = np.zeros((MAX_CLIENTS, 4), dtype=np.float64)
+        self.client_toxin_active = np.zeros(MAX_CLIENTS, dtype=np.float64)
 
-    dummy_bots_active = np.zeros(1, dtype=np.bool_)
-    dummy_bots_x = np.zeros(1, dtype=np.float64)
-    dummy_bots_y = np.zeros(1, dtype=np.float64)
-    dummy_bots_health = np.full(1, 100.0, dtype=np.float64)
-    dummy_bots_speed = np.zeros(1, dtype=np.float64)
-    dummy_bots_state = np.zeros(1, dtype=np.int32)
+        self.server_worm_x = np.full(MAX_CLIENTS, env_width * 0.5, dtype=np.float64)
+        self.server_worm_y = np.full(MAX_CLIENTS, env_height * 0.5, dtype=np.float64)
+        self.server_last_worm_x = self.server_worm_x.copy()
+        self.server_last_worm_y = self.server_worm_y.copy()
+        self.server_stomachs = np.full(MAX_CLIENTS, self.max_stomach, dtype=np.float64)
+        self.server_healths = np.full(MAX_CLIENTS, 100.0, dtype=np.float32)
+        self.server_worm_angle = np.zeros(MAX_CLIENTS, dtype=np.float64)
+        self.server_speed_array = np.zeros(MAX_CLIENTS, dtype=np.float64)
+        self.body_temp_arr = np.full(MAX_CLIENTS, 20.0, dtype=np.float64)
+        self.v_real_arr = np.zeros(MAX_CLIENTS, dtype=np.float64)
+        self.omega_real_arr = np.zeros(MAX_CLIENTS, dtype=np.float64)
 
-    server_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    server_socket.bind((HOST, PORT))
-    server_socket.setblocking(False)
+        self.touch_l_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.touch_r_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.pain_l_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.pain_r_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.bird_attacking_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.meal_triggered_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.toxin_cramp_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.in_burrow_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
+        self.mated_event_arr = np.zeros(MAX_CLIENTS, dtype=np.bool_)
 
-    print(f"🚀 Server live on UDP port {PORT}. Ready for biological connections...")
-    last_tick_time = time.time()
-    total_frames = 0
+        # Neuroendocrine oestrous cycle & reproduction registries
+        self.oestrous_phase = np.array([initial_oestrous_phase(i) for i in range(MAX_CLIENTS)], dtype=np.float64)
+        self.oestrous_stage = np.array([compute_oestrous_stage(p) for p in self.oestrous_phase], dtype=np.int32)
+        self.client_germline = {}
+        self.client_blueprints = {}
+        self.client_directory = {}
+        self.spermatheca = {}
+        self.sire_cooldown = np.zeros(MAX_CLIENTS, dtype=np.int32)
+        self.egg_cooldown_frames = np.zeros(MAX_CLIENTS, dtype=np.int32)
+        self.huddle_ticks = np.zeros((MAX_CLIENTS, MAX_CLIENTS), dtype=np.int32)
+        self.last_clutch_seq = np.zeros(MAX_CLIENTS, dtype=np.int32)
+        self.mating_arcs = []  # list of [x1, y1, x2, y2, ttl_ticks]
 
-    while True:
-        current_time = time.time()
+        self.spectator_directory = set()
+        self.eggs = {}
+        self.hatched_pool = []
+        self.next_egg_id = 1
+        self.sexual_eggs_created = 0
+        self.clonal_eggs_created = 0
 
-        # 1. Drain Network Buffer
+        # Environment & Priority 4 Enriched Arena
+        self.env_blueprint = EnvironmentBlueprint(width=self.env_width, height=self.env_height)
+        self.env_params = self.env_blueprint.env_params.astype(np.float64)
+        self.num_foods = 25
+        self.foods_x = np.array([self.rng.uniform(50.0, self.env_width - 50.0) for _ in range(self.num_foods)], dtype=np.float64)
+        self.foods_y = np.array([self.rng.uniform(50.0, self.env_height - 50.0) for _ in range(self.num_foods)], dtype=np.float64)
+        self.foods_active = np.ones(self.num_foods, dtype=np.bool_)
+        self.foods_meta = np.zeros((self.num_foods, 5), dtype=np.float64)
+        self.env_objects = np.zeros((32, 6), dtype=np.float64)
+        self._init_enriched_arena()
+
+        self.num_birds = max(0, int(getattr(self.active_tier, 'num_birds', 3)))
+        n_b_alloc = max(1, self.num_birds)
+        self.birds_active = np.zeros(n_b_alloc, dtype=np.bool_)
+        if self.num_birds > 0 and getattr(self.active_tier, 'spawn_predators', True):
+            self.birds_active[:self.num_birds] = True
+        self.birds_x = np.array([self.rng.uniform(100.0, self.env_width - 100.0) for _ in range(n_b_alloc)], dtype=np.float32)
+        self.birds_y = np.array([self.rng.uniform(100.0, self.env_height - 100.0) for _ in range(n_b_alloc)], dtype=np.float32)
+        self.birds_vx = np.zeros(n_b_alloc, dtype=np.float32)
+        self.birds_vy = np.zeros(n_b_alloc, dtype=np.float32)
+        self.birds_state = np.zeros(n_b_alloc, dtype=np.uint32)
+        self.birds_timer = np.zeros(n_b_alloc, dtype=np.int32)
+
+        self.dummy_bots_active = np.zeros(1, dtype=np.bool_)
+        self.dummy_bots_x = np.zeros(1, dtype=np.float64)
+        self.dummy_bots_y = np.zeros(1, dtype=np.float64)
+        self.dummy_bots_health = np.full(1, 100.0, dtype=np.float64)
+        self.dummy_bots_speed = np.zeros(1, dtype=np.float64)
+        self.dummy_bots_state = np.zeros(1, dtype=np.int32)
+
+        # World telemetry
+        self.sun_intensity = 1.0
+        self.sun_x = self.env_width * 0.5
+        self.sun_y = self.env_height * 0.5
+        self.ambient_temp = 20.0
+        self.total_frames = 0
+        self.tick_count = 0
+
+        # TCP Connection Tracking
+        self.tcp_conns = {}  # sock -> {'buf': TcpFrameBuffer, 'client_id': int|None}
+
+        # Bind Dual UDP + TCP on the exact same port
+        self.udp_sock, self.tcp_sock, self.port = self._bind_dual_sockets(host, int(port))
+
+    def _bind_dual_sockets(self, host, port):
+        attempts = 10 if port == 0 else 1
+        last_err = None
+        for _ in range(attempts):
+            udp_s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            tcp_s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                udp_s.bind((host, port))
+                assigned_port = udp_s.getsockname()[1]
+                tcp_s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                tcp_s.bind((host, assigned_port))
+                tcp_s.listen(32)
+                udp_s.setblocking(False)
+                tcp_s.setblocking(False)
+                return udp_s, tcp_s, assigned_port
+            except OSError as e:
+                last_err = e
+                udp_s.close()
+                tcp_s.close()
+                if e.errno != errno.EADDRINUSE or port != 0:
+                    raise
+        raise last_err
+
+    def _init_enriched_arena(self):
+        """Deterministically populates Priority 4 arena matching WormEnvironment._init_enriched_arena."""
+        eo = self.env_objects
+        fm = self.foods_meta
+        eo.fill(0.0)
+        eo[25, 0] = -1.0
+        eo[25, 3] = 20.0
+        eo[30, 5] = 750.0
+        fm.fill(0.0)
+        fm[:, 3] = 1.0
+        fm[:, 4] = -1.0
+
+        t = self.active_tier
+        n_therm = min(6, int(getattr(t, "num_thermal_zones", 0)))
+        n_rocks = min(6, int(getattr(t, "num_rocks", 0)))
+        n_patches = min(4, int(getattr(t, "num_food_patches", 0)))
+        n_burrows = min(3, int(getattr(t, "num_burrows", 0)))
+        n_pebbles = min(6, int(getattr(t, "num_pebbles", 0)))
+        tox_frac = float(getattr(t, "toxic_food_fraction", 0.0))
+        nut_frac = float(getattr(t, "hard_nut_fraction", 0.0))
+
+        eo[30, 0] = float(n_therm)
+        eo[30, 1] = float(n_rocks)
+        eo[30, 2] = float(n_patches)
+        eo[30, 3] = float(n_burrows)
+        eo[30, 4] = float(n_pebbles)
+
+        w, h = self.env_width, self.env_height
+        sx, sy = w * 0.5, h * 0.5
+        rad_bound = min(w, h) * 0.44
+
+        def _u(lo, hi):
+            return self.rng.uniform(lo, hi)
+
+        def _sample_pt(min_spawn=75.0, min_wall=55.0, avoid=None, min_sep=65.0):
+            best_pt = None
+            best_clear = -1e9
+            for _ in range(60):
+                ang = _u(0.0, 2.0 * math.pi)
+                r = _u(min_spawn, max(min_spawn + 10.0, rad_bound))
+                px = max(min_wall, min(w - min_wall, sx + math.cos(ang) * r))
+                py = max(min_wall, min(h - min_wall, sy + math.sin(ang) * r))
+                if math.hypot(px - sx, py - sy) < min_spawn:
+                    continue
+                if not avoid:
+                    return px, py
+                min_c = min(math.hypot(px - ax, py - ay) - (sep + min_sep) for ax, ay, sep in avoid)
+                if min_c >= 0.0:
+                    return px, py
+                if min_c > best_clear:
+                    best_clear = min_c
+                    best_pt = (px, py)
+            return best_pt if best_pt is not None else (max(min_wall, min(w - min_wall, sx + min_spawn + 10.0)), sy)
+
+        # 1. Strictly non-overlapping thermal zones (rows 0..5)
+        placed_thermals = []
+        for z_i in range(n_therm):
+            zr = _u(95.0, 125.0)
+            if z_i == 2 and n_therm >= 3:
+                delta_c = 18.0
+            elif z_i % 2 == 0:
+                delta_c = 14.0
+            else:
+                delta_c = -14.0
+            therm_wall = max(70.0, zr + 12.0)
+            therm_sep = 16.0
+            zx = zy = None
+            for _ in range(120):
+                ang = _u(0.0, 2.0 * math.pi)
+                r_try = _u(80.0, max(90.0, rad_bound))
+                px = max(therm_wall, min(w - therm_wall, sx + math.cos(ang) * r_try))
+                py = max(therm_wall, min(h - therm_wall, sy + math.sin(ang) * r_try))
+                if math.hypot(px - sx, py - sy) < 80.0:
+                    continue
+                if all(math.hypot(px - ax, py - ay) >= (zr + ar + therm_sep) for ax, ay, ar in placed_thermals):
+                    zx, zy = px, py
+                    break
+            if zx is None:
+                best_cand = None
+                best_clear = -1e9
+                x_lo = min(therm_wall, w * 0.5)
+                x_hi = max(x_lo, w - therm_wall)
+                y_lo = min(therm_wall, h * 0.5)
+                y_hi = max(y_lo, h - therm_wall)
+                for _ in range(160):
+                    px = _u(x_lo, x_hi) if x_hi > x_lo else x_lo
+                    py = _u(y_lo, y_hi) if y_hi > y_lo else y_lo
+                    if not placed_thermals:
+                        zx, zy = px, py
+                        break
+                    mc = min(math.hypot(px - ax, py - ay) - (zr + ar) for ax, ay, ar in placed_thermals)
+                    if mc >= therm_sep:
+                        zx, zy = px, py
+                        break
+                    if mc > best_clear:
+                        best_clear = mc
+                        best_cand = (px, py)
+                if zx is None and best_cand is not None:
+                    zx, zy = best_cand
+                    zr = min(zr, max(20.0, min(math.hypot(zx - ax, zy - ay) - ar - 4.0 for ax, ay, ar in placed_thermals)))
+                elif zx is None:
+                    zx, zy = x_lo, y_lo
+            eo[z_i] = (zx, zy, zr, delta_c, 1.0, 0.0)
+            placed_thermals.append((zx, zy, zr))
+
+        placed_rocks = []
+        for r_i in range(n_rocks):
+            rx, ry = _sample_pt(min_spawn=75.0, min_wall=55.0, avoid=placed_rocks, min_sep=55.0)
+            rr = _u(18.0, 26.0)
+            eo[6 + r_i] = (rx, ry, rr, rr * 0.90, 1.0, 0.0)
+            placed_rocks.append((rx, ry, rr))
+
+        placed_patches = []
+        for p_i in range(n_patches):
+            px, py = _sample_pt(min_spawn=65.0, min_wall=75.0, avoid=placed_rocks, min_sep=45.0)
+            pr = _u(52.0, 65.0)
+            eo[12 + p_i] = (px, py, pr, 0.0, 1.0, 0.0)
+            placed_patches.append((px, py, pr))
+
+        burrow_avoid = placed_rocks + placed_patches
+        for b_i in range(n_burrows):
+            bx, by = _sample_pt(min_spawn=70.0, min_wall=65.0, avoid=burrow_avoid, min_sep=45.0)
+            eo[16 + b_i] = (bx, by, 28.0, 0.0, 1.0, 0.0)
+
+        for peb_i in range(n_pebbles):
+            px, py = _sample_pt(min_spawn=45.0, min_wall=45.0, avoid=placed_rocks, min_sep=22.0)
+            eo[19 + peb_i] = (px, py, 4.5, 0.0, 1.0, 0.0)
+
+        if n_patches > 0:
+            for f in range(self.num_foods):
+                p_idx = f % n_patches
+                px_c, py_c, pr_c = placed_patches[p_idx]
+                ang = _u(0.0, 2.0 * math.pi)
+                rr_f = _u(8.0, pr_c)
+                self.foods_x[f] = max(20.0, min(w - 20.0, px_c + math.cos(ang) * rr_f))
+                self.foods_y[f] = max(20.0, min(h - 20.0, py_c + math.sin(ang) * rr_f))
+                fm[f, 4] = float(p_idx)
+
+        if tox_frac > 0.0:
+            tox_morph = 1 if self.rng.randint(0, 1) == 0 else 2
+            safe_morph = 2 if tox_morph == 1 else 1
+            eo[25, 1] = float(tox_morph)
+            n_tox = max(1, int(round(self.num_foods * tox_frac)))
+            n_nut = int(round(self.num_foods * nut_frac)) if nut_frac > 0.0 else 0
+            for f in range(self.num_foods):
+                if f < n_tox:
+                    fm[f, 0] = 1.0
+                    fm[f, 1] = float(tox_morph)
+                    fm[f, 3] = 0.15
+                elif f < (n_tox + n_nut):
+                    fm[f, 0] = 2.0
+                    fm[f, 1] = float(safe_morph)
+                    fm[f, 3] = 1.75
+                else:
+                    fm[f, 0] = 0.0
+                    fm[f, 1] = float(safe_morph)
+                    fm[f, 3] = 1.0
+        elif nut_frac > 0.0:
+            n_nut = max(1, int(round(self.num_foods * nut_frac)))
+            for f in range(n_nut):
+                fm[f, 0] = 2.0
+                fm[f, 3] = 1.75
+
+    def _get_maturation_age(self, wid: int) -> int:
+        bp = self.client_blueprints.get(wid, self.default_bp)
+        dna = self.client_germline.get(wid)
+        if dna is not None and len(dna) >= bp.synapse_count + 20:
+            return int(dna[bp.synapse_count + 18] + dna[bp.synapse_count + 19])
+        return int(bp.physio_start[18] + bp.physio_start[19])
+
+    def _configure_client_motors(self, client_id: int, bp: OrganismBlueprint):
+        n_m = len(bp.motor_nodes)
+        self.client_num_motors[client_id] = n_m
+        self.thruster_l_mask[client_id].fill(0.0)
+        self.thruster_r_mask[client_id].fill(0.0)
+        self.bite_idx_arr[client_id] = bp.bite_motor_idx
+        self.bite_force_arr[client_id] = bp.bite_force
+        act_list = list(bp.actuator_nodes)
+        for m_idx, node_id in enumerate(bp.motor_nodes):
+            f_val = bp.actuator_forces[act_list.index(node_id)] if node_id in act_list else 1.5
+            if node_id in bp.motor_l:
+                self.thruster_l_mask[client_id, m_idx] = f_val
+            elif node_id in bp.motor_r:
+                self.thruster_r_mask[client_id, m_idx] = f_val
+
+    def _reset_client_vitals(self, wid: int, x: float, y: float, phase: float, generation: int = 0):
+        self.server_healths[wid] = 100.0
+        self.server_stomachs[wid] = self.client_max_stomachs[wid]
+        self.server_worm_x[wid] = float(x)
+        self.server_worm_y[wid] = float(y)
+        self.server_last_worm_x[wid] = float(x)
+        self.server_last_worm_y[wid] = float(y)
+        self.server_speed_array[wid] = 0.0
+        self.active_clients_mask[wid] = True
+        self.is_asleep_mask[wid] = False
+        self.is_frozen_mask[wid] = False
+        self.is_receptive_mask[wid] = False
+        self.drop_pebble_mask[wid] = False
+        self.sleep_stage_array[wid] = 0
+        self.intent_cache[wid].fill(0.0)
+        self.client_brain_atp[wid] = 0.0
+        self.client_toxin_timers[wid].fill(0.0)
+        self.client_toxin_active[wid] = 0.0
+        cp = self.client_carried_pebble[wid]
+        if 0 <= cp < 6:
+            self.pebble_holder[cp] = -1
+        self.client_carried_pebble[wid] = -1
+        self.oestrous_phase[wid] = float(phase) % (2.0 * math.pi)
+        self.oestrous_stage[wid] = compute_oestrous_stage(self.oestrous_phase[wid])
+        self.spermatheca.pop(wid, None)
+        self.sire_cooldown[wid] = 0
+        self.egg_cooldown_frames[wid] = 0
+        self.huddle_ticks[wid, :] = 0
+        self.huddle_ticks[:, wid] = 0
+        if wid in self.client_directory:
+            self.client_directory[wid]['frames_lived'] = 0
+            self.client_directory[wid]['generation'] = int(generation)
+
+    def _handle_tcp_handshake(self, conn: socket.socket, payload: bytes, now: float):
+        client_id, _client_tier, schema_str, germline_dna = unpack_handshake_tcp(payload)
+        if client_id < 0 or client_id >= MAX_CLIENTS:
+            send_tcp_frame(conn, OP_ERROR, struct.pack('<B', 1))
+            return
+
+        schema_dict = json.loads(schema_str)
+        bp = OrganismBlueprint(schema_dict, seed=self.seed)
+        self.client_blueprints[client_id] = bp
+        self._configure_client_motors(client_id, bp)
+
+        expected_len = bp.dna_length
+        if len(germline_dna) < expected_len and len(germline_dna) >= bp.synapse_count:
+            pad_start = len(germline_dna) - bp.synapse_count
+            germline_dna = np.concatenate((germline_dna, bp.physio_start[pad_start:].copy()))
+        self.client_germline[client_id] = np.asarray(germline_dna, dtype=np.float64).copy()
+
+        token = self.client_directory[client_id]['token'] if client_id in self.client_directory else secrets.randbits(32)
+        self.client_directory[client_id] = {
+            'udp_addr': None,
+            'tcp_conn': conn,
+            'token': token,
+            'last_tick': now,
+            'ticks_received': 0,
+            'frames_lived': 0,
+            'eggs_laid': 0,
+            'generation': 0,
+        }
+        self.tcp_conns[conn]['client_id'] = client_id
+
+        adopted = self.hatched_pool.pop(0) if self.hatched_pool else None
+        if adopted is not None:
+            self.client_germline[client_id] = adopted.dna.copy()
+            init_ph = initial_oestrous_phase(client_id, jitter=self.rng.uniform(0.0, 0.5))
+            self._reset_client_vitals(client_id, adopted.x, adopted.y, init_ph, generation=adopted.generation)
+            pkt = pack_adopt_egg_tcp(
+                client_id, token, adopted.x, adopted.y,
+                adopted.egg_id, adopted.parent_id, adopted.sire_id, adopted.is_sexual,
+                self.env_width, self.env_height, self.max_stomach, self.food_yield, self.egg_cost,
+                self.connectome_ratio_u, self.radius_ratio_r, init_ph, self.env_objects, adopted.dna
+            )
+            send_tcp_frame(conn, OP_ADOPT_EGG, pkt)
+        else:
+            sx = self.rng.uniform(100.0, self.env_width - 100.0)
+            sy = self.rng.uniform(100.0, self.env_height - 100.0)
+            init_ph = initial_oestrous_phase(client_id)
+            self._reset_client_vitals(client_id, sx, sy, init_ph, generation=0)
+            pkt = pack_ack_tcp(
+                client_id, token,
+                self.env_width, self.env_height, self.max_stomach, self.food_yield, self.egg_cost,
+                self.connectome_ratio_u, self.radius_ratio_r, sx, sy, init_ph, self.env_objects
+            )
+            send_tcp_frame(conn, OP_ACK, pkt)
+
+    def _handle_tcp_rebirth(self, conn: socket.socket, payload: bytes):
+        if len(payload) < SZ_REBIRTH_TCP:
+            return
+        wid, incoming_token = struct.unpack(FMT_REBIRTH_TCP, payload[:SZ_REBIRTH_TCP])
+        info = self.client_directory.get(wid)
+        if info is None or info['token'] != incoming_token:
+            send_tcp_frame(conn, OP_ERROR, struct.pack('<B', 2))
+            return
+
+        adopted = self.hatched_pool.pop(0) if self.hatched_pool else None
+        if adopted is not None:
+            self.client_germline[wid] = adopted.dna.copy()
+            init_ph = initial_oestrous_phase(wid, jitter=self.rng.uniform(0.0, 0.5))
+            self._reset_client_vitals(wid, adopted.x, adopted.y, init_ph, generation=adopted.generation)
+            pkt = pack_adopt_egg_tcp(
+                wid, incoming_token, adopted.x, adopted.y,
+                adopted.egg_id, adopted.parent_id, adopted.sire_id, adopted.is_sexual,
+                self.env_width, self.env_height, self.max_stomach, self.food_yield, self.egg_cost,
+                self.connectome_ratio_u, self.radius_ratio_r, init_ph, self.env_objects, adopted.dna
+            )
+            send_tcp_frame(conn, OP_ADOPT_EGG, pkt)
+        else:
+            sx = self.rng.uniform(100.0, self.env_width - 100.0)
+            sy = self.rng.uniform(100.0, self.env_height - 100.0)
+            init_ph = initial_oestrous_phase(wid)
+            self._reset_client_vitals(wid, sx, sy, init_ph, generation=0)
+            pkt = pack_ack_tcp(
+                wid, incoming_token,
+                self.env_width, self.env_height, self.max_stomach, self.food_yield, self.egg_cost,
+                self.connectome_ratio_u, self.radius_ratio_r, sx, sy, init_ph, self.env_objects
+            )
+            send_tcp_frame(conn, OP_ACK, pkt)
+
+    def _is_adult(self, wid: int) -> bool:
+        info = self.client_directory.get(wid)
+        if info is None:
+            return False
+        return info['frames_lived'] >= self._get_maturation_age(wid)
+
+    def _handle_egg_lay_udp(self, wid: int, incoming_token: int, clutch_seq: int, egg_x: float, egg_y: float, addr):
+        info = self.client_directory.get(wid)
+        if info is None or info['token'] != incoming_token:
+            return
+        if clutch_seq <= self.last_clutch_seq[wid]:
+            return
+
+        def _reply(accepted: bool, egg_id: int = 0, sire_id: int = -1, is_sexual: bool = False, used_sperm: bool = False):
+            flags = 0
+            if accepted:
+                flags |= EGG_ACK_ACCEPTED
+            if is_sexual:
+                flags |= EGG_ACK_SEXUAL
+            if used_sperm:
+                flags |= EGG_ACK_USED_SPERMATHECA
+            self.udp_sock.sendto(
+                struct.pack(FMT_EGG_ACK, OP_EGG_ACK, wid, clutch_seq, egg_id, sire_id, flags),
+                addr
+            )
+
+        # Gate 1: Alive, adult, awake, cooldown expired, fertile OESTRUS stage, sufficient ATP
+        if (
+            (not self.active_clients_mask[wid])
+            or self.server_healths[wid] <= 0.0
+            or self.is_asleep_mask[wid]
+            or (not self._is_adult(wid))
+            or self.egg_cooldown_frames[wid] > 0
+            or self.oestrous_stage[wid] != OESTRUS_OESTRUS
+            or self.server_stomachs[wid] < self.egg_cost
+        ):
+            _reply(False)
+            return
+
+        # Gate 2: Determine fertilization partner (1: proximity live sire, 2: spermatheca, 3: solo facultative)
+        sire_id = -1
+        sire_dna = None
+        is_sexual = False
+        used_sperm = False
+        best_score = (99, 1e9)  # (priority: 0=oestrus+receptive, 1=oestrus, 2=proestrus, dist)
+
+        mx, my = float(self.server_worm_x[wid]), float(self.server_worm_y[wid])
+        living_active = [ow for ow in self.client_directory if ow != wid and self.active_clients_mask[ow] and self.server_healths[ow] > 0.0]
+
+        for ow in living_active:
+            if self.is_asleep_mask[ow] or (not self._is_adult(ow)) or self.sire_cooldown[ow] > 0:
+                continue
+            ost = self.oestrous_stage[ow]
+            if ost not in (OESTRUS_PROESTRUS, OESTRUS_OESTRUS):
+                continue
+            dist = math.hypot(self.server_worm_x[ow] - mx, self.server_worm_y[ow] - my)
+            if dist <= MATING_PROXIMITY_PX:
+                if ost == OESTRUS_OESTRUS and self.is_receptive_mask[ow]:
+                    prio = 0
+                elif ost == OESTRUS_OESTRUS:
+                    prio = 1
+                else:
+                    prio = 2
+                cand_score = (prio, dist)
+                if cand_score < best_score:
+                    best_score = cand_score
+                    sire_id = ow
+
+        if sire_id >= 0:
+            is_sexual = True
+            sire_dna = self.client_germline[sire_id]
+        else:
+            sperm = self.spermatheca.get(wid)
+            if sperm is not None and sperm['expires_frame'] >= self.total_frames:
+                is_sexual = True
+                used_sperm = True
+                sire_id = sperm['sire_id']
+                sire_dna = sperm['dna']
+            elif self.sex_mode == "facultative" and len(living_active) == 0:
+                is_sexual = False
+            else:
+                # Reject unfertilized clutch in multi-organism or obligate worlds
+                _reply(False)
+                return
+
+        # Recombine immutable germlines (Weismann Barrier)
+        bp = self.client_blueprints.get(wid, self.default_bp)
+        mother_dna = self.client_germline[wid]
+        if is_sexual:
+            zygote = crossover_dna(
+                mother_dna, sire_dna, bp, self.curriculum, self.tier,
+                mode="domain_block", polygenic_blend=0.10
+            )
+            zygote = apply_turrigiano_homeostasis(zygote, bp, self.curriculum, self.tier)
+            zygote = mutate_dna(zygote, bp, self.curriculum, self.tier, scale="standard")
+            self.sexual_eggs_created += 1
+            self.mated_event_arr[wid] = True
+            if not used_sperm and sire_id in self.client_directory:
+                sire_cost = 0.10 * self.egg_cost
+                if self.server_stomachs[sire_id] > 0.25 * self.client_max_stomachs[sire_id]:
+                    self.server_stomachs[sire_id] = max(0.0, self.server_stomachs[sire_id] - sire_cost)
+                self.sire_cooldown[sire_id] = SIRE_COOLDOWN_TICKS
+                self.mated_event_arr[sire_id] = True
+                self.mating_arcs.append([mx, my, float(self.server_worm_x[sire_id]), float(self.server_worm_y[sire_id]), MATING_ARC_TICKS])
+            else:
+                self.spermatheca.pop(wid, None)
+        else:
+            zygote = mutate_dna(mother_dna, bp, self.curriculum, self.tier, scale="standard")
+            self.clonal_eggs_created += 1
+
+        # Deduct maternal ATP, engage post-ovulatory METOESTRUS luteal refractory
+        self.server_stomachs[wid] = max(0.0, self.server_stomachs[wid] - self.egg_cost)
+        self.egg_cooldown_frames[wid] = 250
+        self.oestrous_phase[wid] = METOESTRUS_ENTRY_PHASE
+        self.oestrous_stage[wid] = OESTRUS_METOESTRUS
+        self.is_receptive_mask[wid] = False
+        self.last_clutch_seq[wid] = clutch_seq
+
+        egg_id = self.next_egg_id
+        self.next_egg_id += 1
+        spawn_ex = max(12.0, min(self.env_width - 12.0, float(mx)))
+        spawn_ey = max(12.0, min(self.env_height - 12.0, float(my)))
+        self.eggs[egg_id] = ServerEgg(
+            egg_id, wid, sire_id, is_sexual, info['generation'] + 1, spawn_ex, spawn_ey, zygote
+        )
+        info['eggs_laid'] += 1
+        _reply(True, egg_id=egg_id, sire_id=sire_id, is_sexual=is_sexual, used_sperm=used_sperm)
+
+    def _cleanup_client(self, wid: int):
+        info = self.client_directory.pop(wid, None)
+        if info is not None and info.get('tcp_conn') in self.tcp_conns:
+            conn = info['tcp_conn']
+            self.tcp_conns.pop(conn, None)
+            try:
+                conn.close()
+            except OSError:
+                pass
+        self.active_clients_mask[wid] = False
+        self.is_asleep_mask[wid] = False
+        self.is_frozen_mask[wid] = False
+        self.is_receptive_mask[wid] = False
+        self.intent_cache[wid].fill(0.0)
+        cp = self.client_carried_pebble[wid]
+        if 0 <= cp < 6:
+            self.pebble_holder[cp] = -1
+            self.client_carried_pebble[wid] = -1
+        self.spermatheca.pop(wid, None)
+
+    def poll_network(self, now: float):
+        # 1. Accept pending TCP connections
         while True:
             try:
-                data, addr = server_socket.recvfrom(65535)
-                if len(data) < 1:
+                conn, _ = self.tcp_sock.accept()
+                conn.setblocking(False)
+                self.tcp_conns[conn] = {'buf': TcpFrameBuffer(), 'client_id': None}
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+
+        # 2. Drain non-blocking TCP sockets (loop until EAGAIN so 200+ KB handshakes finish in 1 pass)
+        for conn in list(self.tcp_conns.keys()):
+            try:
+                while conn in self.tcp_conns:
+                    data = conn.recv(65536)
+                    if not data:
+                        cid = self.tcp_conns[conn]['client_id']
+                        if cid is not None:
+                            self._cleanup_client(cid)
+                        else:
+                            self.tcp_conns.pop(conn, None)
+                            conn.close()
+                        break
+                    frames = self.tcp_conns[conn]['buf'].feed(data)
+                    for op, payload in frames:
+                        if op == OP_HANDSHAKE:
+                            self._handle_tcp_handshake(conn, payload, now)
+                        elif op == OP_REBIRTH:
+                            self._handle_tcp_rebirth(conn, payload)
+                        elif op == OP_DISCONNECT and len(payload) >= 4:
+                            wid = struct.unpack('<I', payload[:4])[0]
+                            self._cleanup_client(wid)
+                            break
+            except BlockingIOError:
+                continue
+            except Exception as e:
+                print(f"⚠️ TCP Client Error: {e}")
+                cid = self.tcp_conns.get(conn, {}).get('client_id')
+                if cid is not None:
+                    self._cleanup_client(cid)
+                else:
+                    self.tcp_conns.pop(conn, None)
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+
+        # 3. Drain UDP datagrams
+        while True:
+            try:
+                data, addr = self.udp_sock.recvfrom(65535)
+                if not data:
                     continue
+                opcode = data[0]
 
-                opcode = struct.unpack('<B', data[:1])[0]
+                if opcode == OP_TICK and len(data) >= SZ_CLIENT_TICK_HDR:
+                    (
+                        _, wid, token, cflags, sleep_stage_b, _cli_oes_stage, num_motors, _cli_oes_phase, brain_atp
+                    ) = struct.unpack(FMT_CLIENT_TICK_HDR, data[:SZ_CLIENT_TICK_HDR])
+                    info = self.client_directory.get(wid)
+                    if info is None or info['token'] != token:
+                        continue
+                    info['udp_addr'] = addr
+                    info['last_tick'] = now
+                    info['ticks_received'] += 1
+                    self.is_asleep_mask[wid] = bool(cflags & CFLAG_ASLEEP)
+                    self.is_frozen_mask[wid] = bool(cflags & CFLAG_FROZEN)
+                    self.is_receptive_mask[wid] = bool(cflags & CFLAG_RECEPTIVE)
+                    self.drop_pebble_mask[wid] = bool(cflags & CFLAG_DROP_PEBBLE)
+                    self.sleep_stage_array[wid] = int(sleep_stage_b)
+                    if math.isfinite(brain_atp) and brain_atp > 0.0:
+                        self.client_brain_atp[wid] = min(50.0, self.client_brain_atp[wid] + float(brain_atp))
+                    m_bytes = data[SZ_CLIENT_TICK_HDR:SZ_CLIENT_TICK_HDR + (num_motors * 4)]
+                    if len(m_bytes) == num_motors * 4:
+                        m_vals = struct.unpack(f'<{num_motors}f', m_bytes)
+                        for m_i in range(min(num_motors, MAX_MOTORS_PER_CLIENT)):
+                            v = float(m_vals[m_i])
+                            self.intent_cache[wid, m_i] = max(0.0, min(1.5, v)) if math.isfinite(v) else 0.0
 
-                if opcode == OP_HANDSHAKE:
-                    if len(data) >= 9:
-                        _, client_id, json_len = struct.unpack('<B I I', data[:9])
-                        if client_id >= MAX_CLIENTS:
-                            server_socket.sendto(struct.pack('<B', OP_ERROR), addr)
-                            print(f"⚠️ Rejected Client #{client_id}: Exceeds MAX_CLIENTS ({MAX_CLIENTS}).")
-                            continue
+                elif opcode == OP_EGG_LAY and len(data) >= SZ_EGG_LAY_HDR:
+                    _, wid, token, clutch_seq, ex, ey = struct.unpack(FMT_EGG_LAY_HDR, data[:SZ_EGG_LAY_HDR])
+                    self._handle_egg_lay_udp(wid, token, clutch_seq, ex, ey, addr)
 
-                        json_bytes = data[9:9 + json_len]
-                        try:
-                            schema_dict = json.loads(json_bytes.decode('utf-8'))
-                            bp = OrganismBlueprint(schema_dict)
-                            client_blueprints[client_id] = bp
-
-                            # Configure actuator forces and placements for physics engine
-                            n_m = len(bp.motor_nodes)
-                            client_num_motors[client_id] = n_m
-                            thruster_l_mask[client_id].fill(0.0)
-                            thruster_r_mask[client_id].fill(0.0)
-                            bite_idx_arr[client_id] = bp.bite_motor_idx
-                            bite_force_arr[client_id] = bp.bite_force
-
-                            for m_idx, node_id in enumerate(bp.motor_nodes):
-                                # Determine left vs right thruster drive
-                                if node_id in bp.motor_l:
-                                    f_val = 1.5
-                                    if node_id in bp.actuator_nodes:
-                                        pos = list(bp.actuator_nodes).index(node_id)
-                                        f_val = bp.actuator_forces[pos]
-                                    thruster_l_mask[client_id, m_idx] = f_val
-                                elif node_id in bp.motor_r:
-                                    f_val = 1.5
-                                    if node_id in bp.actuator_nodes:
-                                        pos = list(bp.actuator_nodes).index(node_id)
-                                        f_val = bp.actuator_forces[pos]
-                                    thruster_r_mask[client_id, m_idx] = f_val
-
-                            print(f"🧬 [ANATOMY PARSED] Client #{client_id} equipped {n_m} actuators (Bite Motor: {bp.bite_motor_idx})")
-                        except Exception as e:
-                            print(f"⚠️ Failed to parse blueprint schema for Client #{client_id}: {e}")
-
-                        adopted_egg = None
-                        if len(hatched_pool) > 0:
-                            adopted_egg = hatched_pool.pop(0)
-                            print(f"🐣 [ADOPTION] Client #{client_id} adopting Hatched Egg #{adopted_egg.egg_id}!")
-
-                        if client_id in client_directory:
-                            client_token = client_directory[client_id]['token']
-                            print(f"🔄 Client #{client_id} re-established handshake.")
-                        else:
-                            client_token = secrets.randbits(32)
-                            print(f"🌟 Client #{client_id} spawned into the world! (Token: {client_token})")
-
-                        client_directory[client_id] = {
-                            'addr': addr,
-                            'token': client_token,
-                            'last_tick': current_time,
-                            'ticks_received': 0,
-                            'eggs_laid': 0
-                        }
-
-                        server_healths[client_id] = 100.0
-                        server_stomachs[client_id] = client_max_stomachs[client_id]
-                        server_worm_x[client_id] = adopted_egg.x if adopted_egg else random.uniform(100.0, env_width - 100.0)
-                        server_worm_y[client_id] = adopted_egg.y if adopted_egg else random.uniform(100.0, env_height - 100.0)
-                        active_clients_mask[client_id] = True
-                        is_asleep_mask[client_id] = False
-                        sleep_stage_array[client_id] = 0
-                        intent_cache[client_id].fill(0.0)
-
-                        if adopted_egg is not None:
-                            dna_f32 = adopted_egg.dna.astype(np.float32)
-                            dna_bytes = dna_f32.tobytes()
-                            adopt_hdr = struct.pack(FMT_ADOPT_EGG_HDR, OP_ADOPT_EGG, client_id, client_token, float(server_worm_x[client_id]), float(server_worm_y[client_id]), len(dna_f32))
-                            server_socket.sendto(adopt_hdr + dna_bytes, addr)
-                        else:
-                            server_socket.sendto(struct.pack('<B I I', OP_ACK, client_id, client_token), addr)
-
-                elif opcode == OP_TICK:
-                    # Unpack dynamic client intent packet (<B 2I 2B B + N*f)
-                    if len(data) >= SZ_CLIENT_TICK_HDR:
-                        _, wid, incoming_token, is_asleep_byte, sleep_stage_byte, num_motors = struct.unpack(
-                            FMT_CLIENT_TICK_HDR, data[:SZ_CLIENT_TICK_HDR]
-                        )
-                        if wid in client_directory:
-                            expected_token = client_directory[wid]['token']
-                            if incoming_token != expected_token:
-                                continue
-
-                            client_directory[wid]['last_tick'] = current_time
-                            client_directory[wid]['ticks_received'] += 1
-                            is_asleep_mask[wid] = bool(is_asleep_byte)
-                            sleep_stage_array[wid] = int(sleep_stage_byte)
-
-                            # Extract the exact motor activations vector
-                            motor_bytes = data[SZ_CLIENT_TICK_HDR:SZ_CLIENT_TICK_HDR + (num_motors * 4)]
-                            if len(motor_bytes) == num_motors * 4:
-                                motor_vals = struct.unpack(f'<{num_motors}f', motor_bytes)
-                                for m_i in range(min(num_motors, MAX_MOTORS_PER_CLIENT)):
-                                    intent_cache[wid, m_i] = max(0.0, float(motor_vals[m_i]))
-
-                elif opcode == OP_EGG_LAY:
-                    if len(data) >= SZ_EGG_LAY_HDR:
-                        _, wid, incoming_token, egg_x, egg_y, dna_len = struct.unpack(FMT_EGG_LAY_HDR, data[:SZ_EGG_LAY_HDR])
-                        if wid in client_directory and incoming_token == client_directory[wid]['token']:
-                            # Ensure client has reached adult maturation before registering eggs
-                            if client_directory[wid]['ticks_received'] >= 30:  # 30 ticks * 10 multiplier = 300 frames
-                                dna_bytes = data[SZ_EGG_LAY_HDR:SZ_EGG_LAY_HDR + (dna_len * 4)]
-                                dna_array = np.frombuffer(dna_bytes, dtype=np.float32).astype(np.float64)
-
-                                egg_id = next_egg_id
-                                next_egg_id += 1
-                                eggs[egg_id] = ServerEgg(egg_id, wid, egg_x, egg_y, dna_array)
-                                client_directory[wid]['eggs_laid'] += 1
-                                print(f"🥚 [EGG REGISTRY] Adult Client #{wid} laid Egg #{egg_id} at ({egg_x:.1f}, {egg_y:.1f})")
-
-                elif opcode == OP_DISCONNECT:
-                    if len(data) >= 5:
-                        worm_id = struct.unpack('<I', data[1:5])[0]
-                        if worm_id in client_directory:
-                            active_clients_mask[worm_id] = False
-                            is_asleep_mask[worm_id] = False
-                            intent_cache[worm_id].fill(0.0)
-                            del client_directory[worm_id]
-                            print(f"🚪 Client #{worm_id} disconnected gracefully.")
+                elif opcode == OP_DISCONNECT and len(data) >= 5:
+                    wid = struct.unpack('<I', data[1:5])[0]
+                    self._cleanup_client(wid)
 
                 elif opcode == OP_SPECTATOR:
-                    spectator_directory.add(addr)
+                    self.spectator_directory.add(addr)
 
             except BlockingIOError:
                 break
             except Exception as e:
-                print(f"⚠️ Network Decode Error: {e}")
+                print(f"⚠️ UDP Decode Error: {e}")
                 break
 
-        # 2. Timeout Stale Clients
-        stale_clients = [wid for wid, c in client_directory.items() if current_time - c['last_tick'] > TIMEOUT_SECONDS]
-        for wid in stale_clients:
-            print(f"👻 Client #{wid} timed out (No ticks for {TIMEOUT_SECONDS}s). Purging from world.")
-            active_clients_mask[wid] = False
-            is_asleep_mask[wid] = False
-            intent_cache[wid].fill(0.0)
-            del client_directory[wid]
+        # 4. Timeout stale clients
+        stale = [wid for wid, c in self.client_directory.items() if now - c['last_tick'] > TIMEOUT_SECONDS]
+        for wid in stale:
+            self._cleanup_client(wid)
 
-        # 3. Physics Tick & State Broadcast
-        if current_time - last_tick_time >= TICK_DURATION:
-            total_frames += PHYSICS_MULTIPLIER
+    def step_world_tick(self, broadcast: bool = True):
+        """Advances authoritative physics by 1 tick (6 frames), oestrous cycles, spermatheca, and eggs."""
+        self.total_frames += PHYSICS_MULTIPLIER
+        self.tick_count += 1
+        self.mated_event_arr.fill(False)
 
-            sun_intensity, sun_x, sun_y, ambient_temp = multiplayer_physics_step(
-                intent_cache, client_num_motors,
-                thruster_l_mask, thruster_r_mask,
-                bite_idx_arr, bite_force_arr,
-                active_clients_mask, is_asleep_mask,
-                server_worm_x, server_worm_y, server_worm_angle,
-                server_stomachs, server_healths,
-                touch_l_arr, touch_r_arr, pain_l_arr, pain_r_arr,
-                bird_attacking_arr, meal_triggered_arr,
-                foods_x, foods_y, foods_active,
-                birds_active, birds_x, birds_y, birds_vx, birds_vy, birds_state, birds_timer,
-                dummy_bots_active, dummy_bots_x, dummy_bots_y, dummy_bots_health, dummy_bots_speed, dummy_bots_state,
-                server_last_worm_x, server_last_worm_y, server_speed_array,
-                env_width, env_height, PHYSICS_MULTIPLIER, total_frames, env_params
+        # Update mating arcs TTL
+        if self.mating_arcs:
+            self.mating_arcs = [[a[0], a[1], a[2], a[3], a[4] - 1] for a in self.mating_arcs if a[4] > 1]
+
+        # Physics & Priority 4 Ecology
+        sun_i, sun_x, sun_y, amb_t = multiplayer_physics_step(
+            self.intent_cache, self.client_num_motors,
+            self.thruster_l_mask, self.thruster_r_mask,
+            self.bite_idx_arr, self.bite_force_arr,
+            self.active_clients_mask, self.is_asleep_mask, self.drop_pebble_mask,
+            self.client_brain_atp, self.client_carried_pebble, self.pebble_holder,
+            self.client_toxin_timers, self.client_toxin_active,
+            self.server_worm_x, self.server_worm_y, self.server_worm_angle,
+            self.server_stomachs, self.client_max_stomachs, self.server_healths,
+            self.body_temp_arr, self.v_real_arr, self.omega_real_arr,
+            self.touch_l_arr, self.touch_r_arr, self.pain_l_arr, self.pain_r_arr,
+            self.bird_attacking_arr, self.meal_triggered_arr, self.toxin_cramp_arr, self.in_burrow_arr,
+            self.foods_x, self.foods_y, self.foods_active, self.foods_meta,
+            self.birds_active, self.birds_x, self.birds_y, self.birds_vx, self.birds_vy, self.birds_state, self.birds_timer,
+            self.dummy_bots_active, self.dummy_bots_x, self.dummy_bots_y, self.dummy_bots_health, self.dummy_bots_speed, self.dummy_bots_state,
+            self.server_last_worm_x, self.server_last_worm_y, self.server_speed_array,
+            self.env_width, self.env_height, PHYSICS_MULTIPLIER, self.total_frames, self.env_params,
+            self.env_objects, self.rng_state, self.food_yield
+        )
+        self.sun_intensity = float(sun_i)
+        self.sun_x = float(sun_x)
+        self.sun_y = float(sun_y)
+        self.ambient_temp = float(amb_t)
+
+        # Advance client age, cooldowns, oestrous cycle (with Whitten synchrony), and spermathecal transfer
+        active_ids = [wid for wid in self.client_directory if self.active_clients_mask[wid] and self.server_healths[wid] > 0.0]
+        for wid in active_ids:
+            self.client_directory[wid]['frames_lived'] += PHYSICS_MULTIPLIER
+            if self.sire_cooldown[wid] > 0:
+                self.sire_cooldown[wid] -= 1
+            if self.egg_cooldown_frames[wid] > 0:
+                self.egg_cooldown_frames[wid] = max(0, self.egg_cooldown_frames[wid] - PHYSICS_MULTIPLIER)
+            sperm = self.spermatheca.get(wid)
+            if sperm is not None and sperm['expires_frame'] < self.total_frames:
+                self.spermatheca.pop(wid, None)
+
+        old_phases = {wid: float(self.oestrous_phase[wid]) for wid in active_ids}
+        for wid in active_ids:
+            nearby_phases = []
+            wx, wy = float(self.server_worm_x[wid]), float(self.server_worm_y[wid])
+            for ow in active_ids:
+                if ow != wid and (not self.is_asleep_mask[ow]) and self._is_adult(ow):
+                    if math.hypot(self.server_worm_x[ow] - wx, self.server_worm_y[ow] - wy) <= WHITTEN_SYNC_PX:
+                        nearby_phases.append(old_phases[ow])
+            st_ratio = float(self.server_stomachs[wid]) / max(1.0, float(self.client_max_stomachs[wid]))
+            trauma = bool(self.bird_attacking_arr[wid] or self.pain_l_arr[wid] or self.pain_r_arr[wid] or self.toxin_cramp_arr[wid])
+            new_ph, new_st = advance_oestrous_phase(
+                old_phases[wid], PHYSICS_MULTIPLIER, self._is_adult(wid),
+                st_ratio, leptin=min(1.0, st_ratio + 0.15), under_trauma=trauma,
+                nearby_adult_phases=nearby_phases
             )
+            self.oestrous_phase[wid] = new_ph
+            self.oestrous_stage[wid] = new_st
 
-            # Update Incubating Eggs
-            for egg_id, egg in list(eggs.items()):
-                egg.timer -= 1
-                for b in range(num_birds):
-                    if math.hypot(birds_x[b] - egg.x, birds_y[b] - egg.y) < 25.0:
-                        egg.health -= 2.0
+        # Courtship huddle -> Spermathecal gamete storage
+        for i_a in range(len(active_ids)):
+            w1 = active_ids[i_a]
+            for i_b in range(i_a + 1, len(active_ids)):
+                w2 = active_ids[i_b]
+                if self.is_asleep_mask[w1] or self.is_asleep_mask[w2] or (not self._is_adult(w1)) or (not self._is_adult(w2)):
+                    self.huddle_ticks[w1, w2] = 0
+                    self.huddle_ticks[w2, w1] = 0
+                    continue
+                d = math.hypot(self.server_worm_x[w1] - self.server_worm_x[w2], self.server_worm_y[w1] - self.server_worm_y[w2])
+                if d <= COURTSHIP_HUDDLE_PX:
+                    self.huddle_ticks[w1, w2] += 1
+                    self.huddle_ticks[w2, w1] = self.huddle_ticks[w1, w2]
+                    if self.huddle_ticks[w1, w2] >= COURTSHIP_MIN_TICKS:
+                        transferred = False
+                        if self.oestrous_stage[w1] == OESTRUS_OESTRUS and self.oestrous_stage[w2] in (OESTRUS_PROESTRUS, OESTRUS_OESTRUS) and self.sire_cooldown[w2] <= 0:
+                            self.spermatheca[w1] = {'sire_id': w2, 'dna': self.client_germline[w2].copy(), 'expires_frame': self.total_frames + SPERMATHECA_DURATION_FRAMES}
+                            transferred = True
+                        if self.oestrous_stage[w2] == OESTRUS_OESTRUS and self.oestrous_stage[w1] in (OESTRUS_PROESTRUS, OESTRUS_OESTRUS) and self.sire_cooldown[w1] <= 0:
+                            self.spermatheca[w2] = {'sire_id': w1, 'dna': self.client_germline[w1].copy(), 'expires_frame': self.total_frames + SPERMATHECA_DURATION_FRAMES}
+                            transferred = True
+                        if transferred:
+                            self.mated_event_arr[w1] = True
+                            self.mated_event_arr[w2] = True
+                            self.mating_arcs.append([
+                                float(self.server_worm_x[w1]), float(self.server_worm_y[w1]),
+                                float(self.server_worm_x[w2]), float(self.server_worm_y[w2]),
+                                MATING_ARC_TICKS
+                            ])
+                            self.huddle_ticks[w1, w2] = 0
+                            self.huddle_ticks[w2, w1] = 0
+                else:
+                    self.huddle_ticks[w1, w2] = 0
+                    self.huddle_ticks[w2, w1] = 0
+
+        # Update Incubating Eggs (Burrow immunity + Free-pebble cairn armor)
+        for egg_id, egg in list(self.eggs.items()):
+            egg.timer -= PHYSICS_MULTIPLIER
+            in_b_egg = _is_in_burrow(egg.x, egg.y, self.env_objects)
+            if not in_b_egg and self.num_birds > 0:
+                near_pebs = 0
+                for p_i in range(6):
+                    if self.pebble_holder[p_i] == -1 and self.env_objects[19 + p_i, 4] > 0.5:
+                        if math.hypot(self.env_objects[19 + p_i, 0] - egg.x, self.env_objects[19 + p_i, 1] - egg.y) <= 32.0:
+                            near_pebs += 1
+                peb_mult = 0.15 if near_pebs >= 2 else (0.50 if near_pebs == 1 else 1.0)
+                for b in range(self.num_birds):
+                    if self.birds_active[b] and math.hypot(self.birds_x[b] - egg.x, self.birds_y[b] - egg.y) < 25.0:
+                        egg.health -= (2.0 * PHYSICS_MULTIPLIER * peb_mult)
                         if egg.health <= 0.0:
-                            print(f"🦅 [PREDATION] Bird devoured Egg #{egg_id}!")
-                            del eggs[egg_id]
+                            del self.eggs[egg_id]
                             break
 
-                if egg_id in eggs and egg.timer <= 0:
-                    print(f"🐣 [EGG HATCHED] Egg #{egg_id} is ready for adoption!")
-                    hatched_pool.append(egg)
-                    hatch_pkt = struct.pack('<B I I', OP_EGG_HATCH, egg_id, egg.parent_id)
-                    for c in client_directory.values():
-                        server_socket.sendto(hatch_pkt, c['addr'])
-                    del eggs[egg_id]
+            if egg_id in self.eggs and egg.timer <= 0:
+                self.hatched_pool.append(egg)
+                hatch_pkt = struct.pack(FMT_EGG_HATCH, OP_EGG_HATCH, egg.egg_id, egg.parent_id, egg.sire_id, 1 if egg.is_sexual else 0)
+                if broadcast:
+                    for c in self.client_directory.values():
+                        if c['udp_addr'] is not None:
+                            self.udp_sock.sendto(hatch_pkt, c['udp_addr'])
+                del self.eggs[egg_id]
 
-            # Broadcast Authoritative 59-Byte Tick to Clients
-            active_indices = np.where(active_clients_mask)[0]
+        if broadcast:
+            self._broadcast_tick(active_ids)
 
-            base_env_payload = bytearray()
-            for f in range(num_foods):
-                base_env_payload.extend(struct.pack('<2f', foods_x[f], foods_y[f]))
-            for b in range(num_birds):
-                base_env_payload.extend(struct.pack('<2f', birds_x[b], birds_y[b]))
+    def _build_tick_packet(self, wid: int, active_ids) -> bytes:
+        sflags = 0
+        if self.touch_l_arr[wid]: sflags |= SFLAG_TOUCH_L
+        if self.touch_r_arr[wid]: sflags |= SFLAG_TOUCH_R
+        if self.pain_l_arr[wid]: sflags |= SFLAG_PAIN_L
+        if self.pain_r_arr[wid]: sflags |= SFLAG_PAIN_R
+        if self.bird_attacking_arr[wid]: sflags |= SFLAG_BIRD_ATTACK
+        if self.meal_triggered_arr[wid]: sflags |= SFLAG_MEAL
+        if self.mated_event_arr[wid]: sflags |= SFLAG_MATED
+        if self.toxin_cramp_arr[wid]: sflags |= SFLAG_TOXIN_CRAMP
+        if self.in_burrow_arr[wid]: sflags |= SFLAG_IN_BURROW
+        if wid in self.spermatheca: sflags |= SFLAG_SPERMATHECA
 
-            for wid, c in client_directory.items():
-                other_wids = [ow for ow in active_indices if ow != wid]
-                other_worms_payload = bytearray()
-                for ow in other_wids:
-                    other_worms_payload.extend(struct.pack('<2f', server_worm_x[ow], server_worm_y[ow]))
+        other_wids = [ow for ow in active_ids if ow != wid]
+        n_pebs = int(self.env_objects[30, 4])
+        hdr = struct.pack(
+            FMT_SERVER_TICK_HDR,
+            OP_TICK, wid,
+            float(self.server_worm_x[wid]), float(self.server_worm_y[wid]), float(self.server_worm_angle[wid]),
+            float(self.v_real_arr[wid]), float(self.omega_real_arr[wid]),
+            float(self.server_stomachs[wid]), float(self.client_max_stomachs[wid]), float(self.server_healths[wid]),
+            float(self.body_temp_arr[wid]),
+            float(self.sun_intensity), float(self.sun_x), float(self.sun_y), float(self.ambient_temp),
+            float(self.wind_x), float(self.wind_y),
+            sflags, int(self.client_carried_pebble[wid]), int(self.oestrous_stage[wid]),
+            self.num_foods, self.num_birds, n_pebs, len(other_wids)
+        )
+        buf = bytearray(hdr)
+        for f in range(self.num_foods):
+            k_byte = int(self.foods_meta[f, 0]) if self.foods_active[f] else 255
+            m_byte = int(self.foods_meta[f, 1])
+            buf.extend(struct.pack(FMT_TICK_FOOD, float(self.foods_x[f]), float(self.foods_y[f]), k_byte, m_byte))
+        for b in range(self.num_birds):
+            buf.extend(struct.pack(FMT_TICK_BIRD, float(self.birds_x[b]), float(self.birds_y[b]), int(self.birds_state[b])))
+        for p_i in range(n_pebs):
+            buf.extend(struct.pack(FMT_TICK_PEBBLE, float(self.env_objects[19 + p_i, 0]), float(self.env_objects[19 + p_i, 1]), int(self.pebble_holder[p_i])))
+        for ow in other_wids:
+            pf = 0
+            if self.is_asleep_mask[ow]: pf |= PFLAG_ASLEEP
+            if self.is_receptive_mask[ow]: pf |= PFLAG_RECEPTIVE
+            if self.is_frozen_mask[ow]: pf |= PFLAG_FROZEN
+            if self.in_burrow_arr[ow]: pf |= PFLAG_IN_BURROW
+            buf.extend(struct.pack(FMT_TICK_PEER, ow, float(self.server_worm_x[ow]), float(self.server_worm_y[ow]), float(self.server_worm_angle[ow]), int(self.oestrous_stage[ow]), pf))
+        return bytes(buf)
 
-                hdr = struct.pack(
-                    FMT_SERVER_TICK_HDR,
-                    OP_TICK, wid,
-                    server_worm_x[wid], server_worm_y[wid], server_worm_angle[wid],
-                    server_stomachs[wid], server_healths[wid],
-                    sun_intensity, sun_x, sun_y, ambient_temp,
-                    1 if touch_l_arr[wid] else 0,
-                    1 if touch_r_arr[wid] else 0,
-                    1 if pain_l_arr[wid] else 0,
-                    1 if pain_r_arr[wid] else 0,
-                    1 if bird_attacking_arr[wid] else 0,
-                    1 if meal_triggered_arr[wid] else 0,
-                    num_foods, num_birds, len(other_wids)
-                )
-                server_socket.sendto(hdr + base_env_payload + other_worms_payload, c['addr'])
+    def _build_global_state_packet(self, active_ids) -> bytes:
+        objs = []
+        for z_i in range(6):
+            if self.env_objects[z_i, 4] > 0.5:
+                objs.append((OBJ_THERMAL, self.env_objects[z_i, 0], self.env_objects[z_i, 1], self.env_objects[z_i, 2], self.env_objects[z_i, 3], -1))
+        for r_i in range(6):
+            if self.env_objects[6 + r_i, 4] > 0.5:
+                objs.append((OBJ_ROCK, self.env_objects[6 + r_i, 0], self.env_objects[6 + r_i, 1], self.env_objects[6 + r_i, 2], self.env_objects[6 + r_i, 3], -1))
+        for p_i in range(4):
+            if self.env_objects[12 + p_i, 4] > 0.5:
+                objs.append((OBJ_PATCH, self.env_objects[12 + p_i, 0], self.env_objects[12 + p_i, 1], self.env_objects[12 + p_i, 2], 0.0, -1))
+        for b_i in range(3):
+            if self.env_objects[16 + b_i, 4] > 0.5:
+                objs.append((OBJ_BURROW, self.env_objects[16 + b_i, 0], self.env_objects[16 + b_i, 1], self.env_objects[16 + b_i, 2], 0.0, -1))
+        for peb_i in range(6):
+            if self.env_objects[19 + peb_i, 4] > 0.5:
+                objs.append((OBJ_PEBBLE, self.env_objects[19 + peb_i, 0], self.env_objects[19 + peb_i, 1], self.env_objects[19 + peb_i, 2], 0.0, int(self.pebble_holder[peb_i])))
 
-            # Broadcast Global State to Spectators
-            if spectator_directory:
-                num_active = len(active_indices)
-                num_eggs = len(eggs)
+        hdr = struct.pack(
+            FMT_GLOBAL_STATE_HDR,
+            OP_GLOBAL_STATE, len(active_ids), self.num_foods, self.num_birds,
+            len(self.eggs), len(objs), len(self.mating_arcs),
+            float(self.sun_intensity), float(self.sun_x), float(self.sun_y),
+            float(self.ambient_temp), float(self.wind_x), float(self.wind_y)
+        )
+        buf = bytearray(hdr)
+        for wid in active_ids:
+            cf = 0
+            if self.is_asleep_mask[wid]: cf |= CFLAG_ASLEEP
+            if self.is_frozen_mask[wid]: cf |= CFLAG_FROZEN
+            if self.is_receptive_mask[wid]: cf |= CFLAG_RECEPTIVE
+            buf.extend(struct.pack(
+                FMT_SPEC_WORM, wid,
+                float(self.server_worm_x[wid]), float(self.server_worm_y[wid]), float(self.server_worm_angle[wid]),
+                float(self.server_stomachs[wid]), float(self.client_max_stomachs[wid]), float(self.server_healths[wid]),
+                cf, int(self.sleep_stage_array[wid]), int(self.oestrous_stage[wid]),
+                1 if self.in_burrow_arr[wid] else 0, int(self.client_carried_pebble[wid])
+            ))
+        for f in range(self.num_foods):
+            k_byte = int(self.foods_meta[f, 0]) if self.foods_active[f] else 255
+            buf.extend(struct.pack(FMT_TICK_FOOD, float(self.foods_x[f]), float(self.foods_y[f]), k_byte, int(self.foods_meta[f, 1])))
+        for b in range(self.num_birds):
+            buf.extend(struct.pack(FMT_TICK_BIRD, float(self.birds_x[b]), float(self.birds_y[b]), int(self.birds_state[b])))
+        for egg in self.eggs.values():
+            ratio = max(0.0, min(1.0, 1.0 - (egg.timer / float(EGG_INCUBATION_FRAMES))))
+            buf.extend(struct.pack(FMT_SPEC_EGG, egg.egg_id, egg.parent_id, egg.sire_id, 1 if egg.is_sexual else 0, egg.x, egg.y, egg.health, ratio))
+        for ot, ox, oy, orad, odel, ohold in objs:
+            buf.extend(struct.pack(FMT_SPEC_OBJ, ot, float(ox), float(oy), float(orad), float(odel), int(ohold)))
+        for ax1, ay1, ax2, ay2, _ttl in self.mating_arcs:
+            buf.extend(struct.pack(FMT_SPEC_ARC, float(ax1), float(ay1), float(ax2), float(ay2)))
+        return bytes(buf)
 
-                global_hdr = struct.pack(
-                    FMT_GLOBAL_STATE_HDR,
-                    OP_GLOBAL_STATE, num_active, num_foods, num_birds, num_eggs,
-                    sun_intensity, sun_x, sun_y, ambient_temp
-                )
-                spec_payload = bytearray(global_hdr)
+    def _broadcast_tick(self, active_ids):
+        for wid, c in self.client_directory.items():
+            if c['udp_addr'] is not None:
+                try:
+                    self.udp_sock.sendto(self._build_tick_packet(wid, active_ids), c['udp_addr'])
+                except OSError:
+                    pass
+        if self.spectator_directory:
+            spec_pkt = self._build_global_state_packet(active_ids)
+            for s_addr in list(self.spectator_directory):
+                try:
+                    self.udp_sock.sendto(spec_pkt, s_addr)
+                except OSError:
+                    self.spectator_directory.discard(s_addr)
 
-                for wid in active_indices:
-                    spec_payload.extend(struct.pack(
-                        '<I 5f 2B', wid,
-                        server_worm_x[wid], server_worm_y[wid], server_worm_angle[wid],
-                        server_stomachs[wid], server_healths[wid],
-                        1 if is_asleep_mask[wid] else 0,
-                        int(sleep_stage_array[wid])
-                    ))
+    def close(self):
+        for conn in list(self.tcp_conns.keys()):
+            try:
+                conn.close()
+            except OSError:
+                pass
+        self.tcp_conns.clear()
+        for s in (self.udp_sock, self.tcp_sock):
+            try:
+                s.close()
+            except OSError:
+                pass
 
-                for f in range(num_foods):
-                    spec_payload.extend(struct.pack('<2f', foods_x[f], foods_y[f]))
+    def serve_forever(self, max_ticks: int = 0):
+        print(f"🌍 Authoritative MMO Server live on UDP+TCP {self.host}:{self.port} | Tier {self.tier} | Sex Mode: {self.sex_mode}")
+        last_tick_time = time.time()
+        try:
+            while max_ticks <= 0 or self.tick_count < max_ticks:
+                now = time.time()
+                self.poll_network(now)
+                if now - last_tick_time >= TICK_DURATION:
+                    self.step_world_tick(broadcast=True)
+                    last_tick_time = now
+                else:
+                    time.sleep(0.002)
+        except KeyboardInterrupt:
+            print("\n🛑 MMO Server shutting down...")
+        finally:
+            self.close()
 
-                for b in range(num_birds):
-                    spec_payload.extend(struct.pack('<2f I', birds_x[b], birds_y[b], birds_state[b]))
 
-                for egg in eggs.values():
-                    ratio = max(0.0, min(1.0, 1.0 - (egg.timer / EGG_INCUBATION_FRAMES)))
-                    spec_payload.extend(struct.pack('<I 4f', egg.egg_id, egg.x, egg.y, egg.health, ratio))
+def main():
+    parser = argparse.ArgumentParser(description="Authoritative Dual-Channel MMO Server (UDP+TCP Port 5555)")
+    parser.add_argument('--host', type=str, default=HOST)
+    parser.add_argument('--port', type=int, default=PORT)
+    parser.add_argument('--tier', type=int, default=6)
+    parser.add_argument('--seed', type=int, default=839149)
+    parser.add_argument('--sex-mode', type=str, default='facultative', choices=['facultative', 'obligate'])
+    parser.add_argument('--schema', type=str, default='species_org_v12.json')
+    parser.add_argument('--max-ticks', type=int, default=0)
+    args = parser.parse_args()
 
-                for s_addr in list(spectator_directory):
-                    try:
-                        server_socket.sendto(spec_payload, s_addr)
-                    except Exception:
-                        spectator_directory.remove(s_addr)
+    srv = MMOServer(
+        host=args.host, port=args.port, tier=args.tier, seed=args.seed,
+        sex_mode=args.sex_mode, schema_path=args.schema
+    )
+    srv.serve_forever(max_ticks=args.max_ticks)
 
-            last_tick_time = current_time
-        else:
-            time.sleep(0.001)
 
 if __name__ == "__main__":
     main()
@@ -1477,62 +2871,319 @@ if __name__ == "__main__":
 FILE: spectator.py
 ========================================
 
-# ALife God Mode: MMO Ecosystem & Egg Incubation LAN Spectator
-# Single Source of Truth for Real-Time Ecosystem Observation.
-# All comments and markers strictly use Python # syntax throughout.
-import time
+# spectator.py
+# ALife God Mode: MMO Ecosystem, Priority 4 Ecology, Oestrous Cycle & Sexual Lineage Spectator.
+# All comments strictly use Python # syntax throughout.
+import argparse
+import math
 import socket
 import struct
-import pygame
-import math
 import sys
+import time
+import pygame
 
 from systems.mmo_protocol import (
     SERVER_IP, SERVER_PORT,
     OP_SPECTATOR, OP_GLOBAL_STATE,
-    FMT_GLOBAL_STATE_HDR, SZ_GLOBAL_STATE_HDR
+    CFLAG_ASLEEP, CFLAG_FROZEN, CFLAG_RECEPTIVE,
+    OESTRUS_PROESTRUS, OESTRUS_OESTRUS,
+    FMT_GLOBAL_STATE_HDR, SZ_GLOBAL_STATE_HDR,
+    FMT_SPEC_WORM, SZ_SPEC_WORM,
+    FMT_TICK_FOOD, SZ_TICK_FOOD,
+    FMT_TICK_BIRD, SZ_TICK_BIRD,
+    FMT_SPEC_EGG, SZ_SPEC_EGG,
+    FMT_SPEC_OBJ, SZ_SPEC_OBJ,
+    FMT_SPEC_ARC, SZ_SPEC_ARC,
+    OBJ_THERMAL, OBJ_ROCK, OBJ_PATCH, OBJ_BURROW, OBJ_PEBBLE,
 )
 
+
+def parse_global_state(data: bytes):
+    """Decodes an OP_GLOBAL_STATE UDP datagram into a structured world state dict."""
+    if len(data) < SZ_GLOBAL_STATE_HDR or data[0] != OP_GLOBAL_STATE:
+        return None
+    (
+        _, num_worms, num_foods, num_birds, num_eggs, num_objs, num_arcs,
+        sun_intensity, sun_x, sun_y, ambient_temp, wind_x, wind_y
+    ) = struct.unpack(FMT_GLOBAL_STATE_HDR, data[:SZ_GLOBAL_STATE_HDR])
+
+    off = SZ_GLOBAL_STATE_HDR
+    worms = []
+    for _ in range(num_worms):
+        if off + SZ_SPEC_WORM <= len(data):
+            worms.append(struct.unpack(FMT_SPEC_WORM, data[off:off + SZ_SPEC_WORM]))
+            off += SZ_SPEC_WORM
+    foods = []
+    for _ in range(num_foods):
+        if off + SZ_TICK_FOOD <= len(data):
+            foods.append(struct.unpack(FMT_TICK_FOOD, data[off:off + SZ_TICK_FOOD]))
+            off += SZ_TICK_FOOD
+    birds = []
+    for _ in range(num_birds):
+        if off + SZ_TICK_BIRD <= len(data):
+            birds.append(struct.unpack(FMT_TICK_BIRD, data[off:off + SZ_TICK_BIRD]))
+            off += SZ_TICK_BIRD
+    eggs = []
+    for _ in range(num_eggs):
+        if off + SZ_SPEC_EGG <= len(data):
+            eggs.append(struct.unpack(FMT_SPEC_EGG, data[off:off + SZ_SPEC_EGG]))
+            off += SZ_SPEC_EGG
+    objs = []
+    for _ in range(num_objs):
+        if off + SZ_SPEC_OBJ <= len(data):
+            objs.append(struct.unpack(FMT_SPEC_OBJ, data[off:off + SZ_SPEC_OBJ]))
+            off += SZ_SPEC_OBJ
+    arcs = []
+    for _ in range(num_arcs):
+        if off + SZ_SPEC_ARC <= len(data):
+            arcs.append(struct.unpack(FMT_SPEC_ARC, data[off:off + SZ_SPEC_ARC]))
+            off += SZ_SPEC_ARC
+
+    return {
+        'worms': worms,
+        'foods': foods,
+        'birds': birds,
+        'eggs': eggs,
+        'objs': objs,
+        'arcs': arcs,
+        'sun_intensity': float(sun_intensity),
+        'sun_x': float(sun_x),
+        'sun_y': float(sun_y),
+        'ambient_temp': float(ambient_temp),
+        'wind_x': float(wind_x),
+        'wind_y': float(wind_y),
+    }
+
+
+def render_spectator_frame(screen: pygame.Surface, state: dict, fonts: dict, show_hud: bool = True, fps: int = 60):
+    """Renders one complete ecosystem frame (importable for offscreen dummy-SDL tests)."""
+    w, h = screen.get_size()
+    screen.fill((20, 20, 25))
+
+    sun_intensity = state['sun_intensity']
+    sun_x = state['sun_x']
+    sun_y = state['sun_y']
+    ambient_temp = state['ambient_temp']
+    wind_x = state['wind_x']
+    wind_y = state['wind_y']
+    objs = state['objs']
+    foods = state['foods']
+    birds = state['birds']
+    eggs = state['eggs']
+    worms = state['worms']
+    arcs = state['arcs']
+
+    font = fonts['font']
+    hud_font = fonts['hud']
+    status_font = fonts['status']
+    sleep_font = fonts['sleep']
+
+    # 1. Thermal microclimate zones (non-overlapping translucent rings)
+    overlay = pygame.Surface((w, h), pygame.SRCALPHA)
+    for ot, ox, oy, orad, odel, _ohold in objs:
+        ix, iy, ir = int(ox), int(oy), max(4, int(orad))
+        if ot == OBJ_THERMAL:
+            if odel >= 17.0:
+                pygame.draw.circle(overlay, (255, 110, 40, 48), (ix, iy), ir)
+                pygame.draw.circle(overlay, (255, 140, 60, 120), (ix, iy), ir, 2)
+            elif odel > 0.0:
+                pygame.draw.circle(overlay, (240, 170, 50, 36), (ix, iy), ir)
+                pygame.draw.circle(overlay, (240, 190, 80, 100), (ix, iy), ir, 1)
+            else:
+                pygame.draw.circle(overlay, (70, 165, 255, 42), (ix, iy), ir)
+                pygame.draw.circle(overlay, (110, 200, 255, 115), (ix, iy), ir, 2)
+        elif ot == OBJ_PATCH:
+            pygame.draw.circle(overlay, (60, 130, 60, 26), (ix, iy), ir)
+            pygame.draw.circle(overlay, (90, 180, 90, 75), (ix, iy), ir, 1)
+    screen.blit(overlay, (0, 0))
+
+    # 2. Safe subterranean burrows
+    for ot, ox, oy, orad, _odel, _ohold in objs:
+        if ot == OBJ_BURROW:
+            ix, iy, ir = int(ox), int(oy), max(6, int(orad))
+            pygame.draw.circle(screen, (52, 38, 28), (ix, iy), ir)
+            pygame.draw.circle(screen, (118, 86, 56), (ix, iy), ir, 2)
+
+    # 3. Solid rock boulders + directional solar shadow wakes
+    for ot, ox, oy, orad, _odel, _ohold in objs:
+        if ot == OBJ_ROCK:
+            ix, iy, ir = int(ox), int(oy), max(5, int(orad))
+            if sun_intensity > 0.15:
+                dx_s = ox - sun_x
+                dy_s = oy - sun_y
+                mag = max(1e-4, math.hypot(dx_s, dy_s))
+                ux, uy = dx_s / mag, dy_s / mag
+                sh_len = ir * 2.2 * sun_intensity
+                sx1 = int(ox + ux * sh_len)
+                sy1 = int(oy + uy * sh_len)
+                pygame.draw.line(screen, (12, 12, 22), (ix, iy), (sx1, sy1), max(6, int(ir * 1.4)))
+            pygame.draw.circle(screen, (110, 110, 122), (ix, iy), ir)
+            pygame.draw.circle(screen, (150, 150, 165), (ix - max(1, ir // 4), iy - max(1, ir // 4)), max(2, ir // 3))
+
+    # 4. Free stone pebbles (carried pebbles render attached to jaws below)
+    for ot, ox, oy, orad, _odel, ohold in objs:
+        if ot == OBJ_PEBBLE:
+            ix, iy = int(ox), int(oy)
+            col = (210, 210, 225) if ohold >= 0 else (165, 165, 180)
+            pygame.draw.circle(screen, col, (ix, iy), max(4, int(orad)))
+            pygame.draw.circle(screen, (235, 235, 245), (ix, iy), max(4, int(orad)), 1)
+
+    # 5. Diurnal night overlay & Sun indicator
+    if sun_intensity < 1.0:
+        darkness = int(190 * (1.0 - max(0.0, min(1.0, sun_intensity))))
+        night_surface = pygame.Surface((w, h))
+        night_surface.set_alpha(darkness)
+        night_surface.fill((0, 0, 22))
+        screen.blit(night_surface, (0, 0))
+    if sun_intensity > 0.05:
+        sun_render_y = max(20, int(sun_y - 280))
+        sun_render_x = max(20, min(w - 20, int(sun_x)))
+        pygame.draw.circle(screen, (255, 255, 200), (sun_render_x, sun_render_y), 14)
+        pygame.draw.circle(screen, (255, 200, 0), (sun_render_x, sun_render_y), max(16, int(32 * sun_intensity)), 2)
+
+    # Arena boundary wall
+    pygame.draw.rect(screen, (70, 70, 90), pygame.Rect(10, 10, w - 20, h - 20), 3, border_radius=10)
+
+    # 6. Foods: nutritious berries (green), toxic mimics (violet-green), hard-shelled nuts (brown)
+    for fx, fy, kind_b, _morph_b in foods:
+        if kind_b == 255:
+            continue
+        ix, iy = int(fx), int(fy)
+        if kind_b == 1:
+            pygame.draw.circle(screen, (165, 100, 220), (ix, iy), 5)
+            pygame.draw.circle(screen, (100, 200, 110), (ix, iy), 6, 1)
+        elif kind_b == 2:
+            pygame.draw.circle(screen, (145, 98, 52), (ix, iy), 6)
+            pygame.draw.circle(screen, (205, 160, 100), (ix, iy), 6, 1)
+        else:
+            pygame.draw.circle(screen, (100, 255, 100), (ix, iy), 5)
+            pygame.draw.circle(screen, (50, 160, 50), (ix, iy), 6, 1)
+
+    # 7. Courtship fertilization arcs
+    for ax1, ay1, ax2, ay2 in arcs:
+        pygame.draw.line(screen, (255, 110, 210), (int(ax1), int(ay1)), (int(ax2), int(ay2)), 3)
+        mx, my = int(0.5 * (ax1 + ax2)), int(0.5 * (ay1 + ay2))
+        pygame.draw.circle(screen, (255, 220, 100), (mx, my), 5)
+
+    # 8. Incubating Eggs (bi-parental sexual [1x2] vs clonal [1])
+    sexual_eggs = 0
+    clonal_eggs = 0
+    for eid, parent_id, sire_id, is_sex_b, ex, ey, ehp, eratio in eggs:
+        ix, iy = int(ex), int(ey)
+        clamped = max(0.0, min(1.0, eratio))
+        is_sex = bool(is_sex_b)
+        if is_sex:
+            sexual_eggs += 1
+            shell_col = (int(220 + 35 * clamped), int(150 + 75 * clamped), int(195 - 50 * clamped))
+            arc_col = (255, 100, 210)
+            tag = f"Egg #{eid} [{parent_id}x{sire_id}]"
+        else:
+            clonal_eggs += 1
+            shell_col = (int(180 + 75 * clamped), int(160 + 80 * clamped), 120)
+            arc_col = (0, 255, 255)
+            tag = f"Egg #{eid} [{parent_id}]"
+        pygame.draw.ellipse(screen, shell_col, (ix - 8, iy - 11, 16, 22))
+        pygame.draw.ellipse(screen, (255, 255, 255), (ix - 8, iy - 11, 16, 22), 1)
+        sweep = clamped * 2.0 * math.pi
+        if sweep > 0.1:
+            pygame.draw.arc(screen, arc_col, pygame.Rect(ix - 15, iy - 15, 30, 30), 0, sweep, 2)
+        hp_ratio = max(0.0, min(1.0, ehp / 50.0))
+        pygame.draw.rect(screen, (255, 60, 60), (ix - 9, iy + 14, 18, 3))
+        pygame.draw.rect(screen, (60, 255, 60), (ix - 9, iy + 14, max(1, int(18 * hp_ratio)), 3))
+        screen.blit(status_font.render(tag, True, (240, 220, 255) if is_sex else (200, 220, 255)), (ix - 30, iy - 26))
+
+    # 9. Organisms (oestrous heat halo, freeze outline, sleep indicator)
+    oestrus_count = 0
+    for wid, wx, wy, wa, st, max_st, hp, cflags, sleep_stage, oes_stage, in_burrow_b, _peb in worms:
+        ix, iy = int(wx), int(wy)
+        is_asleep = bool(cflags & CFLAG_ASLEEP)
+        is_frozen = bool(cflags & CFLAG_FROZEN)
+        if oes_stage == OESTRUS_OESTRUS:
+            oestrus_count += 1
+            pygame.draw.circle(screen, (255, 95, 195), (ix, iy), 16, 2)
+        elif oes_stage == OESTRUS_PROESTRUS:
+            pygame.draw.circle(screen, (255, 195, 80), (ix, iy), 15, 1)
+        if is_frozen:
+            pygame.draw.circle(screen, (120, 225, 255), (ix, iy), 13, 2)
+
+        body_col = (100, 200, 255) if is_asleep else (90, 175, 255)
+        if in_burrow_b:
+            body_col = (130, 165, 200)
+        pygame.draw.circle(screen, body_col, (ix, iy), 10)
+        hx = int(ix + math.cos(wa) * 14)
+        hy = int(iy + math.sin(wa) * 14)
+        pygame.draw.circle(screen, (255, 255, 255), (hx, hy), 4)
+        pygame.draw.line(screen, (255, 255, 255), (ix, iy), (hx, hy), 2)
+
+        hp_ratio = max(0.0, min(1.0, hp / 100.0))
+        st_ratio = max(0.0, min(1.0, st / max(1.0, max_st)))
+        pygame.draw.rect(screen, (255, 50, 50), (ix - 20, iy - 26, 40, 4))
+        pygame.draw.rect(screen, (50, 255, 100), (ix - 20, iy - 26, int(40 * hp_ratio), 4))
+        pygame.draw.rect(screen, (50, 50, 50), (ix - 20, iy - 20, 40, 4))
+        pygame.draw.rect(screen, (255, 220, 50), (ix - 20, iy - 20, int(40 * st_ratio), 4))
+
+        screen.blit(font.render(f"Worm #{wid}", True, (255, 255, 255)), (ix - 28, iy - 45))
+        if is_asleep:
+            txt = "Dreaming" if sleep_stage == 2 else "Zzz..."
+            col = (200, 200, 255) if sleep_stage == 2 else (150, 150, 255)
+            screen.blit(sleep_font.render(txt, True, col), (ix + 16, iy - 22))
+
+    # 10. Avian Predators
+    for bx, by, b_state in birds:
+        ibx, iby = int(bx), int(by)
+        col = (80, 220, 80)
+        if b_state == 1: col = (240, 220, 50)
+        elif b_state == 2: col = (255, 60, 60)
+        elif b_state == 3: col = (180, 80, 255)
+        pygame.draw.polygon(screen, col, [(ibx, iby - 12), (ibx - 10, iby + 10), (ibx + 10, iby + 10)])
+
+    # 11. Top-Left HUD
+    if show_hud:
+        hud_bg = pygame.Rect(18, 18, 390, 134)
+        pygame.draw.rect(screen, (12, 12, 18), hud_bg, border_radius=8)
+        pygame.draw.rect(screen, (80, 80, 110), hud_bg, width=2, border_radius=8)
+        wind_mag = math.hypot(wind_x, wind_y)
+        active_foods = sum(1 for f in foods if f[2] != 255)
+        screen.blit(font.render("ALife God Mode Spectator (v12 MMO)", True, (0, 255, 255)), (28, 24))
+        screen.blit(hud_font.render(f"Sun: {sun_intensity*100:4.1f}% | Temp: {ambient_temp:4.1f}C | Wind: {wind_mag:.2f}", True, (255, 255, 255)), (28, 48))
+        screen.blit(hud_font.render(f"Active Worms: {len(worms)} (Oestrus: {oestrus_count}) | FPS: {fps}", True, (120, 200, 255)), (28, 68))
+        screen.blit(hud_font.render(f"Eggs: {len(eggs)} (Sexual: {sexual_eggs} | Clonal: {clonal_eggs})", True, (255, 160, 220)), (28, 88))
+        screen.blit(hud_font.render(f"Foods: {active_foods} | Predators: {len(birds)} | Objects: {len(objs)}", True, (110, 255, 120)), (28, 108))
+        screen.blit(status_font.render("Rings: Amber=Hot Blue=Cool | Magenta=Oestrus | [MxS]=Sexual", True, (190, 190, 210)), (28, 130))
+
+
 def main():
-    print("👁️ Booting God Mode LAN Spectator...")
+    parser = argparse.ArgumentParser(description="ALife God Mode MMO Spectator")
+    parser.add_argument('--server', type=str, default=SERVER_IP)
+    parser.add_argument('--port', type=int, default=SERVER_PORT)
+    args = parser.parse_args()
 
     pygame.init()
-    SCREEN_WIDTH = 1000
-    SCREEN_HEIGHT = 800
-    screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
-    pygame.display.set_caption("🌍 ALife God Mode: MMO Ecosystem & In-Situ Egg Registry")
+    screen = pygame.display.set_mode((1000, 800))
+    pygame.display.set_caption("ALife God Mode: v12 MMO Ecosystem & Sexual Lineage Registry")
+    fonts = {
+        'font': pygame.font.SysFont("Arial", 16, bold=True),
+        'hud': pygame.font.SysFont("Courier", 13),
+        'status': pygame.font.SysFont("Courier", 11),
+        'sleep': pygame.font.SysFont("Courier", 15, bold=True),
+    }
 
-    font = pygame.font.SysFont("Arial", 16, bold=True)
-    hud_font = pygame.font.SysFont("Courier", 14)
-    status_font = pygame.font.SysFont("Courier", 12)
-    sleep_font = pygame.font.SysFont("Courier", 16, bold=True)
-
-    # 1. Connect Non-Blocking UDP Socket
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setblocking(False)
+    sock.sendto(struct.pack('<B', OP_SPECTATOR), (args.server, args.port))
 
-    # Dispatch Initial Spectator Registration Handshake (OP_SPECTATOR = 5)
-    sock.sendto(struct.pack('<B', OP_SPECTATOR), (SERVER_IP, SERVER_PORT))
-    print(f"📡 Registered with MMO Server on UDP {SERVER_IP}:{SERVER_PORT}")
-
+    state = {
+        'worms': [], 'foods': [], 'birds': [], 'eggs': [], 'objs': [], 'arcs': [],
+        'sun_intensity': 1.0, 'sun_x': 500.0, 'sun_y': 400.0, 'ambient_temp': 20.0,
+        'wind_x': 0.0, 'wind_y': 0.0,
+    }
     clock = pygame.time.Clock()
     running = True
     show_hud = True
-    last_ping_time = time.time()
-
-    # World Telemetry State Buffers
-    worms = []
-    foods = []
-    birds = []
-    eggs = []
-    sun_intensity = 1.0
-    sun_x = 500.0
-    sun_y = 400.0
-    ambient_temp = 20.0
+    last_ping = time.time()
 
     while running:
-        current_time = time.time()
-
+        now = time.time()
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
@@ -1542,200 +3193,30 @@ def main():
                 elif event.key == pygame.K_h:
                     show_hud = not show_hud
 
-        # Periodically refresh spectator keepalive registration every 4 seconds
-        if current_time - last_ping_time > 4.0:
+        if now - last_ping > 4.0:
             try:
-                sock.sendto(struct.pack('<B', OP_SPECTATOR), (SERVER_IP, SERVER_PORT))
-            except Exception:
+                sock.sendto(struct.pack('<B', OP_SPECTATOR), (args.server, args.port))
+            except OSError:
                 pass
-            last_ping_time = current_time
+            last_ping = now
 
-        # Drain incoming UDP socket packets (always render the freshest world frame)
         try:
             while True:
                 data, _ = sock.recvfrom(65535)
-                if len(data) < 1:
-                    continue
-
-                opcode = struct.unpack('<B', data[:1])[0]
-
-                if opcode == OP_GLOBAL_STATE:
-                    # Check for exact 33-byte header (<B 4I 4f)
-                    if len(data) >= SZ_GLOBAL_STATE_HDR:
-                        (
-                            _, num_worms, num_food, num_birds, num_eggs,
-                            sun_intensity, sun_x, sun_y, ambient_temp
-                        ) = struct.unpack(FMT_GLOBAL_STATE_HDR, data[:SZ_GLOBAL_STATE_HDR])
-
-                        offset = SZ_GLOBAL_STATE_HDR
-
-                        # 1. Unpack Worms: ID(I), X(f), Y(f), Angle(f), Stomach(f), Health(f), IsAsleep(B), SleepStage(B) -> 26 Bytes
-                        worms = []
-                        for _ in range(num_worms):
-                            if offset + 26 <= len(data):
-                                wid, wx, wy, wa, st, hp, is_asleep_b, sleep_stage_b = struct.unpack('<I 5f 2B', data[offset:offset+26])
-                                worms.append((wid, wx, wy, wa, st, hp, bool(is_asleep_b), int(sleep_stage_b)))
-                                offset += 26
-                            elif offset + 24 <= len(data):
-                                # Fallback compatibility for 24-byte worm entry
-                                wid, wx, wy, wa, st, hp = struct.unpack('<I 5f', data[offset:offset+24])
-                                worms.append((wid, wx, wy, wa, st, hp, False, 0))
-                                offset += 24
-
-                        # 2. Unpack Food: X(f), Y(f) -> 8 Bytes
-                        foods = []
-                        for _ in range(num_food):
-                            if offset + 8 <= len(data):
-                                fx, fy = struct.unpack('<2f', data[offset:offset+8])
-                                foods.append((fx, fy))
-                                offset += 8
-
-                        # 3. Unpack Birds: X(f), Y(f), State(I) -> 12 Bytes
-                        birds = []
-                        for _ in range(num_birds):
-                            if offset + 12 <= len(data):
-                                bx, by, b_state = struct.unpack('<2f I', data[offset:offset+12])
-                                birds.append((bx, by, b_state))
-                                offset += 12
-
-                        # 4. Unpack Incubating Eggs: ID(I), X(f), Y(f), Health(f), TimerRatio(f) -> 20 Bytes
-                        eggs = []
-                        for _ in range(num_eggs):
-                            if offset + 20 <= len(data):
-                                eid, ex, ey, ehp, eratio = struct.unpack('<I 4f', data[offset:offset+20])
-                                eggs.append((eid, ex, ey, ehp, eratio))
-                                offset += 20
-
+                parsed = parse_global_state(data)
+                if parsed is not None:
+                    state = parsed
         except BlockingIOError:
             pass
-        except Exception as e:
-            print(f"⚠️ Spectator Network Decode Error: {e}")
 
-        screen.fill((20, 20, 25))
-
-        # Diurnal night atmosphere overlay
-        if sun_intensity < 1.0:
-            darkness = int(220 * (1.0 - max(0.0, min(1.0, sun_intensity))))
-            night_surface = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
-            night_surface.set_alpha(darkness)
-            night_surface.fill((0, 0, 22))
-            screen.blit(night_surface, (0, 0))
-
-        # Sun orbit indicator
-        if sun_intensity > 0.05:
-            sun_render_y = max(20, int(sun_y - 280))
-            sun_render_x = max(20, min(SCREEN_WIDTH - 20, int(sun_x)))
-            pygame.draw.circle(screen, (255, 255, 200), (sun_render_x, sun_render_y), 14)
-            halo_radius = int(32 * sun_intensity)
-            pygame.draw.circle(screen, (255, 200, 0), (sun_render_x, sun_render_y), halo_radius, 2)
-
-        # Arena physical boundary (where worms suffer blunt trauma if rammed)
-        arena_rect = pygame.Rect(10, 10, SCREEN_WIDTH - 20, SCREEN_HEIGHT - 20)
-        pygame.draw.rect(screen, (70, 70, 90), arena_rect, 3, border_radius=10)
-
-        # Draw Food Pellets
-        for fx, fy in foods:
-            pygame.draw.circle(screen, (100, 255, 100), (int(fx), int(fy)), 5)
-            pygame.draw.circle(screen, (50, 160, 50), (int(fx), int(fy)), 6, 1)
-
-        # Draw Incubating Eggs & Countdown Rings
-        for eid, ex, ey, ehp, eratio in eggs:
-            ix, iy = int(ex), int(ey)
-            clamped_ratio = max(0.0, min(1.0, eratio))
-
-            # Shell color transition: Ivory (newly laid) -> Glowing Gold (near maturation)
-            shell_col = (
-                int(180 + 75 * clamped_ratio),
-                int(160 + 80 * clamped_ratio),
-                120
-            )
-            pygame.draw.ellipse(screen, shell_col, (ix - 8, iy - 11, 16, 22))
-            pygame.draw.ellipse(screen, (255, 255, 255), (ix - 8, iy - 11, 16, 22), 1)
-
-            # Circular Incubation Progress Ring (Cyan arc)
-            sweep_angle = clamped_ratio * 2.0 * math.pi
-            if sweep_angle > 0.1:
-                arc_rect = pygame.Rect(ix - 15, iy - 15, 30, 30)
-                pygame.draw.arc(screen, (0, 255, 255), arc_rect, 0, sweep_angle, 2)
-
-            # Egg Health Bar (decreases if attacked by birds)
-            hp_ratio = max(0.0, min(1.0, ehp / 50.0))
-            hp_w = max(1, int(18 * hp_ratio))
-            pygame.draw.rect(screen, (255, 60, 60), (ix - 9, iy + 14, 18, 3))
-            pygame.draw.rect(screen, (60, 255, 60), (ix - 9, iy + 14, hp_w, 3))
-
-            lbl = status_font.render(f"Egg #{eid}", True, (200, 220, 255))
-            screen.blit(lbl, (ix - 18, iy - 26))
-
-        # Draw Worm Organisms
-        for wid, wx, wy, wa, st, hp, is_asleep, sleep_stage in worms:
-            ix, iy = int(wx), int(wy)
-
-            # Body color: Cyan if asleep, normal blue-green if awake
-            body_col = (100, 200, 255) if is_asleep else (100, 180, 255)
-            pygame.draw.circle(screen, body_col, (ix, iy), 10)
-
-            # Heading Antenna
-            hx = ix + math.cos(wa) * 14
-            hy = iy + math.sin(wa) * 14
-            pygame.draw.circle(screen, (255, 255, 255), (int(hx), int(hy)), 4)
-            pygame.draw.line(screen, (255, 255, 255), (ix, iy), (int(hx), int(hy)), 2)
-
-            # Health Bar (Green/Red)
-            hp_ratio = max(0.0, min(1.0, hp / 100.0))
-            pygame.draw.rect(screen, (255, 50, 50), (ix - 20, iy - 26, 40, 4))
-            pygame.draw.rect(screen, (50, 255, 100), (ix - 20, iy - 26, int(40 * hp_ratio), 4))
-
-            # Stomach Energy Bar (Gold/Blue)
-            st_ratio = max(0.0, min(1.0, st / 2000.0))
-            pygame.draw.rect(screen, (50, 50, 50), (ix - 20, iy - 20, 40, 4))
-            pygame.draw.rect(screen, (255, 220, 50), (ix - 20, iy - 20, int(40 * st_ratio), 4))
-
-            label = font.render(f"Worm #{wid}", True, (255, 255, 255))
-            screen.blit(label, (ix - 26, iy - 45))
-
-            # Render Sleep State ("Zzz..." for NREM, "Dreaming" for REM, matching headed.py)
-            if is_asleep:
-                sleep_txt = "Dreaming" if sleep_stage == 2 else "Zzz..."
-                sleep_col = (200, 200, 255) if sleep_stage == 2 else (150, 150, 255)
-                screen.blit(sleep_font.render(sleep_txt, True, sleep_col), (ix + 16, iy - 22))
-
-        # Draw Avian Predators (Birds)
-        for bx, by, b_state in birds:
-            ibx, iby = int(bx), int(by)
-            # AI State: 0=Wander(Green), 1=Pause(Yellow), 2=Dive/Hunt(Red), 3=Flee(Blue)
-            color = (80, 220, 80)
-            if b_state == 1:
-                color = (240, 220, 50)
-            elif b_state == 2:
-                color = (255, 60, 60)
-            elif b_state == 3:
-                color = (180, 80, 255)
-
-            pygame.draw.polygon(screen, color, [
-                (ibx, iby - 12),
-                (ibx - 10, iby + 10),
-                (ibx + 10, iby + 10)
-            ])
-
-        # Draw Top-Left Ecosystem HUD
-        if show_hud:
-            hud_bg = pygame.Rect(18, 18, 340, 115)
-            pygame.draw.rect(screen, (12, 12, 18), hud_bg, border_radius=8)
-            pygame.draw.rect(screen, (80, 80, 110), hud_bg, width=2, border_radius=8)
-
-            fps = int(clock.get_fps())
-            screen.blit(font.render("🌍 ALife God Mode Spectator", True, (0, 255, 255)), (28, 24))
-            screen.blit(hud_font.render(f"Sun: {sun_intensity*100:4.1f}% | Temp: {ambient_temp:4.1f}°C | FPS: {fps}", True, (255, 255, 255)), (28, 48))
-            screen.blit(hud_font.render(f"Active Worms    : {len(worms)}", True, (100, 180, 255)), (28, 68))
-            screen.blit(hud_font.render(f"Incubating Eggs : {len(eggs)}", True, (255, 220, 80)), (28, 88))
-            screen.blit(hud_font.render(f"Active Foods    : {len(foods)} | Predators: {len(birds)}", True, (100, 255, 100)), (28, 108))
-
+        render_spectator_frame(screen, state, fonts, show_hud=show_hud, fps=int(clock.get_fps()))
         pygame.display.flip()
         clock.tick(60)
 
+    sock.close()
     pygame.quit()
     sys.exit()
+
 
 if __name__ == "__main__":
     main()
@@ -29203,57 +30684,392 @@ def load_or_initialize_state(generate_dna_func, blueprint, curriculum, tier, see
 FILE: systems/mmo_protocol.py
 ========================================
 
-# Network Protocol Specifications & Byte Alignments (Port 5555)
-# Single Source of Truth for Server, Client, and Spectator.
-# All comments and markers strictly use Python # syntax throughout.
+# systems/mmo_protocol.py
+# Dual-Channel MMO Network Protocol (UDP 10Hz Real-Time + TCP Lifecycle on Port 5555)
+# Single Source of Truth for Server, Client, Gateway, and Spectator.
+# Includes lossless sparse float64+zlib genome codecs and Infradian Oestrous Cycle helpers.
+# All comments strictly use Python # syntax throughout.
+import math
+import socket
 import struct
+import zlib
+import numpy as np
 
 SERVER_IP = '127.0.0.1'
 SERVER_PORT = 5555
 
 # Protocol Opcodes
-OP_HANDSHAKE    = 0
-OP_TICK         = 1
-OP_ACK          = 2
-OP_ERROR        = 3
-OP_DISCONNECT   = 4
-OP_SPECTATOR    = 5
-OP_GLOBAL_STATE = 6
-OP_EGG_LAY      = 7
-OP_EGG_HATCH    = 8
-OP_ADOPT_EGG    = 9
+OP_HANDSHAKE    = 0   # TCP: Client -> Server registration (compressed schema + sparse float64 germline DNA)
+OP_TICK         = 1   # UDP: 10Hz real-time bidirectional world/intent stream (< 1,200 B)
+OP_ACK          = 2   # TCP: Server -> Client handshake/rebirth confirmation + tier params + static env_objects
+OP_ERROR        = 3   # TCP/UDP: Server -> Client rejection
+OP_DISCONNECT   = 4   # UDP/TCP: Client -> Server graceful exit
+OP_SPECTATOR    = 5   # UDP: Spectator -> Server keepalive registration
+OP_GLOBAL_STATE = 6   # UDP: Server -> Spectator ecosystem snapshot
+OP_EGG_LAY      = 7   # UDP: Client -> Server compact 21-byte oviposition trigger
+OP_EGG_HATCH    = 8   # UDP: Server -> Clients notification (<B I I i B>)
+OP_ADOPT_EGG    = 9   # TCP: Server -> Client adoption payload + exact float64 sparse zygote DNA
+OP_REBIRTH      = 10  # TCP: Client -> Server (<I I> client_id, token) death reincarnation request
+OP_EGG_ACK      = 11  # UDP: Server -> Client (<B 3I i B>) oviposition result
 
-# Dynamic Client Intent Header (12 Bytes):
-# Opcode(B:1) + ClientID(I:4) + SessionToken(I:4) + IsAsleep(B:1) + SleepStage(B:1) + NumMotors(B:1)
-# Followed by NumMotors floats (4 bytes each).
-# Preserves individual actuator activations (e.g. OUT_L_1, OUT_R_1, OUT_BITE) without loss.
-FMT_CLIENT_TICK_HDR = '<B 2I 2B B'
-SZ_CLIENT_TICK_HDR = struct.calcsize(FMT_CLIENT_TICK_HDR)  # 12 Bytes
+# =====================================================================
+# INFRADIAN NEUROENDOCRINE OESTROUS CYCLE
+# =====================================================================
+OESTROUS_PERIOD_FRAMES = 3600.0  # 1.2 solar days at 3000 frames/day (60 s at 60 Hz)
+OESTRUS_DIOESTRUS  = 0           # [0.00, 0.50) * 2pi: basal quiescence, non-receptive
+OESTRUS_PROESTRUS  = 1           # [0.50, 0.68) * 2pi: estradiol/Kisspeptin rise; eligible to sire
+OESTRUS_OESTRUS    = 2           # [0.68, 0.88) * 2pi: fertile heat; required to ovulate & oviposit
+OESTRUS_METOESTRUS = 3           # [0.88, 1.00) * 2pi: post-ovulatory luteal refractory
+METOESTRUS_ENTRY_PHASE = 0.88 * 2.0 * math.pi
+OESTRUS_STAGE_NAMES = ("DIOESTRUS", "PRO-OESTRUS", "OESTRUS", "METOESTRUS")
 
-# Authoritative 59-Byte Server Tick Header:
-# Opcode(B:1) + ClientID(I:4)
-# + X(f:4) + Y(f:4) + Angle(f:4) + Stomach(f:4) + Health(f:4)
-# + SunIntensity(f:4) + SunX(f:4) + SunY(f:4) + AmbientTemp(f:4)
-# + TouchL(B:1) + TouchR(B:1) + PainL(B:1) + PainR(B:1) + BirdAttacking(B:1) + MealTriggered(B:1)
-# + NumFoods(I:4) + NumBirds(I:4) + NumOtherWorms(I:4)
-FMT_SERVER_TICK_HDR = '<B I 9f 6B 3I'
-SZ_SERVER_TICK_HDR = struct.calcsize(FMT_SERVER_TICK_HDR)  # 59 Bytes
+TWO_PI = 2.0 * math.pi
+GOLDEN_ANGLE = 2.399963229728653
 
-# Egg Laying Request Header:
-# Opcode(B:1) + ClientID(I:4) + Token(I:4) + X(f:4) + Y(f:4) + DnaLen(H:2)
-FMT_EGG_LAY_HDR = '<B I I 2f I'
-SZ_EGG_LAY_HDR = struct.calcsize(FMT_EGG_LAY_HDR)  # 19 Bytes
+def initial_oestrous_phase(client_id: int, jitter: float = 0.0) -> float:
+    """Golden-angle phase dispersion so organisms start naturally desynchronized."""
+    return ((int(client_id) * GOLDEN_ANGLE) + float(jitter)) % TWO_PI
 
-# Egg Adoption Provisioning Header:
-# Opcode(B:1) + ClientID(I:4) + Token(I:4) + X(f:4) + Y(f:4) + DnaLen(H:2)
-FMT_ADOPT_EGG_HDR = '<B I I 2f I'
-SZ_ADOPT_EGG_HDR = struct.calcsize(FMT_ADOPT_EGG_HDR)  # 19 Bytes
+def compute_oestrous_stage(phase: float) -> int:
+    """Maps normalized oestrous phase [0, 2pi) to discrete neuroendocrine stage 0..3."""
+    frac = (float(phase) % TWO_PI) / TWO_PI
+    if frac < 0.50:
+        return OESTRUS_DIOESTRUS
+    if frac < 0.68:
+        return OESTRUS_PROESTRUS
+    if frac < 0.88:
+        return OESTRUS_OESTRUS
+    return OESTRUS_METOESTRUS
 
-# Authoritative 33-Byte Global State Header for Spectators:
-# Opcode(B:1) + NumWorms(I:4) + NumFoods(I:4) + NumBirds(I:4) + NumEggs(I:4)
-# + SunIntensity(f:4) + SunX(f:4) + SunY(f:4) + AmbientTemp(f:4)
-FMT_GLOBAL_STATE_HDR = '<B 4I 4f'
-SZ_GLOBAL_STATE_HDR = struct.calcsize(FMT_GLOBAL_STATE_HDR)  # 33 Bytes
+def advance_oestrous_phase(
+    phase: float,
+    frames: int,
+    is_adult: bool,
+    stomach_ratio: float,
+    leptin: float = 0.65,
+    under_trauma: bool = False,
+    nearby_adult_phases=(),
+):
+    """
+    Advances the infradian oestrous oscillator with:
+    1. Juvenile quiescence (held in DIOESTRUS prior to maturation).
+    2. Hypothalamic amenorrhea (late PRO-OESTRUS stalls 5x under starvation or acute trauma).
+    3. Whitten pheromonal synchrony (gentle Kuramoto phase pulling from adults within 90 px).
+    Returns (new_phase, new_stage).
+    """
+    norm_phase = float(phase) % TWO_PI
+    if not is_adult:
+        return norm_phase, OESTRUS_DIOESTRUS
+
+    d_phase = float(frames) * (TWO_PI / OESTROUS_PERIOD_FRAMES)
+
+    # Nutritional / stress LH-surge gate in late PRO-OESTRUS [0.58, 0.68) * 2pi
+    frac = norm_phase / TWO_PI
+    if 0.58 <= frac < 0.68:
+        if float(stomach_ratio) < 0.35 or float(leptin) < 0.40 or bool(under_trauma):
+            d_phase *= 0.20
+
+    # Whitten pheromonal synchrony from nearby awake adult conspecifics
+    if nearby_adult_phases:
+        sync_pull = 0.0
+        for p_phase in nearby_adult_phases:
+            sync_pull += 0.0025 * float(frames) * math.sin(float(p_phase) - norm_phase)
+        if sync_pull > 0.08:
+            sync_pull = 0.08
+        elif sync_pull < -0.08:
+            sync_pull = -0.08
+        d_phase += sync_pull
+
+    new_phase = (norm_phase + d_phase) % TWO_PI
+    return new_phase, compute_oestrous_stage(new_phase)
+
+# =====================================================================
+# LOSSLESS SPARSE FLOAT64 + ZLIB GENOME CODEC
+# =====================================================================
+MAX_TCP_PAYLOAD_BYTES = 32_000_000
+
+def pack_sparse_dna_bytes(dna) -> bytes:
+    """Losslessly encodes a 1D float64 DNA array as zlib-compressed (int32 idx, float64 val)."""
+    arr = np.ascontiguousarray(np.asarray(dna, dtype=np.float64).ravel())
+    nz = np.flatnonzero(arr).astype(np.int32)
+    vals = np.ascontiguousarray(arr[nz], dtype=np.float64)
+    raw = struct.pack('<I I', len(arr), len(nz)) + nz.tobytes() + vals.tobytes()
+    return zlib.compress(raw, level=3)
+
+def unpack_sparse_dna_bytes(comp: bytes) -> np.ndarray:
+    """Restores a compressed sparse genome payload back to an exact 1D float64 array."""
+    raw = zlib.decompress(comp)
+    total_len, nnz = struct.unpack_from('<I I', raw, 0)
+    out = np.zeros(int(total_len), dtype=np.float64)
+    if nnz > 0:
+        idx_off = 8
+        val_off = idx_off + (int(nnz) * 4)
+        idx = np.frombuffer(raw, dtype=np.int32, count=int(nnz), offset=idx_off)
+        vals = np.frombuffer(raw, dtype=np.float64, count=int(nnz), offset=val_off)
+        out[idx] = vals
+    return out
+
+# =====================================================================
+# TCP RELIABLE FRAMING (<B I> + PAYLOAD)
+# =====================================================================
+FMT_TCP_HDR = '<B I'
+SZ_TCP_HDR = struct.calcsize(FMT_TCP_HDR)  # 5 Bytes
+
+def pack_tcp_frame(opcode: int, payload: bytes) -> bytes:
+    return struct.pack(FMT_TCP_HDR, int(opcode) & 0xFF, len(payload)) + payload
+
+def send_tcp_frame(sock: socket.socket, opcode: int, payload: bytes):
+    sock.sendall(pack_tcp_frame(opcode, payload))
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("TCP peer closed connection")
+        buf.extend(chunk)
+    return bytes(buf)
+
+def recv_tcp_frame_blocking(sock: socket.socket, timeout: float = 5.0):
+    prev_timeout = sock.gettimeout()
+    sock.settimeout(timeout)
+    try:
+        hdr = _recv_exact(sock, SZ_TCP_HDR)
+        opcode, length = struct.unpack(FMT_TCP_HDR, hdr)
+        if length > MAX_TCP_PAYLOAD_BYTES:
+            raise ValueError(f"TCP payload length {length} exceeds cap {MAX_TCP_PAYLOAD_BYTES}")
+        payload = _recv_exact(sock, length) if length > 0 else b""
+        return int(opcode), payload
+    finally:
+        sock.settimeout(prev_timeout)
+
+class TcpFrameBuffer:
+    """Non-blocking stream reassembler for <B I> + payload TCP frames."""
+    def __init__(self, max_payload: int = MAX_TCP_PAYLOAD_BYTES):
+        self._buf = bytearray()
+        self._max_payload = int(max_payload)
+
+    def feed(self, data: bytes):
+        if data:
+            self._buf.extend(data)
+        frames = []
+        while len(self._buf) >= SZ_TCP_HDR:
+            opcode, length = struct.unpack_from(FMT_TCP_HDR, self._buf, 0)
+            if length > self._max_payload:
+                self._buf.clear()
+                raise ValueError(f"Malformed TCP frame length: {length}")
+            total = SZ_TCP_HDR + length
+            if len(self._buf) < total:
+                break
+            payload = bytes(self._buf[SZ_TCP_HDR:total])
+            del self._buf[:total]
+            frames.append((int(opcode), payload))
+        return frames
+
+# =====================================================================
+# TCP LIFECYCLE PAYLOADS
+# =====================================================================
+FMT_HANDSHAKE_TCP_HDR = '<4I'
+SZ_HANDSHAKE_TCP_HDR = struct.calcsize(FMT_HANDSHAKE_TCP_HDR)  # 16 Bytes
+
+def pack_handshake_tcp(client_id: int, tier: int, schema_str: str, germline_dna) -> bytes:
+    z_schema = zlib.compress(schema_str.encode('utf-8'), level=3)
+    z_dna = pack_sparse_dna_bytes(germline_dna)
+    hdr = struct.pack(FMT_HANDSHAKE_TCP_HDR, int(client_id), int(tier), len(z_schema), len(z_dna))
+    return hdr + z_schema + z_dna
+
+def unpack_handshake_tcp(payload: bytes):
+    client_id, tier, z_schema_len, z_dna_len = struct.unpack_from(FMT_HANDSHAKE_TCP_HDR, payload, 0)
+    off = SZ_HANDSHAKE_TCP_HDR
+    schema_str = zlib.decompress(payload[off:off + z_schema_len]).decode('utf-8')
+    off += z_schema_len
+    germline_dna = unpack_sparse_dna_bytes(payload[off:off + z_dna_len])
+    return int(client_id), int(tier), schema_str, germline_dna
+
+# ACK: client_id, token, 10 floats, 192 floats (32x6 env_objects)
+FMT_ACK_TCP = '<2I 10f 192f'
+SZ_ACK_TCP = struct.calcsize(FMT_ACK_TCP)
+
+def pack_ack_tcp(
+    client_id, token,
+    env_width, env_height, max_stomach, food_yield, egg_cost,
+    connectome_ratio_u, radius_ratio_r, spawn_x, spawn_y,
+    init_oestrous_phase_val, env_objects
+) -> bytes:
+    eo_flat = np.zeros(192, dtype=np.float32)
+    if env_objects is not None:
+        eo_arr = np.asarray(env_objects[:32, :6], dtype=np.float32).ravel()
+        eo_flat[:len(eo_arr)] = eo_arr
+    return struct.pack(
+        FMT_ACK_TCP,
+        int(client_id), int(token),
+        float(env_width), float(env_height), float(max_stomach), float(food_yield), float(egg_cost),
+        float(connectome_ratio_u), float(radius_ratio_r), float(spawn_x), float(spawn_y),
+        float(init_oestrous_phase_val),
+        *eo_flat.tolist()
+    )
+
+def unpack_ack_tcp(payload: bytes) -> dict:
+    vals = struct.unpack_from(FMT_ACK_TCP, payload, 0)
+    eo = np.asarray(vals[12:204], dtype=np.float64).reshape((32, 6))
+    return {
+        'client_id': int(vals[0]),
+        'token': int(vals[1]),
+        'env_width': float(vals[2]),
+        'env_height': float(vals[3]),
+        'max_stomach': float(vals[4]),
+        'food_yield': float(vals[5]),
+        'egg_cost': float(vals[6]),
+        'connectome_ratio_u': float(vals[7]),
+        'radius_ratio_r': float(vals[8]),
+        'spawn_x': float(vals[9]),
+        'spawn_y': float(vals[10]),
+        'init_oestrous_phase': float(vals[11]),
+        'env_objects': eo,
+    }
+
+# ADOPT_EGG: client_id, token, spawn_x, spawn_y, egg_id, parent_id, sire_id, is_sexual,
+#            8 floats (env_w, env_h, max_st, yield, egg_cost, u, r, init_phase), 192 floats, z_dna_len
+FMT_ADOPT_EGG_TCP = '<2I 2f 2I i B 8f 192f I'
+SZ_ADOPT_EGG_TCP = struct.calcsize(FMT_ADOPT_EGG_TCP)
+
+def pack_adopt_egg_tcp(
+    client_id, token, spawn_x, spawn_y, egg_id, parent_id, sire_id, is_sexual,
+    env_width, env_height, max_stomach, food_yield, egg_cost,
+    connectome_ratio_u, radius_ratio_r, init_oestrous_phase_val, env_objects, zygote_dna
+) -> bytes:
+    eo_flat = np.zeros(192, dtype=np.float32)
+    if env_objects is not None:
+        eo_arr = np.asarray(env_objects[:32, :6], dtype=np.float32).ravel()
+        eo_flat[:len(eo_arr)] = eo_arr
+    z_dna = pack_sparse_dna_bytes(zygote_dna)
+    hdr = struct.pack(
+        FMT_ADOPT_EGG_TCP,
+        int(client_id), int(token),
+        float(spawn_x), float(spawn_y),
+        int(egg_id), int(parent_id), int(sire_id), 1 if is_sexual else 0,
+        float(env_width), float(env_height), float(max_stomach), float(food_yield), float(egg_cost),
+        float(connectome_ratio_u), float(radius_ratio_r), float(init_oestrous_phase_val),
+        *eo_flat.tolist(),
+        len(z_dna)
+    )
+    return hdr + z_dna
+
+def unpack_adopt_egg_tcp(payload: bytes) -> dict:
+    vals = struct.unpack_from(FMT_ADOPT_EGG_TCP, payload, 0)
+    eo = np.asarray(vals[16:208], dtype=np.float64).reshape((32, 6))
+    z_len = int(vals[208])
+    z_dna = payload[SZ_ADOPT_EGG_TCP:SZ_ADOPT_EGG_TCP + z_len]
+    return {
+        'client_id': int(vals[0]),
+        'token': int(vals[1]),
+        'spawn_x': float(vals[2]),
+        'spawn_y': float(vals[3]),
+        'egg_id': int(vals[4]),
+        'parent_id': int(vals[5]),
+        'sire_id': int(vals[6]),
+        'is_sexual': bool(vals[7]),
+        'env_width': float(vals[8]),
+        'env_height': float(vals[9]),
+        'max_stomach': float(vals[10]),
+        'food_yield': float(vals[11]),
+        'egg_cost': float(vals[12]),
+        'connectome_ratio_u': float(vals[13]),
+        'radius_ratio_r': float(vals[14]),
+        'init_oestrous_phase': float(vals[15]),
+        'env_objects': eo,
+        'zygote_dna': unpack_sparse_dna_bytes(z_dna),
+    }
+
+FMT_REBIRTH_TCP = '<2I'
+SZ_REBIRTH_TCP = struct.calcsize(FMT_REBIRTH_TCP)
+
+# =====================================================================
+# SINGLE-MTU UDP PACKET FORMATS (< 1,200 BYTES)
+# =====================================================================
+# Client -> Server bitflags
+CFLAG_ASLEEP      = 1
+CFLAG_FROZEN      = 2
+CFLAG_RECEPTIVE   = 4
+CFLAG_DROP_PEBBLE = 8
+
+# Server -> Client bitflags (uint16)
+SFLAG_TOUCH_L     = 1
+SFLAG_TOUCH_R     = 2
+SFLAG_PAIN_L      = 4
+SFLAG_PAIN_R      = 8
+SFLAG_BIRD_ATTACK = 16
+SFLAG_MEAL        = 32
+SFLAG_MATED       = 64
+SFLAG_TOXIN_CRAMP = 128
+SFLAG_IN_BURROW   = 256
+SFLAG_SPERMATHECA = 512
+
+# Peer status bitflags inside OP_TICK peer entries
+PFLAG_ASLEEP      = 1
+PFLAG_RECEPTIVE   = 2
+PFLAG_FROZEN      = 4
+PFLAG_IN_BURROW   = 8
+
+# OP_EGG_ACK flags
+EGG_ACK_ACCEPTED        = 1
+EGG_ACK_SEXUAL          = 2
+EGG_ACK_USED_SPERMATHECA = 4
+
+# Client Intent Header (23 Bytes) + num_motors * float32
+FMT_CLIENT_TICK_HDR = '<B 2I 4B 2f'
+SZ_CLIENT_TICK_HDR = struct.calcsize(FMT_CLIENT_TICK_HDR)
+
+# Authoritative Server Tick Header (77 Bytes)
+FMT_SERVER_TICK_HDR = '<B I 15f H b B 4H'
+SZ_SERVER_TICK_HDR = struct.calcsize(FMT_SERVER_TICK_HDR)
+
+FMT_TICK_FOOD = '<2f 2B'
+SZ_TICK_FOOD = struct.calcsize(FMT_TICK_FOOD)
+
+FMT_TICK_BIRD = '<2f B'
+SZ_TICK_BIRD = struct.calcsize(FMT_TICK_BIRD)
+
+FMT_TICK_PEBBLE = '<2f b'
+SZ_TICK_PEBBLE = struct.calcsize(FMT_TICK_PEBBLE)
+
+FMT_TICK_PEER = '<H 3f 2B'
+SZ_TICK_PEER = struct.calcsize(FMT_TICK_PEER)
+
+# Compact Oviposition Trigger (21 Bytes)
+FMT_EGG_LAY_HDR = '<B 3I 2f'
+SZ_EGG_LAY_HDR = struct.calcsize(FMT_EGG_LAY_HDR)
+
+# Oviposition Ack (18 Bytes)
+FMT_EGG_ACK = '<B 3I i B'
+SZ_EGG_ACK = struct.calcsize(FMT_EGG_ACK)
+
+# Egg Hatch Notification (14 Bytes)
+FMT_EGG_HATCH = '<B 2I i B'
+SZ_EGG_HATCH = struct.calcsize(FMT_EGG_HATCH)
+
+# Spectator Global State Header (37 Bytes)
+FMT_GLOBAL_STATE_HDR = '<B 6H 6f'
+SZ_GLOBAL_STATE_HDR = struct.calcsize(FMT_GLOBAL_STATE_HDR)
+
+FMT_SPEC_WORM = '<H 6f 4B b'
+SZ_SPEC_WORM = struct.calcsize(FMT_SPEC_WORM)
+
+FMT_SPEC_EGG = '<I H h B 4f'
+SZ_SPEC_EGG = struct.calcsize(FMT_SPEC_EGG)
+
+FMT_SPEC_OBJ = '<B 4f b'
+SZ_SPEC_OBJ = struct.calcsize(FMT_SPEC_OBJ)
+
+FMT_SPEC_ARC = '<4f'
+SZ_SPEC_ARC = struct.calcsize(FMT_SPEC_ARC)
+
+# Arena object type codes for OP_GLOBAL_STATE
+OBJ_THERMAL = 0
+OBJ_ROCK    = 1
+OBJ_PATCH   = 2
+OBJ_BURROW  = 3
+OBJ_PEBBLE  = 4
 
 
 ========================================
@@ -29282,8 +31098,10 @@ from core.physics_engine import (
     calculate_retinotopic_vision,
 )
 from core.physiology_engine import (
+    apply_pcdh_culling,
     brain_step,
     compile_sparse_matrices_numba,
+    init_p_struct_pnn,
 )
 from systems.ipc_shm import (
     OrganismSharedMemory,
@@ -29292,7 +31110,10 @@ from systems.ipc_shm import (
     MAX_BIRDS,
     MAX_OTHER_WORMS,
     MAX_HEMI_DOMAINS,
+    EXT_ADOPTION_EPOCH,
+    EXT_MAX_STOMACH,
 )
+from systems.mmo_protocol import unpack_sparse_dna_bytes
 
 
 def attach_to_gateway(client_id: int, timeout: float = 10.0) -> OrganismSharedMemory:
@@ -29322,6 +31143,7 @@ class HemisphereWorker:
         schema_path: str = "species_org_v12.json",
         dna=None,
         tier: int = 6,
+        seed: int = None,
         tau_callosum: int = None,
         tau_fast: int = None,
         env_width: float = 1000.0,
@@ -29336,8 +31158,8 @@ class HemisphereWorker:
         self.env_width = float(env_width)
         self.env_height = float(env_height)
 
-        self.blueprint = OrganismBlueprint(schema_path)
-        self.curriculum = Curriculum(blueprint=self.blueprint)
+        self.blueprint = OrganismBlueprint(schema_path, seed=seed)
+        self.curriculum = Curriculum(blueprint=self.blueprint, seed=seed)
         self.tau_callosum = int(self.blueprint.tau_callosum if tau_callosum is None else tau_callosum)
         self.tau_fast = int(self.blueprint.tau_callosum_fast if tau_fast is None else tau_fast)
 
@@ -29407,7 +31229,7 @@ class HemisphereWorker:
         self.ecb_2ag = np.zeros(N, dtype=np.float64)
         self.domain_ip3 = np.zeros(D, dtype=np.float64)
         self.domain_lactate = np.full(D, 1.5, dtype=np.float64)
-        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25], dtype=np.float64)
+        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
         self.domain_potassium = np.full(D, 4.0, dtype=np.float64)
         self.domain_d_serine = np.full(D, 0.35, dtype=np.float64)
         self.domain_glycine = np.full(D, 0.20, dtype=np.float64)
@@ -29415,7 +31237,7 @@ class HemisphereWorker:
         self.oxytocin = np.zeros(D, dtype=np.float64)
         self.oxt_metabolite = np.zeros(D, dtype=np.float64)
         self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
-        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0], dtype=np.float64)
+        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.cx43_state = np.zeros((D, 4), dtype=np.float64)
         self.cx43_state[:, 0] = 0.75
         self.dopegal = np.full(D, 1.4, dtype=np.float64)
@@ -29438,11 +31260,52 @@ class HemisphereWorker:
         self.csc_indices = np.zeros(bp.synapse_count, dtype=np.int32)
         self.csc_indptr = np.zeros(N + 1, dtype=np.int32)
         self.compile_sparse_matrices()
+        init_p_struct_pnn(
+            self.weights, bp.node_biophysics_type, N, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(bp, 'purkinje_nodes', None)
+        )
+        self.adoption_epoch = 0
 
         # Ipsilateral sensory subsets
         self.eye_start = bp.idx_eye_l if self.side == "L" else bp.idx_eye_r
         self.eye_angle = -30.0 if self.side == "L" else 30.0
         self.ipsi_motors = bp.motor_l if self.side == "L" else bp.motor_r
+
+    def reinitialize_from_shm_zygote(self, epoch: int):
+        """Hot-reloads adopted sexual zygote DNA from shm_zygote in lockstep across workers."""
+        ep, comp = self.shm.read_zygote_dna()
+        if ep <= self.adoption_epoch or not comp:
+            return False
+        bp = self.blueprint
+        new_dna = unpack_sparse_dna_bytes(comp)
+        self.dna = new_dna.copy()
+        self.weights = np.abs(self.dna[:bp.synapse_count]) * (bp.flat_anatomy_mask * self.flat_tier_mask)
+        if len(self.dna) >= bp.synapse_count + len(bp.physio_start):
+            self.physio_dna = self.dna[bp.synapse_count:bp.synapse_count + len(bp.physio_start)].copy()
+        self.neuron_health = np.where(self.allowed_node_mask, 1.0, 0.0).astype(np.float64)
+        apply_pcdh_culling(
+            self.num_neurons, self.weights, self.neuron_health,
+            bp.distance_buffer, bp.protected_nodes_mask, bp.node_biophysics_type,
+            r_crowd=3.5, crowd_capacity=6, survival_coeff=0.08,
+            phylogenetic_mask=None, flat_anatomy_mask=bp.flat_anatomy_mask,
+            pcdh_nbr_indices=getattr(bp, 'pcdh_nbr_indices', None),
+            pcdh_nbr_indptr=getattr(bp, 'pcdh_nbr_indptr', None),
+            pcdh_r_crowd=getattr(bp, 'pcdh_r_crowd', 3.5),
+        )
+        self.compile_sparse_matrices()
+        init_p_struct_pnn(
+            self.weights, bp.node_biophysics_type, self.num_neurons, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(bp, 'purkinje_nodes', None)
+        )
+        self.activations.fill(0.0)
+        self.inputs.fill(0.0)
+        self.calcium.fill(0.0)
+        self.node_traces.fill(0.0)
+        self.synaptic_tags.fill(0.0)
+        self.cog_state.fill(0.0)
+        self.signal_history.fill(0.0)
+        self.adoption_epoch = int(ep)
+        return True
 
     def compile_sparse_matrices(self):
         compile_sparse_matrices_numba(
@@ -29574,6 +31437,10 @@ class HemisphereWorker:
         bp = self.blueprint
         N = self.num_neurons
         sun_intensity = 1.0
+        if sensory_slot is not None and len(sensory_slot) > EXT_ADOPTION_EPOCH:
+            ep_in = int(sensory_slot[EXT_ADOPTION_EPOCH])
+            if ep_in > self.adoption_epoch:
+                self.reinitialize_from_shm_zygote(ep_in)
         if inject_sensors and sensory_slot is not None:
             sun_intensity = self._inject_ipsilateral_world_sensors(sensory_slot)
         else:
@@ -29666,6 +31533,8 @@ class HemisphereWorker:
             scratch_db=self.brain_scratch_db,
             p_struct=self.p_struct,
             cog_state=self.cog_state,
+            node_in_domain_pos=getattr(bp, 'node_in_domain_pos', None),
+            hipp_pfc_nodes=getattr(bp, 'hipp_pfc_nodes', None),
         )
 
         # Zero non-local activations so this hemisphere stays strictly partitioned
@@ -29709,6 +31578,7 @@ def run_hemisphere_worker():
     parser.add_argument("--schema", type=str, default="species_org_v12.json")
     parser.add_argument("--dna", type=str, default="")
     parser.add_argument("--tier", type=int, default=6)
+    parser.add_argument("--seed", type=int, default=839149)
     parser.add_argument("--tau-callosum", type=int, default=None)
     parser.add_argument("--tau-fast", type=int, default=None)
     args = parser.parse_args()
@@ -29720,7 +31590,7 @@ def run_hemisphere_worker():
         dna = d["dna"] if "dna" in d else d["weights"]
 
     worker = HemisphereWorker(
-        shm_ctx, side=args.side, schema_path=args.schema, dna=dna, tier=args.tier,
+        shm_ctx, side=args.side, schema_path=args.schema, dna=dna, tier=args.tier, seed=args.seed,
         tau_callosum=args.tau_callosum, tau_fast=args.tau_fast
     )
     print(f"⚡ HEMISPHERE_{args.side} operational (tau_callosum={worker.tau_callosum}, tau_fast={worker.tau_fast}).")
@@ -29770,14 +31640,24 @@ from models.organism import OrganismBlueprint
 from core.curriculum import Curriculum
 from core.genetics import generate_dna
 from core.physiology_engine import (
+    apply_pcdh_culling,
     brain_step,
     syncytium_step,
     compile_sparse_matrices_numba,
+    init_p_struct_pnn,
 )
 from systems.ipc_shm import (
     OrganismSharedMemory,
     RING_BUFFER_DEPTH,
     MAX_HEMI_DOMAINS,
+    EXT_ADOPTION_EPOCH,
+    EXT_EGG_COST,
+    EXT_OESTRUS_STAGE,
+    EGRESS_OVIP_TRIG, EGRESS_EGG_X, EGRESS_EGG_Y, EGRESS_CFLAGS, EGRESS_BRAIN_ATP,
+)
+from systems.mmo_protocol import (
+    OESTRUS_OESTRUS, CFLAG_ASLEEP, CFLAG_FROZEN, CFLAG_RECEPTIVE,
+    unpack_sparse_dna_bytes,
 )
 
 
@@ -29805,10 +31685,11 @@ class MidlineHubWorker:
         schema_path: str = "species_org_v12.json",
         dna=None,
         tier: int = 6,
+        seed: int = None,
     ):
         self.shm = shm_ctx
-        self.blueprint = OrganismBlueprint(schema_path)
-        self.curriculum = Curriculum(blueprint=self.blueprint)
+        self.blueprint = OrganismBlueprint(schema_path, seed=seed)
+        self.curriculum = Curriculum(blueprint=self.blueprint, seed=seed)
 
         bp = self.blueprint
         N = bp.num_neurons
@@ -29878,12 +31759,12 @@ class MidlineHubWorker:
         self.domain_glycine = np.full(D, 0.20, dtype=np.float64)
         self.domain_activity = np.zeros(D, dtype=np.float64)
         self.syncytium_weights = bp.syncytium_init_weights.copy()
-        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25], dtype=np.float64)
+        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
         self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.oxytocin = np.zeros(D, dtype=np.float64)
         self.oxt_metabolite = np.zeros(D, dtype=np.float64)
         self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
-        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0], dtype=np.float64)
+        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.cx43_state = np.zeros((D, 4), dtype=np.float64)
         self.cx43_state[:, 0] = 0.75
         self.dopegal = np.full(D, 1.4, dtype=np.float64)
@@ -29909,12 +31790,58 @@ class MidlineHubWorker:
         self.csc_indices = np.zeros(bp.synapse_count, dtype=np.int32)
         self.csc_indptr = np.zeros(N + 1, dtype=np.int32)
         self.compile_sparse_matrices()
+        init_p_struct_pnn(
+            self.weights, bp.node_biophysics_type, N, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(bp, 'purkinje_nodes', None)
+        )
+        self.adoption_epoch = 0
+        self.egg_cooldown = 0
+        self.frames_lived = 0
 
         self.num_motors = len(bp.motor_nodes)
         self.motor_l_slots = [i for i, n in enumerate(bp.motor_nodes) if n in bp.motor_l]
         self.motor_r_slots = [i for i, n in enumerate(bp.motor_nodes) if n in bp.motor_r]
         self.bite_slot = bp.bite_motor_idx
         self.worm_cpg = max(1, int(self.physio_dna[2]))
+
+    def reinitialize_from_shm_zygote(self, epoch: int):
+        """Hot-reloads adopted sexual zygote DNA from shm_zygote in lockstep across workers."""
+        ep, comp = self.shm.read_zygote_dna()
+        if ep <= self.adoption_epoch or not comp:
+            return False
+        bp = self.blueprint
+        new_dna = unpack_sparse_dna_bytes(comp)
+        self.dna = new_dna.copy()
+        self.weights = np.abs(self.dna[:bp.synapse_count]) * (bp.flat_anatomy_mask * self.flat_tier_mask)
+        if len(self.dna) >= bp.synapse_count + len(bp.physio_start):
+            self.physio_dna = self.dna[bp.synapse_count:bp.synapse_count + len(bp.physio_start)].copy()
+        self.worm_cpg = max(1, int(self.physio_dna[2]))
+        self.neuron_health = np.where(self.allowed_node_mask, 1.0, 0.0).astype(np.float64)
+        apply_pcdh_culling(
+            self.num_neurons, self.weights, self.neuron_health,
+            bp.distance_buffer, bp.protected_nodes_mask, bp.node_biophysics_type,
+            r_crowd=3.5, crowd_capacity=6, survival_coeff=0.08,
+            phylogenetic_mask=None, flat_anatomy_mask=bp.flat_anatomy_mask,
+            pcdh_nbr_indices=getattr(bp, 'pcdh_nbr_indices', None),
+            pcdh_nbr_indptr=getattr(bp, 'pcdh_nbr_indptr', None),
+            pcdh_r_crowd=getattr(bp, 'pcdh_r_crowd', 3.5),
+        )
+        self.compile_sparse_matrices()
+        init_p_struct_pnn(
+            self.weights, bp.node_biophysics_type, self.num_neurons, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(bp, 'purkinje_nodes', None)
+        )
+        self.activations.fill(0.0)
+        self.inputs.fill(0.0)
+        self.calcium.fill(0.0)
+        self.node_traces.fill(0.0)
+        self.synaptic_tags.fill(0.0)
+        self.cog_state.fill(0.0)
+        self.signal_history.fill(0.0)
+        self.egg_cooldown = int(self.physio_dna[18] + self.physio_dna[19])
+        self.frames_lived = 0
+        self.adoption_epoch = int(ep)
+        return True
 
     def compile_sparse_matrices(self):
         compile_sparse_matrices_numba(
@@ -29929,10 +31856,25 @@ class MidlineHubWorker:
         shm_slot = tick % RING_BUFFER_DEPTH
         sun_intensity = 1.0
         pain_l = pain_r = bird_attack = 0.0
+        oes_stage = 0
+        egg_cost = 0.35 * bp.max_stomach
+        w_x = w_y = 0.0
+
+        if sensory_slot is not None and len(sensory_slot) > EXT_ADOPTION_EPOCH:
+            ep_in = int(sensory_slot[EXT_ADOPTION_EPOCH])
+            if ep_in > self.adoption_epoch:
+                self.reinitialize_from_shm_zygote(ep_in)
+            if sensory_slot[EXT_EGG_COST] > 0.0:
+                egg_cost = float(sensory_slot[EXT_EGG_COST])
+            oes_stage = int(sensory_slot[EXT_OESTRUS_STAGE])
+            w_x = float(sensory_slot[2])
+            w_y = float(sensory_slot[3])
 
         self.inputs.fill(0.0)
+        stomach_before = float(self.stomach[0])
         if inject_sensors and sensory_slot is not None:
             self.stomach[0] = float(sensory_slot[5])
+            stomach_before = float(self.stomach[0])
             sun_intensity = float(sensory_slot[7])
             pain_l = float(sensory_slot[13])
             pain_r = float(sensory_slot[14])
@@ -30037,7 +31979,11 @@ class MidlineHubWorker:
             scratch_db=self.brain_scratch_db,
             p_struct=self.p_struct,
             cog_state=self.cog_state,
+            node_in_domain_pos=getattr(bp, 'node_in_domain_pos', None),
+            hipp_pfc_nodes=getattr(bp, 'hipp_pfc_nodes', None),
         )
+        self.frames_lived += 1
+        brain_atp_burned = max(0.0, stomach_before - float(self.stomach[0]))
 
         self.activations[~self.midline_node_mask] = 0.0
         self.shm.midline_signals_ring[shm_slot, :N] = np.where(self.midline_node_mask, self.signals, 0.0)
@@ -30063,7 +32009,7 @@ class MidlineHubWorker:
                 self.domain_potassium, self.domain_lactate, self.domain_ip3,
                 self.domain_d_serine, self.cx43_state,
                 self.syncytium_weights, self.domain_activity, bp.domain_hemisphere,
-                self.dom_active_sync
+                self.dom_active_sync, getattr(bp, 'syncytium_edges', None)
             )
 
         # Synthesize final motor egress vector for client_gateway.py
@@ -30081,9 +32027,32 @@ class MidlineHubWorker:
 
         egress = self.shm.egress_ring[shm_slot]
         is_global_asleep = int(self.vlpo_state[0] > 0)
+        is_frozen = int(self.lc_state[10] > 0.5)
         egress[0] = float(is_global_asleep)
         egress[1] = float(self.vlpo_state[0])
         egress[2] = float(self.num_motors)
+
+        if self.egg_cooldown > 0:
+            self.egg_cooldown -= 1
+        min_mat = int(self.physio_dna[18] + self.physio_dna[19])
+        is_receptive = (
+            (not is_global_asleep)
+            and self.frames_lived >= min_mat
+            and self.egg_cooldown <= 0
+            and oes_stage == OESTRUS_OESTRUS
+            and self.stomach[0] >= max(egg_cost, 0.70 * bp.max_stomach)
+        )
+        cflags = 0
+        if is_global_asleep: cflags |= CFLAG_ASLEEP
+        if is_frozen: cflags |= CFLAG_FROZEN
+        if is_receptive: cflags |= CFLAG_RECEPTIVE
+        egress[EGRESS_CFLAGS] = float(cflags)
+        egress[EGRESS_BRAIN_ATP] = float(brain_atp_burned)
+        if is_receptive and sensory_slot is not None and len(sensory_slot) > EXT_ADOPTION_EPOCH:
+            egress[EGRESS_OVIP_TRIG] = 1.0
+            egress[EGRESS_EGG_X] = w_x
+            egress[EGRESS_EGG_Y] = w_y
+            self.egg_cooldown = 250
 
         if is_global_asleep:
             for m_idx in range(self.num_motors):
@@ -30112,6 +32081,7 @@ def run_midline_hub():
     parser.add_argument("--schema", type=str, default="species_org_v12.json")
     parser.add_argument("--dna", type=str, default="")
     parser.add_argument("--tier", type=int, default=6)
+    parser.add_argument("--seed", type=int, default=839149)
     args = parser.parse_args()
 
     shm_ctx = attach_to_gateway(client_id=args.id)
@@ -30120,7 +32090,7 @@ def run_midline_hub():
         d = np.load(args.dna, allow_pickle=True)
         dna = d["dna"] if "dna" in d else d["weights"]
 
-    hub = MidlineHubWorker(shm_ctx, schema_path=args.schema, dna=dna, tier=args.tier)
+    hub = MidlineHubWorker(shm_ctx, schema_path=args.schema, dna=dna, tier=args.tier, seed=args.seed)
     print("⚡ MIDLINE_HUB operational (CPG, Interoception, OPN, Vermis, Plastic Syncytium, Egress).")
 
     last_tick = -1
@@ -30148,29 +32118,82 @@ FILE: systems/ipc_shm.py
 ========================================
 
 # systems/ipc_shm.py
+# POSIX Shared Memory IPC Ring Buffers for Multi-Core Hemispheric Split (L + R + Midline).
+# Indices 0..211 of sensory_ring remain 100% backward-compatible with parity tests.
+# All comments strictly use Python # syntax throughout.
+import inspect
+import struct
 import numpy as np
 from multiprocessing import shared_memory
 from multiprocessing import resource_tracker
 
 # Fixed topology constants
-RING_BUFFER_DEPTH = 16  # K frames of axonal / sensory delay history
+RING_BUFFER_DEPTH = 16   # K frames of axonal / sensory delay history
 MAX_FOODS = 64
 MAX_BIRDS = 16
 MAX_OTHER_WORMS = 16
-MAX_MOTORS = 8
-MAX_HEMI_NODES = 2048    # Full v12 (1360+) connectome signal vector width for callosal / midline rings
+MAX_MOTORS = 16          # Matches server.py MAX_MOTORS_PER_CLIENT = 16
+MAX_HEMI_NODES = 2048    # Full v12 (1360+) connectome signal vector width
 MAX_HEMI_DOMAINS = 128   # Max astrocyte domains for cross-process fibrous syncytium sync
 HEMI_META_STRIDE = 16    # Per-tick lock-free coordination, motor commands & USWS flags
 
+# Legacy sensory_ring layout [0..211] preserved identically for parity test compatibility:
+#   [0..19]     scalars (tick, wid, x, y, angle, stomach, health, sun_i, sun_x, sun_y, temp,
+#                        touch_l, touch_r, pain_l, pain_r, bird_attack, meal, nf, nb, nw)
+#   [20..147]   foods (64 * 2)
+#   [148..179]  birds (16 * 2)
+#   [180..211]  other_worms (16 * 2)
 SENSORY_SCALARS_COUNT = 20
-SENSORY_BUFFER_STRIDE = (
+SENSORY_EXT_OFFSET = (
     SENSORY_SCALARS_COUNT
     + (MAX_FOODS * 2)
     + (MAX_BIRDS * 2)
     + (MAX_OTHER_WORMS * 2)
-)
+)  # 212
+SENSORY_EXT_STRIDE = 160
+SENSORY_BUFFER_STRIDE = SENSORY_EXT_OFFSET + SENSORY_EXT_STRIDE  # 372
 
-EGRESS_BUFFER_STRIDE = 3 + MAX_MOTORS + 3
+# Extended sensory_ring indices (>= 212):
+#   [212]: v_real, [213]: omega_real, [214]: max_stomach, [215]: food_yield,
+#   [216]: egg_cost, [217]: body_temp_c, [218]: wind_x, [219]: wind_y,
+#   [220]: sflags, [221]: carried_pebble, [222]: oestrous_stage,
+#   [223]: oestrous_phase, [224]: adoption_epoch
+#   [225..288]: foods_kind_morph[64] (kind * 10 + morph, 2550+ = inactive)
+#   [289..304]: birds_state[16]
+#   [305..322]: pebbles[6 * 3] (px, py, holder_id)
+EXT_V_REAL          = 212
+EXT_OMEGA_REAL      = 213
+EXT_MAX_STOMACH     = 214
+EXT_FOOD_YIELD      = 215
+EXT_EGG_COST        = 216
+EXT_BODY_TEMP       = 217
+EXT_WIND_X          = 218
+EXT_WIND_Y          = 219
+EXT_SFLAGS          = 220
+EXT_CARRIED_PEBBLE  = 221
+EXT_OESTRUS_STAGE   = 222
+EXT_OESTRUS_PHASE   = 223
+EXT_ADOPTION_EPOCH  = 224
+EXT_FOODS_META_OFF  = 225
+EXT_BIRDS_STATE_OFF = 289
+EXT_PEBBLES_OFF     = 305
+
+# Egress buffer: [0]=is_asleep, [1]=sleep_stage, [2]=num_motors,
+#                [3..18]=motors[16], [19]=oviposit_trigger, [20]=egg_x, [21]=egg_y,
+#                [22]=cflags, [23]=brain_atp_burned
+EGRESS_BUFFER_STRIDE = 3 + MAX_MOTORS + 5  # 24
+EGRESS_OVIP_TRIG = 3 + MAX_MOTORS
+EGRESS_EGG_X     = 3 + MAX_MOTORS + 1
+EGRESS_EGG_Y     = 3 + MAX_MOTORS + 2
+EGRESS_CFLAGS    = 3 + MAX_MOTORS + 3
+EGRESS_BRAIN_ATP = 3 + MAX_MOTORS + 4
+
+ARENA_OBJ_SHAPE = (32, 6)
+ZYGOTE_SHM_BYTES = 524_288  # 512 KB for zlib-compressed sparse float64 v12 zygote DNA
+
+
+_SHM_SUPPORTS_TRACK = "track" in inspect.signature(shared_memory.SharedMemory.__init__).parameters
+
 
 def _detach_from_tracker(shm_obj: shared_memory.SharedMemory):
     """
@@ -30183,6 +32206,16 @@ def _detach_from_tracker(shm_obj: shared_memory.SharedMemory):
     except Exception:
         pass
 
+
+def _attach_shm(name: str) -> shared_memory.SharedMemory:
+    """Attaches to an existing SHM segment without stealing owner resource tracking."""
+    if _SHM_SUPPORTS_TRACK:
+        return shared_memory.SharedMemory(name=name, create=False, track=False)
+    shm = shared_memory.SharedMemory(name=name, create=False)
+    _detach_from_tracker(shm)
+    return shm
+
+
 class OrganismSharedMemory:
     """Manages POSIX shared memory allocations and NumPy buffer views for IPC."""
 
@@ -30191,18 +32224,20 @@ class OrganismSharedMemory:
         self.create = create
         self.name_sensory = f"alife_sensory_shm_{client_id}"
         self.name_egress = f"alife_egress_shm_{client_id}"
-        # Hemispheric split v11 ring segments (HEMISPHERE_L <-> HEMISPHERE_R <-> MIDLINE_HUB)
         self.name_callosum_l2r = f"alife_callosum_l2r_shm_{client_id}"
         self.name_callosum_r2l = f"alife_callosum_r2l_shm_{client_id}"
         self.name_midline_sig = f"alife_midline_sig_shm_{client_id}"
         self.name_hemi_meta = f"alife_hemi_meta_shm_{client_id}"
         self.name_sync_meta = f"alife_sync_meta_shm_{client_id}"
+        self.name_arena = f"alife_arena_shm_{client_id}"
+        self.name_zygote = f"alife_zygote_shm_{client_id}"
 
         self.sensory_bytes = RING_BUFFER_DEPTH * SENSORY_BUFFER_STRIDE * 8
         self.egress_bytes = RING_BUFFER_DEPTH * EGRESS_BUFFER_STRIDE * 8
         self.callosum_bytes = RING_BUFFER_DEPTH * MAX_HEMI_NODES * 8
         self.hemi_meta_bytes = RING_BUFFER_DEPTH * HEMI_META_STRIDE * 8
         self.sync_meta_bytes = RING_BUFFER_DEPTH * (MAX_HEMI_DOMAINS * 4) * 8
+        self.arena_bytes = ARENA_OBJ_SHAPE[0] * ARENA_OBJ_SHAPE[1] * 8
 
         if create:
             self.shm_sensory = shared_memory.SharedMemory(create=True, size=self.sensory_bytes, name=self.name_sensory)
@@ -30212,20 +32247,20 @@ class OrganismSharedMemory:
             self.shm_midline_sig = shared_memory.SharedMemory(create=True, size=self.callosum_bytes, name=self.name_midline_sig)
             self.shm_hemi_meta = shared_memory.SharedMemory(create=True, size=self.hemi_meta_bytes, name=self.name_hemi_meta)
             self.shm_sync_meta = shared_memory.SharedMemory(create=True, size=self.sync_meta_bytes, name=self.name_sync_meta)
+            self.shm_arena = shared_memory.SharedMemory(create=True, size=self.arena_bytes, name=self.name_arena)
+            self.shm_zygote = shared_memory.SharedMemory(create=True, size=ZYGOTE_SHM_BYTES, name=self.name_zygote)
         else:
-            self.shm_sensory = shared_memory.SharedMemory(name=self.name_sensory)
-            self.shm_egress = shared_memory.SharedMemory(name=self.name_egress)
-            self.shm_callosum_l2r = shared_memory.SharedMemory(name=self.name_callosum_l2r)
-            self.shm_callosum_r2l = shared_memory.SharedMemory(name=self.name_callosum_r2l)
-            self.shm_midline_sig = shared_memory.SharedMemory(name=self.name_midline_sig)
-            self.shm_hemi_meta = shared_memory.SharedMemory(name=self.name_hemi_meta)
-            self.shm_sync_meta = shared_memory.SharedMemory(name=self.name_sync_meta)
+            self.shm_sensory = _attach_shm(self.name_sensory)
+            self.shm_egress = _attach_shm(self.name_egress)
+            self.shm_callosum_l2r = _attach_shm(self.name_callosum_l2r)
+            self.shm_callosum_r2l = _attach_shm(self.name_callosum_r2l)
+            self.shm_midline_sig = _attach_shm(self.name_midline_sig)
+            self.shm_hemi_meta = _attach_shm(self.name_hemi_meta)
+            self.shm_sync_meta = _attach_shm(self.name_sync_meta)
+            self.shm_arena = _attach_shm(self.name_arena)
+            self.shm_zygote = _attach_shm(self.name_zygote)
 
-            # Untrack consumer attachments from this process's tracker
-            for shm in self._all_shms():
-                _detach_from_tracker(shm)
-
-        # Map 1D and 2D ndarray views with zero copies
+        # Map zero-copy NumPy views
         self.sensory_ring = np.ndarray((RING_BUFFER_DEPTH, SENSORY_BUFFER_STRIDE), dtype=np.float64, buffer=self.shm_sensory.buf)
         self.egress_ring = np.ndarray((RING_BUFFER_DEPTH, EGRESS_BUFFER_STRIDE), dtype=np.float64, buffer=self.shm_egress.buf)
         self.callosum_l2r_ring = np.ndarray((RING_BUFFER_DEPTH, MAX_HEMI_NODES), dtype=np.float64, buffer=self.shm_callosum_l2r.buf)
@@ -30233,6 +32268,8 @@ class OrganismSharedMemory:
         self.midline_signals_ring = np.ndarray((RING_BUFFER_DEPTH, MAX_HEMI_NODES), dtype=np.float64, buffer=self.shm_midline_sig.buf)
         self.hemi_meta_ring = np.ndarray((RING_BUFFER_DEPTH, HEMI_META_STRIDE), dtype=np.float64, buffer=self.shm_hemi_meta.buf)
         self.syncytium_meta_ring = np.ndarray((RING_BUFFER_DEPTH, MAX_HEMI_DOMAINS * 4), dtype=np.float64, buffer=self.shm_sync_meta.buf)
+        self.arena_objects = np.ndarray(ARENA_OBJ_SHAPE, dtype=np.float64, buffer=self.shm_arena.buf)
+        self.zygote_buf = np.ndarray((ZYGOTE_SHM_BYTES,), dtype=np.uint8, buffer=self.shm_zygote.buf)
 
         if create:
             self.sensory_ring.fill(0.0)
@@ -30242,12 +32279,30 @@ class OrganismSharedMemory:
             self.midline_signals_ring.fill(0.0)
             self.hemi_meta_ring.fill(0.0)
             self.syncytium_meta_ring.fill(0.0)
+            self.arena_objects.fill(0.0)
+            self.zygote_buf.fill(0)
+
+    def write_zygote_dna(self, epoch: int, compressed_dna_bytes: bytes):
+        """Publishes zlib-compressed sparse float64 zygote DNA for lockstep worker hot-reload."""
+        n = len(compressed_dna_bytes)
+        if n + 8 > ZYGOTE_SHM_BYTES:
+            raise ValueError(f"Compressed zygote DNA ({n} B) exceeds SHM cap ({ZYGOTE_SHM_BYTES - 8} B)")
+        self.zygote_buf[8:8 + n] = np.frombuffer(compressed_dna_bytes, dtype=np.uint8)
+        self.zygote_buf[0:8] = np.frombuffer(struct.pack('<2I', int(epoch), int(n)), dtype=np.uint8)
+
+    def read_zygote_dna(self):
+        """Returns (epoch, compressed_dna_bytes) currently stored in shm_zygote."""
+        epoch, n = struct.unpack('<2I', bytes(self.zygote_buf[0:8]))
+        if n == 0 or n + 8 > ZYGOTE_SHM_BYTES:
+            return int(epoch), b""
+        return int(epoch), bytes(self.zygote_buf[8:8 + n])
 
     def _all_shms(self):
         return (
             self.shm_sensory, self.shm_egress,
             self.shm_callosum_l2r, self.shm_callosum_r2l, self.shm_midline_sig,
             self.shm_hemi_meta, self.shm_sync_meta,
+            self.shm_arena, self.shm_zygote,
         )
 
     def close(self):
@@ -30261,3 +32316,4 @@ class OrganismSharedMemory:
                     shm.unlink()
                 except FileNotFoundError:
                     pass
+

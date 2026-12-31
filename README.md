@@ -310,20 +310,21 @@ Reads `history/history_tier_{tier}.csv` and renders `evolution_chart_tier_{tier}
 
 ---
 
-### `server.py(1)` - Authoritative MMO Physics Server
+### `server.py(1)` - Authoritative Dual-Channel MMO Physics & Evolution Server
 
 #### NAME
-`server.py` — Authoritative multi-agent UDP physics and ecosystem server.
+`server.py` — Authoritative multi-agent UDP+TCP physics, Priority 4 ecology, oestrous cycle, and sexual reproduction server.
 
 #### SYNOPSIS
 ```bash
-python server.py
+python server.py [--host 0.0.0.0] [--port 5555] [--tier 6] [--seed 839149] [--sex-mode {facultative,obligate}] [--schema species_org_v12.json]
 ```
 
 #### DESCRIPTION
-Hosts multi-agent ecosystems over UDP (port `5555`, protocol defined in `systems/mmo_protocol.py`):
-* Runs `multiplayer_physics_step()` at 10 Hz with 6 internal sub-frames (matching 60 Hz headless kinematics), completely blind to internal neural chemistry.
-* Supports up to `16` concurrent clients (`MAX_MOTORS_PER_CLIENT = 16`), dynamic client-declared `max_stomach`, 32-bit DNA payloads, egg incubation (`OP_EGG_LAY` / `OP_EGG_HATCH` / `OP_ADOPT_EGG`), and nocturnal/motion-camouflaged avian predators.
+Hosts multi-agent `v12` ecosystems on dual UDP+TCP port `5555` (`systems/mmo_protocol.py`):
+* TCP carries `zlib`-compressed sparse `float64` germline handshakes (`OP_HANDSHAKE`), arena config (`OP_ACK`), and sexual zygote adoptions (`OP_ADOPT_EGG`) with zero UDP `EMSGSIZE` truncation.
+* UDP carries single-MTU (`< 1,200 B`) `10 Hz` ticks (6 sub-frames matching 60 Hz kinematics), clamped client `brain_atp_burned`, compact `21`-byte `OP_EGG_LAY` triggers, and `OP_GLOBAL_STATE` spectator snapshots.
+* Implements full Priority 4 ecology (non-overlapping thermal zones, boulders, burrows, pebbles/nuts, delayed toxic mimics, nocturnal huddling), infradian **Oestrous Cycle** with Whitten synchrony & hypothalamic amenorrhea, **spermathecal storage** (`30 s`), and **Weismann-isolated** sexual recombination.
 
 ---
 
@@ -334,14 +335,14 @@ Hosts multi-agent ecosystems over UDP (port `5555`, protocol defined in `systems
 
 #### SYNOPSIS
 ```bash
-python client.py [--id ID] [--dna DNA_PATH] [--schema SCHEMA_PATH] [--server IP] [--port PORT] [--tier TIER]
+python client.py [--id ID] [--dna DNA_PATH] [--schema SCHEMA_PATH] [--server IP] [--port PORT] [--tier TIER] [--seed SEED] [--soul-path PATH] [--no-save-soul]
 ```
 
 #### DESCRIPTION
-Connects an autonomous organism to `server.py`, computes client-side stereoscopic olfaction and 6 biological sub-frames per network tick, averages motor spikes into analog intents, and persists intra-lifetime learned weights back to its local `.npz` file on exit ("Saving the Soul").
+Connects an autonomous `v12` organism to `server.py` over TCP+UDP port `5555`, runs full Priority 4 sensory pipelines + realized-kinematics cerebellar/`PoS_HD`/`MEC_GRID` anchors across 6 biological sub-frames per tick, sends clamped `brain_atp_burned` back to the server, respects the **Weismann Barrier** (immutable germline cached on server), and atomically persists Dale-signed somatic plasticity to `champions/client_<id>_soul.npz` on exit ("Saving the Soul", refusing to overwrite `tier_*_best.npz`).
 
 #### OPTIONS
-* `--id <int>` (default `1`), `--dna <path>` (default `champions/tier_0_best.npz`), `--schema <path>` (default `species_org_v12.json`), `--server <ip>` (default `127.0.0.1`), `--port <int>` (default `5555`), `--tier <int>` (default `0`).
+* `--id <int>` (default `1`), `--dna <path>` (default `champions/tier_0_best.npz`), `--schema <path>` (default `species_org_v12.json`), `--server <ip>` (default `127.0.0.1`), `--port <int>` (default `5555`), `--tier <int>` (default `6`), `--seed <int>` (default `839149`), `--soul-path <path>`, `--no-save-soul`.
 
 ---
 
@@ -352,14 +353,14 @@ Connects an autonomous organism to `server.py`, computes client-side stereoscopi
 
 #### SYNOPSIS
 ```bash
-python client_gateway.py [--id ID] [--schema SCHEMA_PATH] [--server IP] [--port PORT]
+python client_gateway.py [--id ID] [--schema SCHEMA_PATH] [--dna DNA_PATH] [--server IP] [--port PORT] [--tier TIER] [--seed SEED]
 ```
 
 #### DESCRIPTION
-Pairs with `partitions/hemisphere_worker.py` (`--side L|R`) and `partitions/midline_hub.py` via zero-copy lock-free POSIX shared memory ring buffers (`systems/ipc_shm.py`) to run `1,360`-node `species_org_v12.json` organisms across 3 dedicated CPU cores with deterministic tick-for-tick parity against single-process headless training.
+Pairs with `partitions/hemisphere_worker.py` (`--side L|R --seed SEED`) and `partitions/midline_hub.py` (`--seed SEED`) via zero-copy lock-free POSIX shared memory ring buffers (`systems/ipc_shm.py`), adding `shm_arena` and `shm_zygote` for lockstep sexual zygote hot-reload and live `OP_EGG_LAY` dispatch.
 
 #### OPTIONS
-* `--id <int>` (default `1`), `--schema <path>` (default `species_org_v12.json`), `--server <ip>` (default `127.0.0.1`), `--port <int>` (default `5555`).
+* `--id <int>` (default `1`), `--schema <path>` (default `species_org_v12.json`), `--dna <path>`, `--server <ip>` (default `127.0.0.1`), `--port <int>` (default `5555`), `--tier <int>` (default `6`), `--seed <int>` (default `839149`).
 
 ---
 
@@ -370,11 +371,11 @@ Pairs with `partitions/hemisphere_worker.py` (`--side L|R`) and `partitions/midl
 
 #### SYNOPSIS
 ```bash
-python spectator.py
+python spectator.py [--server IP] [--port PORT]
 ```
 
 #### DESCRIPTION
-Connects to `server.py` (`OP_SPECTATOR = 5`) and renders a top-down God Mode view of all organisms, food caches, predator trajectories, incubating eggs, and ambient temperature HUD without running biological math. Press `H` to toggle the HUD overlay or `ESC` to exit.
+Connects to `server.py` (`OP_SPECTATOR = 5`) and renders Priority 4 thermal microclimates, shaded rock boulders, burrows, patches/nuts/mimics, pebbles, oestrous heat halos, courtship fertilization arcs, and bi-parental `[MxS]` vs clonal `[M]` egg lineage labels. Press `H` to toggle the HUD overlay or `ESC` to exit.
 
 ---
 

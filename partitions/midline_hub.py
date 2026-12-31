@@ -19,14 +19,24 @@ from models.organism import OrganismBlueprint
 from core.curriculum import Curriculum
 from core.genetics import generate_dna
 from core.physiology_engine import (
+    apply_pcdh_culling,
     brain_step,
     syncytium_step,
     compile_sparse_matrices_numba,
+    init_p_struct_pnn,
 )
 from systems.ipc_shm import (
     OrganismSharedMemory,
     RING_BUFFER_DEPTH,
     MAX_HEMI_DOMAINS,
+    EXT_ADOPTION_EPOCH,
+    EXT_EGG_COST,
+    EXT_OESTRUS_STAGE,
+    EGRESS_OVIP_TRIG, EGRESS_EGG_X, EGRESS_EGG_Y, EGRESS_CFLAGS, EGRESS_BRAIN_ATP,
+)
+from systems.mmo_protocol import (
+    OESTRUS_OESTRUS, CFLAG_ASLEEP, CFLAG_FROZEN, CFLAG_RECEPTIVE,
+    unpack_sparse_dna_bytes,
 )
 
 
@@ -54,10 +64,11 @@ class MidlineHubWorker:
         schema_path: str = "species_org_v12.json",
         dna=None,
         tier: int = 6,
+        seed: int = None,
     ):
         self.shm = shm_ctx
-        self.blueprint = OrganismBlueprint(schema_path)
-        self.curriculum = Curriculum(blueprint=self.blueprint)
+        self.blueprint = OrganismBlueprint(schema_path, seed=seed)
+        self.curriculum = Curriculum(blueprint=self.blueprint, seed=seed)
 
         bp = self.blueprint
         N = bp.num_neurons
@@ -127,12 +138,12 @@ class MidlineHubWorker:
         self.domain_glycine = np.full(D, 0.20, dtype=np.float64)
         self.domain_activity = np.zeros(D, dtype=np.float64)
         self.syncytium_weights = bp.syncytium_init_weights.copy()
-        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25], dtype=np.float64)
+        self.lhb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.0], dtype=np.float64)
         self.cb_state = np.array([0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.oxytocin = np.zeros(D, dtype=np.float64)
         self.oxt_metabolite = np.zeros(D, dtype=np.float64)
         self.iprgc_melanopsin = np.zeros(2, dtype=np.float64)
-        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0], dtype=np.float64)
+        self.lc_state = np.array([0.88, 0.15, 0.0, 0.0, 0.50, 0.15, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.cx43_state = np.zeros((D, 4), dtype=np.float64)
         self.cx43_state[:, 0] = 0.75
         self.dopegal = np.full(D, 1.4, dtype=np.float64)
@@ -158,12 +169,58 @@ class MidlineHubWorker:
         self.csc_indices = np.zeros(bp.synapse_count, dtype=np.int32)
         self.csc_indptr = np.zeros(N + 1, dtype=np.int32)
         self.compile_sparse_matrices()
+        init_p_struct_pnn(
+            self.weights, bp.node_biophysics_type, N, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(bp, 'purkinje_nodes', None)
+        )
+        self.adoption_epoch = 0
+        self.egg_cooldown = 0
+        self.frames_lived = 0
 
         self.num_motors = len(bp.motor_nodes)
         self.motor_l_slots = [i for i, n in enumerate(bp.motor_nodes) if n in bp.motor_l]
         self.motor_r_slots = [i for i, n in enumerate(bp.motor_nodes) if n in bp.motor_r]
         self.bite_slot = bp.bite_motor_idx
         self.worm_cpg = max(1, int(self.physio_dna[2]))
+
+    def reinitialize_from_shm_zygote(self, epoch: int):
+        """Hot-reloads adopted sexual zygote DNA from shm_zygote in lockstep across workers."""
+        ep, comp = self.shm.read_zygote_dna()
+        if ep <= self.adoption_epoch or not comp:
+            return False
+        bp = self.blueprint
+        new_dna = unpack_sparse_dna_bytes(comp)
+        self.dna = new_dna.copy()
+        self.weights = np.abs(self.dna[:bp.synapse_count]) * (bp.flat_anatomy_mask * self.flat_tier_mask)
+        if len(self.dna) >= bp.synapse_count + len(bp.physio_start):
+            self.physio_dna = self.dna[bp.synapse_count:bp.synapse_count + len(bp.physio_start)].copy()
+        self.worm_cpg = max(1, int(self.physio_dna[2]))
+        self.neuron_health = np.where(self.allowed_node_mask, 1.0, 0.0).astype(np.float64)
+        apply_pcdh_culling(
+            self.num_neurons, self.weights, self.neuron_health,
+            bp.distance_buffer, bp.protected_nodes_mask, bp.node_biophysics_type,
+            r_crowd=3.5, crowd_capacity=6, survival_coeff=0.08,
+            phylogenetic_mask=None, flat_anatomy_mask=bp.flat_anatomy_mask,
+            pcdh_nbr_indices=getattr(bp, 'pcdh_nbr_indices', None),
+            pcdh_nbr_indptr=getattr(bp, 'pcdh_nbr_indptr', None),
+            pcdh_r_crowd=getattr(bp, 'pcdh_r_crowd', 3.5),
+        )
+        self.compile_sparse_matrices()
+        init_p_struct_pnn(
+            self.weights, bp.node_biophysics_type, self.num_neurons, self.p_struct,
+            self.csr_indices, self.csr_indptr, getattr(bp, 'purkinje_nodes', None)
+        )
+        self.activations.fill(0.0)
+        self.inputs.fill(0.0)
+        self.calcium.fill(0.0)
+        self.node_traces.fill(0.0)
+        self.synaptic_tags.fill(0.0)
+        self.cog_state.fill(0.0)
+        self.signal_history.fill(0.0)
+        self.egg_cooldown = int(self.physio_dna[18] + self.physio_dna[19])
+        self.frames_lived = 0
+        self.adoption_epoch = int(ep)
+        return True
 
     def compile_sparse_matrices(self):
         compile_sparse_matrices_numba(
@@ -178,10 +235,25 @@ class MidlineHubWorker:
         shm_slot = tick % RING_BUFFER_DEPTH
         sun_intensity = 1.0
         pain_l = pain_r = bird_attack = 0.0
+        oes_stage = 0
+        egg_cost = 0.35 * bp.max_stomach
+        w_x = w_y = 0.0
+
+        if sensory_slot is not None and len(sensory_slot) > EXT_ADOPTION_EPOCH:
+            ep_in = int(sensory_slot[EXT_ADOPTION_EPOCH])
+            if ep_in > self.adoption_epoch:
+                self.reinitialize_from_shm_zygote(ep_in)
+            if sensory_slot[EXT_EGG_COST] > 0.0:
+                egg_cost = float(sensory_slot[EXT_EGG_COST])
+            oes_stage = int(sensory_slot[EXT_OESTRUS_STAGE])
+            w_x = float(sensory_slot[2])
+            w_y = float(sensory_slot[3])
 
         self.inputs.fill(0.0)
+        stomach_before = float(self.stomach[0])
         if inject_sensors and sensory_slot is not None:
             self.stomach[0] = float(sensory_slot[5])
+            stomach_before = float(self.stomach[0])
             sun_intensity = float(sensory_slot[7])
             pain_l = float(sensory_slot[13])
             pain_r = float(sensory_slot[14])
@@ -286,7 +358,11 @@ class MidlineHubWorker:
             scratch_db=self.brain_scratch_db,
             p_struct=self.p_struct,
             cog_state=self.cog_state,
+            node_in_domain_pos=getattr(bp, 'node_in_domain_pos', None),
+            hipp_pfc_nodes=getattr(bp, 'hipp_pfc_nodes', None),
         )
+        self.frames_lived += 1
+        brain_atp_burned = max(0.0, stomach_before - float(self.stomach[0]))
 
         self.activations[~self.midline_node_mask] = 0.0
         self.shm.midline_signals_ring[shm_slot, :N] = np.where(self.midline_node_mask, self.signals, 0.0)
@@ -312,7 +388,7 @@ class MidlineHubWorker:
                 self.domain_potassium, self.domain_lactate, self.domain_ip3,
                 self.domain_d_serine, self.cx43_state,
                 self.syncytium_weights, self.domain_activity, bp.domain_hemisphere,
-                self.dom_active_sync
+                self.dom_active_sync, getattr(bp, 'syncytium_edges', None)
             )
 
         # Synthesize final motor egress vector for client_gateway.py
@@ -330,9 +406,32 @@ class MidlineHubWorker:
 
         egress = self.shm.egress_ring[shm_slot]
         is_global_asleep = int(self.vlpo_state[0] > 0)
+        is_frozen = int(self.lc_state[10] > 0.5)
         egress[0] = float(is_global_asleep)
         egress[1] = float(self.vlpo_state[0])
         egress[2] = float(self.num_motors)
+
+        if self.egg_cooldown > 0:
+            self.egg_cooldown -= 1
+        min_mat = int(self.physio_dna[18] + self.physio_dna[19])
+        is_receptive = (
+            (not is_global_asleep)
+            and self.frames_lived >= min_mat
+            and self.egg_cooldown <= 0
+            and oes_stage == OESTRUS_OESTRUS
+            and self.stomach[0] >= max(egg_cost, 0.70 * bp.max_stomach)
+        )
+        cflags = 0
+        if is_global_asleep: cflags |= CFLAG_ASLEEP
+        if is_frozen: cflags |= CFLAG_FROZEN
+        if is_receptive: cflags |= CFLAG_RECEPTIVE
+        egress[EGRESS_CFLAGS] = float(cflags)
+        egress[EGRESS_BRAIN_ATP] = float(brain_atp_burned)
+        if is_receptive and sensory_slot is not None and len(sensory_slot) > EXT_ADOPTION_EPOCH:
+            egress[EGRESS_OVIP_TRIG] = 1.0
+            egress[EGRESS_EGG_X] = w_x
+            egress[EGRESS_EGG_Y] = w_y
+            self.egg_cooldown = 250
 
         if is_global_asleep:
             for m_idx in range(self.num_motors):
@@ -361,6 +460,7 @@ def run_midline_hub():
     parser.add_argument("--schema", type=str, default="species_org_v12.json")
     parser.add_argument("--dna", type=str, default="")
     parser.add_argument("--tier", type=int, default=6)
+    parser.add_argument("--seed", type=int, default=839149)
     args = parser.parse_args()
 
     shm_ctx = attach_to_gateway(client_id=args.id)
@@ -369,7 +469,7 @@ def run_midline_hub():
         d = np.load(args.dna, allow_pickle=True)
         dna = d["dna"] if "dna" in d else d["weights"]
 
-    hub = MidlineHubWorker(shm_ctx, schema_path=args.schema, dna=dna, tier=args.tier)
+    hub = MidlineHubWorker(shm_ctx, schema_path=args.schema, dna=dna, tier=args.tier, seed=args.seed)
     print("⚡ MIDLINE_HUB operational (CPG, Interoception, OPN, Vermis, Plastic Syncytium, Egress).")
 
     last_tick = -1

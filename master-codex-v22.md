@@ -443,13 +443,13 @@ To capture the opposing thermodynamic, subcellular, glial, and computational rol
   * **Global vs. Local Time:** `generation` is a strictly monotonic global counter for safe UI plotting and Graphviz node IDs; local lineage viability is tracked via decoupled `lineage_age`.
 * **`/history/` (Evolutionary Archives):** Local CSV telemetry logs per curriculum tier (`history_tier_*.csv`). Excluded from Git tracking (`.gitignore`) to maintain repository hygiene while preserving historical training trajectories.
 
-### **6.2 Distributed MMO Framework (UDP "Fat Client / Thin Server")**
-* **The Server (`server.py`):** Authoritative headless physics referee. Runs `multiplayer_physics_step()` at 10Hz (with 6 internal sub-frames to match 60Hz kinematics), resolving spatial collisions, predator AI, egg incubation, and food respawns. Blind to neural chemistry.
-* **The Client (`client.py` & `client_gateway.py`):** Biological host running at 60Hz. Holds matrices, computes `brain_step`, performs **Client-Side Olfaction** (unpacking raw food coordinates from `OP_TICK` and computing stereoscopic gradients locally via `math.atan2` against `worm_angle`), and manages local cellular decay.
-* **The Spectator (`spectator.py`):** Lightweight UDP observer that renders global world state (worms, food, birds, day/night cycle) without running biological math.
+### **6.2 Distributed MMO Framework (Dual-Channel UDP + TCP Port `5555`)**
+* **The Server (`server.py`):** Authoritative headless physics, Priority 4 ecological arena, oestrous cycle, spermatheca, and sexual fertilization referee (`MMOServer`). Binds both UDP (`10Hz` single-MTU `< 1,200 B` real-time ticks with 6 internal sub-frames matching 60Hz kinematics) and TCP (`zlib`-compressed sparse `float64` germline handshakes & zygote adoptions) on port `5555`. Caches immutable `client_germline[wid]` (**Weismann Barrier**).
+* **The Client (`client.py` & `client_gateway.py`):** Biological host running full `v12` + Priority 4 ecology at 60Hz (`6` sub-frames per tick), reporting clamped `brain_atp_burned` back to the server, syncing realized `v_real`/`omega_real` cerebellar SPE & `PoS_HD`/`MEC_GRID` anchors, and transmitting compact `21`-byte `OP_EGG_LAY` triggers.
+* **The Spectator (`spectator.py`):** Lightweight UDP observer rendering Priority 4 thermal zones, rock shadows, safe burrows, food patches/nuts/mimics, carried/free pebbles, oestrous halos, courtship fertilization arcs, and bi-parental `[MxS]` vs clonal `[M]` egg lineage labels.
 * **Temporal Integration Accumulator:** To bridge the 60Hz SNN brain and 10Hz network tick (preventing 83% binary spike loss / Kinematic Cancellation), the client runs 6 biological sub-frames per tick, accumulates discrete motor spikes, and divides by 6.0 to transmit smooth analog currents.
 * **Latency Immunity:** If a UDP packet is dropped, the client simply skips a physical visual frame while its internal continuous chemistry (ACh decay, digestion, sleep cycles) remains fully intact.
-* **Localized Intra-Lifetime Plasticity (Saving the Soul):** When `client.py` shuts down, it overwrites its local `.npz` file with updated weights, ensuring organisms retain intra-lifetime social learning across sessions.
+* **Localized Intra-Lifetime Plasticity (Saving the Soul):** When `client.py` shuts down, it restores Dale's Principle signs (`np.abs(weights) * node_signs[:, None]`) and atomically saves somatic weights to `champions/client_<id>_soul.npz` (`--soul-path`, opt-out `--no-save-soul`), strictly refusing to overwrite `champions/tier_*_best.npz` vaults.
 
 ---
 
@@ -528,12 +528,13 @@ In the multi-pane forensic visualizer (`runners/headed.py`):
 
 ---
 
-## **Part 11: MMO Networking & Telemetry**
-* **Single Protocol Source of Truth (`systems/mmo_protocol.py`):** All UDP opcodes (`OP_HANDSHAKE..OP_ADOPT_EGG`) and struct formats (`FMT_CLIENT_TICK_HDR`, `FMT_SERVER_TICK_HDR`, `FMT_EGG_LAY_HDR`, `FMT_ADOPT_EGG_HDR`) are defined once in `systems/mmo_protocol.py`.
-* **Network Payload Symmetry:** `MAX_MOTORS_PER_CLIENT` (`16` in `server.py`) and `MAX_MOTORS` (`8` in `systems/ipc_shm.py`) MUST accommodate the species blueprint's motor count, or byte-length validation will drop motor intents and paralyze clients.
-* **32-Bit DNA Payloads:** Uses unsigned 32-bit integers (`I` format) for DNA payload lengths, eliminating 16-bit integer overflow crashes (`H` max 65,535) on genomes larger than 256 nodes.
-* **Exact Actuator Streaming:** Clients stream the exact `NumMotors` float array to support complex multi-motor morphologies (asymmetrical thrusters + `OUT_BITE`).
-* **Sub-Frame Kinematic Synchronization & Dynamic Stomach Scaling:** Server physics steps 6 sub-frames per 10Hz tick (`for sub in range(frames):`) to match 60Hz headless kinematics, and parses `max_stomach` from the client handshake so 1,000+-node organisms are not capped at legacy ATP limits.
+## **Part 11: MMO Networking, Oestrous Cycle & In-Situ Sexual Reproduction**
+* **Dual-Channel Protocol on Port `5555` (`systems/mmo_protocol.py`):** Single source of truth for opcodes `OP_HANDSHAKE (0)` through `OP_EGG_ACK (11)`. Reliable TCP (`<B I>` framing + `zlib` sparse `float64` genomes, `~203 KB` vs `14.8 MB` raw `v12`) carries `OP_HANDSHAKE`, `OP_ACK`, `OP_REBIRTH`, and `OP_ADOPT_EGG` with zero UDP `EMSGSIZE` overflow. Single-MTU UDP (`< 1,200 B`) carries `OP_TICK`, `OP_EGG_LAY` (`21 B`), `OP_EGG_ACK` (`18 B`), `OP_EGG_HATCH` (`14 B`), and `OP_GLOBAL_STATE`.
+* **Network Payload Symmetry & Line-Seed Alignment:** `MAX_MOTORS_PER_CLIENT = 16` (`server.py`) matches `MAX_MOTORS = 16` (`systems/ipc_shm.py`), and `lhb_state` (`7`) / `lc_state` (`14`) match `v12` across `client.py`, `hemisphere_worker.py`, and `midline_hub.py`. All processes propagate `--seed` into `OrganismBlueprint(schema, seed=seed)` so Dale's Principle signs and `distance_buffer` stay 100% aligned.
+* **Backward-Compatible SHM Extensions (`systems/ipc_shm.py`):** `sensory_ring` preserves legacy indices `0..211` identically while appending extended Priority 4/5 telemetry at `>= 212` (`SENSORY_BUFFER_STRIDE = 372`), plus `shm_arena` (`32×6`) and `shm_zygote` (`512 KB`) for lockstep multi-core zygote hot-reload across `HEMISPHERE_L`, `HEMISPHERE_R`, and `MIDLINE_HUB`.
+* **Infradian Neuroendocrine Oestrous Cycle (`3,600` frames):** Adults cycle through `DIOESTRUS` (`0–50%`), `PRO-OESTRUS` (`50–68%`, eligible to sire), `OESTRUS` (`68–88%`, fertile heat required to ovulate & oviposit), and `METOESTRUS` (`88–100%`, entered immediately post-ovulation). Incorporates **golden-angle phase dispersion**, **hypothalamic amenorrhea** (`0.20×` slowdown in late `PRO-OESTRUS` under starvation/low leptin/trauma), and **Whitten pheromonal synchrony** (`<= 90 px` adult phase coupling).
+* **Spermathecal Gamete Storage & Sexual Fertilization (`--sex-mode {facultative,obligate}`):** Close courtship (`<= 32 px` for `>= 3` ticks) stores the partner's germline for `1,800` frames (`30 s`) so fertilized mothers can lay sexually recombined eggs inside safe burrows away from mates. Zygotes execute `crossover_dna(mode="domain_block", polygenic_blend=0.10) -> apply_turrigiano_homeostasis -> mutate_dna` strictly on server-cached immutable germlines (**Weismann Barrier**). `facultative` mode permits clonal fallback *only* when `num_active_clients <= 1` and spermatheca is empty.
+* **Exact Actuator Streaming & ATP Conservation:** Clients stream `num_motors` intents plus clamped `brain_atp_burned` (`[0, 50]` per tick) so authoritative server stomach deducts neural, astrocyte, and white-matter ATP alongside `MUSCLE_ATP_COST = 0.35`.
 
 ---
 
