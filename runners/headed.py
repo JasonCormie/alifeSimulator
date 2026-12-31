@@ -22,7 +22,18 @@ from systems.ipc_shm import (
     OrganismSharedMemory,
     RING_BUFFER_DEPTH,
     MAX_FOODS,
-    MAX_BIRDS
+    MAX_BIRDS,
+    EXT_OESTRUS_STAGE,
+    EXT_OESTRUS_PHASE,
+)
+from systems.mmo_protocol import (
+    OESTRUS_DIOESTRUS,
+    OESTRUS_PROESTRUS,
+    OESTRUS_OESTRUS,
+    OESTRUS_METOESTRUS,
+    OESTRUS_STAGE_NAMES,
+    TWO_PI,
+    compute_oestrous_stage,
 )
 
 CHAMPIONS_DIR = "champions"
@@ -2349,6 +2360,8 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         num_m = int(egress[2])
         bite_val = float(egress[5]) if num_m >= 3 else 0.0
         total_eggs = 0
+        oes_stage = int(sensory[EXT_OESTRUS_STAGE]) if len(sensory) > EXT_OESTRUS_STAGE else OESTRUS_DIOESTRUS
+        oes_phase = float(sensory[EXT_OESTRUS_PHASE]) if len(sensory) > EXT_OESTRUS_PHASE else 0.0
     else:
         tick = env.frames_lived
         hp = float(env.worm_health[0])
@@ -2544,6 +2557,8 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
         idx_bite = getattr(blueprint, 'idx_bite', -1)
         bite_val = float(getattr(env, 'bite_power', env.activations[idx_bite] if idx_bite >= 0 else 0.0))
         total_eggs = int(getattr(env, 'eggs_laid_total', 0))
+        oes_stage = int(getattr(env, 'oestrous_stage', OESTRUS_DIOESTRUS))
+        oes_phase = float(getattr(env, 'oestrous_phase', 0.0))
 
     # Top Header Card
     hdr_rect = pygame.Rect(10, 8, width - 20, 52)
@@ -2711,9 +2726,26 @@ def draw_three_panel_anatomical_display(dash_surface, env, blueprint, width, shm
     draw_metric_bar(dash_surface, r_x + 150, 800, 140, 15, shunt_r, 2.5, (255, 95, 110), f"Shunt R: {shunt_r:.2f}")
     dash_surface.blit(small_font.render(f"Live Exc/Inh Drive  L:{exc_l_drv:.2f}/{shunt_l:.2f}  |  R:{exc_r_drv:.2f}/{shunt_r:.2f}", True, (195, 210, 230)), (r_x, 822))
 
-    ovi_ready = bool(stomach >= 0.7 * max_stomach)
-    ovi_col = (255, 215, 0) if ovi_ready else (100, 140, 180)
-    ovi_txt = f"🥚 OVIPOSITION UNLOCKED (Clutch: {total_eggs} | 35% ATP Tax)" if ovi_ready else f"🥚 OVIPOSITION GATED (Stomach: {stm_pct:.1f}% / Req: 70%)"
+    oes_idx = max(0, min(3, int(oes_stage)))
+    oes_lbl = OESTRUS_STAGE_NAMES[oes_idx]
+    oes_pct = (float(oes_phase) % TWO_PI) / TWO_PI * 100.0
+    oes_col_map = (
+        (115, 130, 155),  # DIOESTRUS
+        (255, 195, 80),   # PRO-OESTRUS
+        (255, 95, 195),   # OESTRUS
+        (170, 135, 220),  # METOESTRUS
+    )
+    metab_ready = bool(stomach >= 0.7 * max_stomach)
+    ovi_ready = (oes_idx == OESTRUS_OESTRUS) and metab_ready
+    if ovi_ready:
+        ovi_col = (255, 95, 195)
+        ovi_txt = f"🥚 OESTRUS READY ({oes_pct:.0f}% | Clutch: {total_eggs})"
+    elif oes_idx != OESTRUS_OESTRUS:
+        ovi_col = oes_col_map[oes_idx]
+        ovi_txt = f"🥚 {oes_lbl} ({oes_pct:.0f}% | Clutch: {total_eggs})"
+    else:
+        ovi_col = (255, 195, 80)
+        ovi_txt = f"🥚 OESTRUS ({stm_pct:.0f}%/70% | Clutch: {total_eggs})"
     draw_pill(dash_surface, r_x, 846, 290, 22, ovi_txt, ovi_col)
     dash_surface.blit(small_font.render("Biomechanical Feeding: Passive Disabled | Bite > 0.08", True, (120, 145, 175)), (r_x, 878))
     dash_surface.blit(small_font.render("OUT_L/R: 70% Local Inh + Divisive Shunt + Renshaw", True, (115, 145, 175)), (r_x, 898))
@@ -2748,6 +2780,11 @@ def render_shm_arena(sim_surface, shm_ctx, slot, env_blueprint):
             pygame.draw.polygon(sim_surface, (255, 80, 80), [(bx, by - 10), (bx - 10, by + 10), (bx + 10, by + 10)])
 
     wx, wy = int(w_x), int(w_y)
+    shm_oes_stage = int(sensory_slot[EXT_OESTRUS_STAGE]) if len(sensory_slot) > EXT_OESTRUS_STAGE else OESTRUS_DIOESTRUS
+    if shm_oes_stage == OESTRUS_OESTRUS:
+        pygame.draw.circle(sim_surface, (255, 95, 195), (wx, wy), 14, 2)
+    elif shm_oes_stage == OESTRUS_PROESTRUS:
+        pygame.draw.circle(sim_surface, (255, 195, 80), (wx, wy), 13, 1)
     pygame.draw.circle(sim_surface, (190, 215, 255), (wx, wy), 8)
     hx = wx + math.cos(w_angle) * 12
     hy = wy + math.sin(w_angle) * 12
@@ -3021,7 +3058,7 @@ def run_main_visualizer():
       smell_food_r_2: {env.inputs[sf_r2]:.4f}   {env.neuron_health[sf_r2]:.4f}
 
       🧪 --- CHEMICAL COMPASS ---
-      State        : Asleep: {is_asleep_str} | Phase: {rem_state} | Circadian: {sleep_tel_log['phase_tag']} (C={sleep_tel_log['c_alert']:+.2f})
+      State        : Asleep: {is_asleep_str} | Phase: {rem_state} | Circadian: {sleep_tel_log['phase_tag']} (C={sleep_tel_log['c_alert']:+.2f}) | Oestrus: {env.oestrous_stage_name} ({(env.oestrous_phase / TWO_PI) * 100.0:.0f}%)
       Adenosine    : {sleep_pressure:.2f} uM / H+:{sleep_tel_log['h_upper']:.1f} (H-:{sleep_tel_log['h_lower']:.1f}, {sleep_tel_log['pressure_pct']*100:.0f}% active [{sleep_tel_log['n_act_doms']} doms], A1R:{sleep_tel_log['a1_act']:.2f}, iNOS:{sleep_tel_log['inos']:.2f})
       Melatonin    : {mel:.3f} (Darkness)
       Acetylcholine: {ach:.3f} (Focus/Learning)
@@ -3173,8 +3210,13 @@ def run_main_visualizer():
                 sim_surface.blit(lbl, (ex - 10, ey - 25))
 
 
-            # 4. Worm Body & Heading
+            # 4. Worm Body & Heading (with oestrous halo)
             wx, wy = int(env.worm_x[0]), int(worm_y)
+            w_oes_stage = int(getattr(env, 'oestrous_stage', OESTRUS_DIOESTRUS))
+            if w_oes_stage == OESTRUS_OESTRUS:
+                pygame.draw.circle(sim_surface, (255, 95, 195), (wx, wy), 14, 2)
+            elif w_oes_stage == OESTRUS_PROESTRUS:
+                pygame.draw.circle(sim_surface, (255, 195, 80), (wx, wy), 13, 1)
             pygame.draw.circle(sim_surface, (200, 200, 255), (wx, wy), 8)
             hx = wx + math.cos(worm_angle) * 12
             hy = wy + math.sin(worm_angle) * 12
@@ -3213,6 +3255,12 @@ def run_main_visualizer():
                         bx = int(env.bots_x[b])
                         by = int(env.bots_y[b])
                         b_state = env.bots_state[b]
+                        if hasattr(env, 'bots_oestrous_phase') and b < len(env.bots_oestrous_phase):
+                            b_oes = compute_oestrous_stage(env.bots_oestrous_phase[b])
+                            if b_oes == OESTRUS_OESTRUS:
+                                pygame.draw.circle(sim_surface, (255, 95, 195), (bx, by), 13, 2)
+                            elif b_oes == OESTRUS_PROESTRUS:
+                                pygame.draw.circle(sim_surface, (255, 195, 80), (bx, by), 12, 1)
                         color = (0, 255, 0) if b_state == 0 else ((64, 192, 64) if b_state == 1 else (0, 255, 255))
                         pygame.draw.circle(sim_surface, color, (bx, by), 8)
 
@@ -3247,6 +3295,10 @@ def run_main_visualizer():
                 dash_surface.blit(font.render(f"Best: {best_score}f", True, (255, 215, 0)), (10, 35))
                 dash_surface.blit(font.render(f"EPOCH: {phase_name}", True, phase_color), (10, 60))
                 dash_surface.blit(font.render(f"Mutation Rate: {dyn_mutation:.3f}", True, (200, 150, 255)), (10, 85))
+                hud_oes_idx = max(0, min(3, int(getattr(env, 'oestrous_stage', OESTRUS_DIOESTRUS))))
+                hud_oes_pct = (float(getattr(env, 'oestrous_phase', 0.0)) % TWO_PI) / TWO_PI * 100.0
+                hud_oes_cols = ((140, 155, 180), (255, 195, 80), (255, 95, 195), (170, 135, 220))
+                dash_surface.blit(font.render(f"Oestrus: {OESTRUS_STAGE_NAMES[hud_oes_idx]} ({hud_oes_pct:.0f}%)", True, hud_oes_cols[hud_oes_idx]), (10, 110))
 
                 # Vitals Bars
                 bar_width = 180

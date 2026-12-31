@@ -21,6 +21,98 @@ from core.physiology_engine import (
     init_p_struct_pnn
 )
 from core.genetics import mutate_dna
+from systems.mmo_protocol import (
+    OESTROUS_PERIOD_FRAMES,
+    OESTRUS_DIOESTRUS,
+    OESTRUS_PROESTRUS,
+    OESTRUS_OESTRUS,
+    OESTRUS_METOESTRUS,
+    OESTRUS_ENTRY_PHASE,
+    METOESTRUS_ENTRY_PHASE,
+    OESTRUS_STAGE_NAMES,
+    TWO_PI,
+    initial_oestrous_phase,
+)
+
+
+@njit(fastmath=True, nogil=True, cache=True)
+def advance_oestrous_cycle_step(
+    oestrous_state,
+    is_adult,
+    stomach_ratio,
+    leptin_val,
+    intero_unlocked,
+    under_trauma,
+    worm_x,
+    worm_y,
+    bots_active,
+    bots_x,
+    bots_y,
+    bots_oestrous_phase,
+):
+    """
+    Zero-allocation per-frame infradian oestrous oscillator shared by Headless and Headed:
+    1. Juvenile quiescence (held in DIOESTRUS prior to Stage 3 maturation).
+    2. Hypothalamic amenorrhea (0.20x slowdown in late PRO-OESTRUS [0.58, 0.68) under
+       starvation, low leptin, or acute trauma).
+    3. Whitten pheromonal synchrony (gentle Kuramoto pull from active bots within 90 px).
+    """
+    d_base = TWO_PI / OESTROUS_PERIOD_FRAMES
+    wx = worm_x[0]
+    wy = worm_y[0]
+    has_bots = (bots_oestrous_phase is not None) and (bots_active is not None)
+    if has_bots:
+        for b in range(len(bots_oestrous_phase)):
+            if bots_active[b]:
+                bots_oestrous_phase[b] = (bots_oestrous_phase[b] + d_base) % TWO_PI
+
+    if not is_adult:
+        oestrous_state[1] = 0.0
+        return 0
+
+    norm_phase = oestrous_state[0] % TWO_PI
+    if norm_phase < 0.0:
+        norm_phase += TWO_PI
+    frac = norm_phase / TWO_PI
+    d_phase = d_base
+
+    # Nutritional / stress LH-surge gate in late PRO-OESTRUS [0.58, 0.68) * 2pi
+    if 0.58 <= frac < 0.68:
+        low_lept = intero_unlocked and (leptin_val < 0.40)
+        if (stomach_ratio < 0.35) or low_lept or under_trauma:
+            d_phase *= 0.20
+
+    # Whitten pheromonal synchrony from nearby active conspecific bots (<= 90 px)
+    if has_bots:
+        sync_pull = 0.0
+        for b in range(len(bots_oestrous_phase)):
+            if bots_active[b]:
+                dx = bots_x[b] - wx
+                dy = bots_y[b] - wy
+                if (dx * dx + dy * dy) <= 8100.0:
+                    sync_pull += 0.0025 * math.sin(bots_oestrous_phase[b] - norm_phase)
+        if sync_pull > 0.08:
+            sync_pull = 0.08
+        elif sync_pull < -0.08:
+            sync_pull = -0.08
+        d_phase += sync_pull
+
+    new_phase = (norm_phase + d_phase) % TWO_PI
+    if new_phase < 0.0:
+        new_phase += TWO_PI
+    new_frac = new_phase / TWO_PI
+    if new_frac < 0.50:
+        stage = 0
+    elif new_frac < 0.68:
+        stage = 1
+    elif new_frac < 0.88:
+        stage = 2
+    else:
+        stage = 3
+
+    oestrous_state[0] = new_phase
+    oestrous_state[1] = float(stage)
+    return stage
 
 # =====================================================================
 # --- LOCAL EGG DATA STRUCTURE (Zero-GIL Biological Entity) ---
@@ -944,7 +1036,9 @@ def run_amortized_headless_kernel(
     node_in_domain_pos=None,
     hipp_pfc_nodes=None,
     syncytium_edges=None,
-    gm_rmax_enforced=False
+    gm_rmax_enforced=False,
+    oestrous_state=None,
+    bots_oestrous_phase=None
 ):
     steps_executed = 0
     is_dead = False
@@ -1175,11 +1269,55 @@ def run_amortized_headless_kernel(
                     csr_indices, csr_indptr, csc_indices, csc_indptr
                 )
 
-        # Oviposition (Hybrid Capital-Income gate with allometric egg_cost)
+        # Infradian Neuroendocrine Oestrous Cycle & Oviposition (Hybrid Capital-Income gate)
         intero_unlocked = (
             (idx_sated >= 0 and allowed_node_mask[idx_sated]) or
             (idx_hunger_hypothalamus >= 0 and allowed_node_mask[idx_hunger_hypothalamus])
         )
+        stomach_ratio = (stomach[0] / max_stomach) if max_stomach > 0.0 else 0.0
+        leptin_val = satiety_leptin[0] if satiety_leptin is not None else 1.0
+        under_trauma = (
+            ((previous_hp - worm_health[0]) > 0.0)
+            or (worm_health[0] < 40.0)
+            or (idx_pain_int >= 0 and inputs[idx_pain_int] > 0.35)
+        )
+        if oestrous_state is not None:
+            oes_stage = advance_oestrous_cycle_step(
+                oestrous_state,
+                current_frame >= min_maturation_age,
+                stomach_ratio,
+                leptin_val,
+                intero_unlocked,
+                under_trauma,
+                worm_x,
+                worm_y,
+                bots_active,
+                bots_x,
+                bots_y,
+                bots_oestrous_phase,
+            )
+        else:
+            oes_stage = 2
+
+        # Tier 6 epigenetically gated oestrous neuroendocrine pulse (60Hz equivalent of client.py 10Hz)
+        if (
+            oes_stage == 2
+            and oxytocin is not None
+            and 0 <= idx_oxytocin_pvn < num_neurons
+            and allowed_node_mask[idx_oxytocin_pvn]
+        ):
+            has_active_bots = False
+            for b_i in range(len(bots_active)):
+                if bots_active[b_i]:
+                    has_active_bots = True
+                    break
+            for d_i in range(num_domains):
+                ox_v = oxytocin[d_i] + 0.0025
+                oxytocin[d_i] = 5.0 if ox_v > 5.0 else ox_v
+                if has_active_bots:
+                    da_v = dopamine[d_i] + 0.00167
+                    dopamine[d_i] = 5.0 if da_v > 5.0 else da_v
+
         leptin_ok = (satiety_leptin is None) or (not intero_unlocked) or (satiety_leptin[0] >= 0.60)
         capital_ok = (stomach[0] >= (0.70 * max_stomach)) and leptin_ok
         income_ok = False
@@ -1191,9 +1329,17 @@ def run_amortized_headless_kernel(
             income_ok = (stomach[0] >= dyn_thresh) and leptin_inc_ok and (f_net >= (0.05 * p_ema))
         if egg_cooldown > 0:
             egg_cooldown -= 1
-        elif current_frame >= min_maturation_age and (capital_ok or income_ok) and stomach[0] >= egg_cost:
+        elif (
+            current_frame >= min_maturation_age
+            and oes_stage == 2
+            and (capital_ok or income_ok)
+            and stomach[0] >= egg_cost
+        ):
             stomach[0] -= egg_cost
             egg_cooldown = 250
+            if oestrous_state is not None:
+                oestrous_state[0] = METOESTRUS_ENTRY_PHASE
+                oestrous_state[1] = 3.0
             for e_idx in range(len(eggs_active)):
                 if not eggs_active[e_idx]:
                     eggs_buffer[e_idx, 0] = 250.0
@@ -1520,6 +1666,10 @@ class WormEnvironment:
         self.bots_timer = np.zeros(self.num_bots, dtype=np.int32)
         self.bots_health = np.full(self.num_bots, 100.0, dtype=np.float64)
         self.bots_speed = np.zeros(self.num_bots, dtype=np.float64)
+        self.bots_oestrous_phase = np.array(
+            [initial_oestrous_phase(b + 1) for b in range(self.num_bots)], dtype=np.float64
+        )
+        self.oestrous_state = np.array([OESTRUS_ENTRY_PHASE, float(OESTRUS_DIOESTRUS)], dtype=np.float64)
 
         self.frames_lived = 0
         self.is_dead = False
@@ -1894,6 +2044,11 @@ class WormEnvironment:
         self.bots_timer.fill(0)
         self.bots_health.fill(100.0)
         self.bots_speed.fill(0.0)
+        seed_jitter = ((int(life_seed) * 0.6180339887498949) % TWO_PI) if life_seed is not None else 0.0
+        for b in range(self.num_bots):
+            self.bots_oestrous_phase[b] = initial_oestrous_phase(b + 1, jitter=seed_jitter)
+        self.oestrous_state[0] = OESTRUS_ENTRY_PHASE
+        self.oestrous_state[1] = float(OESTRUS_DIOESTRUS)
 
         # Lifecycle & Reproduction
         self.frames_lived = 0
@@ -1912,6 +2067,18 @@ class WormEnvironment:
         self._init_enriched_arena(det_rng, active_tier)
 
         return self
+
+    @property
+    def oestrous_phase(self):
+        return float(self.oestrous_state[0])
+
+    @property
+    def oestrous_stage(self):
+        return int(self.oestrous_state[1])
+
+    @property
+    def oestrous_stage_name(self):
+        return OESTRUS_STAGE_NAMES[max(0, min(3, int(self.oestrous_state[1])))]
 
     @property
     def carried_pebble_idx(self):
@@ -2281,7 +2448,9 @@ class WormEnvironment:
                 getattr(self.blueprint, "node_in_domain_pos", None),
                 getattr(self.blueprint, "hipp_pfc_nodes", None),
                 getattr(self.blueprint, "syncytium_edges", None),
-                True
+                True,
+                self.oestrous_state,
+                self.bots_oestrous_phase
             )
 
             self.frames_lived += steps_done
@@ -2579,7 +2748,7 @@ class WormEnvironment:
                 self.compile_sparse_matrices()
 
         # ====================================================================
-        # IN-SITU NATURAL SELECTION: THE EGG LAYING MECHANISM
+        # INFRADIAN OESTROUS CYCLE & IN-SITU EGG LAYING MECHANISM
         # ====================================================================
         if self.egg_cooldown > 0:
             self.egg_cooldown -= 1
@@ -2593,6 +2762,40 @@ class WormEnvironment:
             (self.blueprint.idx_sated >= 0 and self.allowed_node_mask[self.blueprint.idx_sated]) or
             (self.blueprint.idx_hunger_hypothalamus >= 0 and self.allowed_node_mask[self.blueprint.idx_hunger_hypothalamus])
         )
+        stomach_ratio = (float(self.stomach[0]) / float(self.max_stomach)) if self.max_stomach > 0.0 else 0.0
+        leptin_val = float(self.satiety_leptin[0])
+        idx_pain_int = getattr(self.blueprint, 'idx_pain_int', -1)
+        under_trauma = (
+            ((previous_hp - self.worm_health[0]) > 0.0)
+            or (self.worm_health[0] < 40.0)
+            or (idx_pain_int >= 0 and self.inputs[idx_pain_int] > 0.35)
+        )
+        oes_stage = advance_oestrous_cycle_step(
+            self.oestrous_state,
+            self.frames_lived >= MIN_MATURATION_AGE,
+            stomach_ratio,
+            leptin_val,
+            intero_unlocked,
+            under_trauma,
+            self.worm_x,
+            self.worm_y,
+            self.bots_active,
+            self.bots_x,
+            self.bots_y,
+            self.bots_oestrous_phase,
+        )
+
+        # Tier 6 epigenetically gated oestrous neuroendocrine pulse (60Hz equivalent of client.py 10Hz)
+        idx_oxt_pvn = getattr(self.blueprint, 'idx_oxytocin_pvn', -1)
+        if (
+            oes_stage == OESTRUS_OESTRUS
+            and 0 <= idx_oxt_pvn < self.blueprint.num_neurons
+            and self.allowed_node_mask[idx_oxt_pvn]
+        ):
+            self.oxytocin[:] = np.minimum(5.0, self.oxytocin + 0.0025)
+            if np.any(self.bots_active):
+                self.dopamine[:] = np.minimum(5.0, self.dopamine + 0.00167)
+
         leptin_ok = (self.satiety_leptin[0] >= 0.60) if intero_unlocked else True
         capital_ok = (self.stomach[0] >= SURPLUS_THRESHOLD) and leptin_ok
         p_ema = float(self.metab_ema_state[0])
@@ -2600,9 +2803,17 @@ class WormEnvironment:
         dyn_thresh = min(0.75 * self.max_stomach, REPRODUCTIVE_TAX + (2.0 * 280.0 * self.radius_ratio_r * p_ema))
         leptin_inc_ok = (self.satiety_leptin[0] >= 0.45) if intero_unlocked else True
         income_ok = (self.stomach[0] >= dyn_thresh) and leptin_inc_ok and (f_net >= (0.05 * p_ema))
-        if self.frames_lived >= MIN_MATURATION_AGE and (capital_ok or income_ok) and self.stomach[0] >= REPRODUCTIVE_TAX and self.egg_cooldown <= 0:
+        if (
+            self.frames_lived >= MIN_MATURATION_AGE
+            and oes_stage == OESTRUS_OESTRUS
+            and (capital_ok or income_ok)
+            and self.stomach[0] >= REPRODUCTIVE_TAX
+            and self.egg_cooldown <= 0
+        ):
             self.stomach[0] -= REPRODUCTIVE_TAX
             self.egg_cooldown = 250  # Enforce resting period between clutches
+            self.oestrous_state[0] = METOESTRUS_ENTRY_PHASE
+            self.oestrous_state[1] = float(OESTRUS_METOESTRUS)
 
             offspring_dna = mutate_dna(self.dna, self.blueprint, self.curriculum, self.curriculum_tier)
             new_egg = LocalEgg(self.next_egg_id, self.worm_x[0], self.worm_y[0], offspring_dna, max_timer=250)

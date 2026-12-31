@@ -34,6 +34,7 @@ OESTRUS_DIOESTRUS  = 0           # [0.00, 0.50) * 2pi: basal quiescence, non-rec
 OESTRUS_PROESTRUS  = 1           # [0.50, 0.68) * 2pi: estradiol/Kisspeptin rise; eligible to sire
 OESTRUS_OESTRUS    = 2           # [0.68, 0.88) * 2pi: fertile heat; required to ovulate & oviposit
 OESTRUS_METOESTRUS = 3           # [0.88, 1.00) * 2pi: post-ovulatory luteal refractory
+OESTRUS_ENTRY_PHASE = 0.68 * 2.0 * math.pi
 METOESTRUS_ENTRY_PHASE = 0.88 * 2.0 * math.pi
 OESTRUS_STAGE_NAMES = ("DIOESTRUS", "PRO-OESTRUS", "OESTRUS", "METOESTRUS")
 
