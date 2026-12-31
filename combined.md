@@ -25248,29 +25248,19 @@ class UniversalEvolutionEngine:
                 # GLOBAL DOOMSDAY: CROSS-ISLAND CRN TOURNAMENT
                 # =========================================================
                 if doom_counter > self.max_doom_patience:
-                    if self.hero_threshold and absolute_ceiling_score >= self.hero_threshold:
-                        hero_src_nid = self._resolve_vault_node_id(
-                            absolute_best_dna, absolute_ceiling_score,
-                            islands, hof_archive, dot_nodes, current_node_id,
-                            tracked_vault_nid=vault_node_id[0],
-                        )
-                        self._emit_heroic_winner_dot(
-                            generation, absolute_ceiling_score, hero_src_nid,
-                            dot_nodes, dot_edges, islands=islands,
-                        )
-                        print("\n🌟 HERO INSTANTIATED! Saving final state and gracefully powering down cluster...")
-                        persist_island_state(
-                            batch_best=int(absolute_ceiling_score),
-                            event_op="hero_winner",
-                        )
-                        pool.shutdown(wait=False, cancel_futures=True)
-                        sys.exit(0)
-
                     recal_eval = self.confirm_evaluate_fn if self.confirm_evaluate_fn is not None else self.evaluate_fn
                     recal_supports_crn = _supports_life_seeds(recal_eval)
                     n_recal = self.tournament_lives if (recal_supports_crn and self.confirm_evaluate_fn is not None) else 5
 
-                    print(f"Gen {generation} | 💀 GLOBAL DOOMSDAY. Failed to beat Absolute {absolute_ceiling_score}. Running {n_recal}-Life Cross-Island Tournament...")
+                    hero_pending = bool(self.hero_threshold and absolute_ceiling_score >= self.hero_threshold)
+                    if hero_pending:
+                        print(
+                            f"Gen {generation} | 🏆 HEROIC CONFIRMATION TOURNAMENT. "
+                            f"Vault {absolute_ceiling_score} >= Hero Hurdle {self.hero_threshold}. "
+                            f"Running {n_recal}-Life Cross-Island Showdown..."
+                        )
+                    else:
+                        print(f"Gen {generation} | 💀 GLOBAL DOOMSDAY. Failed to beat Absolute {absolute_ceiling_score}. Running {n_recal}-Life Cross-Island Tournament...")
 
                     # Deduplicate identical genomes across [vault] + islands for efficiency
                     candidates = [("vault", -1, absolute_best_dna)] + [
@@ -25440,6 +25430,62 @@ class UniversalEvolutionEngine:
                         else:
                             dot_edges.append(
                                 f'"{src_nid}" -> "{doom_node_id}" [label="compete", style=dashed, color="mediumpurple3", fontcolor="mediumpurple3", penwidth=1.2];'
+                            )
+
+                    # Option B + Strict Heroic Confirmation:
+                    # Exit ONLY if the vault defended its title undefeated across the era
+                    # AND cleared hero_threshold on the fresh tournament panel.
+                    if (
+                        self.hero_threshold
+                        and (not vault_replaced)
+                        and winner_cid == -1
+                        and winner_fresh >= self.hero_threshold
+                    ):
+                        hero_src_nid = self._resolve_vault_node_id(
+                            absolute_best_dna, absolute_ceiling_score,
+                            islands, hof_archive, dot_nodes, current_node_id,
+                            tracked_vault_nid=vault_node_id[0],
+                        )
+                        if hero_src_nid and hero_src_nid not in linked_competitors and hero_src_nid != doom_node_id:
+                            dot_edges.append(
+                                f'"{hero_src_nid}" -> "{doom_node_id}" [label="vault defended", style=bold, color="darkgoldenrod4", fontcolor="darkgoldenrod4", penwidth=2.2];'
+                            )
+                        self._emit_heroic_winner_dot(
+                            generation, winner_fresh, doom_node_id,
+                            dot_nodes, dot_edges, islands=islands,
+                        )
+                        if self.validation_benchmark_fn is not None:
+                            val_t_res = self.validation_benchmark_fn(
+                                generation=generation,
+                                event="hero_winner",
+                                vault_dna=absolute_best_dna,
+                                islands=islands,
+                                pool=pool,
+                            )
+                            _handle_validation_result(val_t_res, "hero_winner")
+                        print(
+                            f"\n🌟 HERO CONFIRMED BY FINAL TOURNAMENT! "
+                            f"Undefeated Vault Fresh Score: {winner_fresh} >= Hero Hurdle {self.hero_threshold} "
+                            f"(Ceiling: {absolute_ceiling_score}). Saving final state and gracefully powering down cluster..."
+                        )
+                        persist_island_state(
+                            batch_best=int(winner_fresh),
+                            force_vault_overwrite=vault_reanchored,
+                            event_island=elite,
+                            event_op="hero_winner",
+                        )
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        sys.exit(0)
+                    elif hero_pending:
+                        if vault_replaced:
+                            print(
+                                f"Gen {generation} | 🚀 HEROIC BREAKTHROUGH! Challenger [{winner_label}] dethroned "
+                                f"the vault ({winner_fresh}) — resetting doom_counter for a bonus era!"
+                            )
+                        else:
+                            print(
+                                f"Gen {generation} | ⚠️ HEROIC CONFIRMATION DEFERRED: Vault defended ({winner_fresh}) "
+                                f"but fell below strict Hero Hurdle {self.hero_threshold} — continuing evolution."
                             )
 
                     # Tournament points DOWN to the new post-tournament Elite winner anchor
@@ -26305,23 +26351,16 @@ class UniversalEvolutionEngine:
                     print(f"Gen {generation} (Age {lineage_age}) | Best: {effective_best_score} (Target {local_target_score}) | Stag: {local_stagnation_counter:.2f}/{current_local_patience} | Doom: {doom_counter}/{self.max_doom_patience} | Era Avg: {current_avg}")
                 
                     # EVENT A: LINEAGE DOOMED
-                    if doom_counter > self.max_doom_patience:       
-                        if self.hero_threshold and absolute_ceiling_score >= self.hero_threshold:
-                            hero_src_single = self._resolve_vault_node_id(
-                                absolute_best_dna, absolute_ceiling_score,
-                                None, None, dot_nodes, current_node_id,
-                                tracked_vault_nid=state.get('vault_node_id'),
+                    if doom_counter > self.max_doom_patience:
+                        hero_pending = bool(self.hero_threshold and absolute_ceiling_score >= self.hero_threshold)
+                        if hero_pending:
+                            print(
+                                f"Gen {generation} | 🏆 HEROIC CONFIRMATION CHECK. "
+                                f"Vault {absolute_ceiling_score} >= Hero Hurdle {self.hero_threshold}. "
+                                f"Running head-to-head verification..."
                             )
-                            self._emit_heroic_winner_dot(
-                                generation, absolute_ceiling_score, hero_src_single,
-                                dot_nodes, dot_edges, islands=None,
-                            )
-                            print("\n🌟 HERO INSTANTIATED! Saving final state and gracefully powering down cluster...")
-                            persist_state(batch_best=int(absolute_ceiling_score))
-                            pool.shutdown(wait=False, cancel_futures=True)
-                            sys.exit(0)
-                            
-                        print(f"Gen {generation} | 💀 LINEAGE DOOMED. Failed to beat Absolute {absolute_ceiling_score}.")
+                        else:
+                            print(f"Gen {generation} | 💀 LINEAGE DOOMED. Failed to beat Absolute {absolute_ceiling_score}.")
 
                         # Smart Re-Anchor & Recalibration:
                         # Instead of slicing ancestry_stack in half repeatedly back toward Gen 1,
@@ -26379,6 +26418,35 @@ class UniversalEvolutionEngine:
                         )
                         dot_edges.append(f'"{current_node_id}" -> "{doom_node_id}";')
                         current_node_id = doom_node_id
+
+                        if (
+                            self.hero_threshold
+                            and anchor_label == "vault"
+                            and anchor_fresh >= self.hero_threshold
+                        ):
+                            self._emit_heroic_winner_dot(
+                                generation, anchor_fresh, doom_node_id,
+                                dot_nodes, dot_edges, islands=None,
+                            )
+                            print(
+                                f"\n🌟 HERO CONFIRMED BY FINAL CHECK! "
+                                f"Undefeated Vault Fresh Score: {anchor_fresh} >= Hero Hurdle {self.hero_threshold} "
+                                f"(Ceiling: {absolute_ceiling_score}). Saving final state and gracefully powering down cluster..."
+                            )
+                            persist_state(batch_best=int(anchor_fresh))
+                            pool.shutdown(wait=False, cancel_futures=True)
+                            sys.exit(0)
+                        elif hero_pending:
+                            if anchor_label == "active":
+                                print(
+                                    f"Gen {generation} | 🚀 HEROIC BREAKTHROUGH! Active branch dethroned "
+                                    f"the vault ({anchor_fresh}) — resetting doom_counter for a bonus era!"
+                                )
+                            else:
+                                print(
+                                    f"Gen {generation} | ⚠️ HEROIC CONFIRMATION DEFERRED: Vault defended ({anchor_fresh}) "
+                                    f"but fell below strict Hero Hurdle {self.hero_threshold} — continuing evolution."
+                                )
 
                         ancestry_stack.clear()
                         ancestry_stack.append((best_dna.copy(), current_node_id, 0.0, recalibrated_target, recalibrated_target, 0))

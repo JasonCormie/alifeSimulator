@@ -241,8 +241,9 @@ def test_hero_exit_requires_earned_score_above_threshold(tmp_path, monkeypatch):
         "absolute_ceiling_score": 0,
     }
 
-    # Warmup = 26000 (>= hero_threshold 25000), then plateau below 26000 until doom > max_doom_patience (8)
-    scores = [26000] + [10000] * 16
+    # Warmup = 26000 (>= hero_threshold 25000), then 3 batches of 4 plateau evals (12 calls)
+    # until doom > max_doom_patience (8), followed by 26000 on the final vault confirmation check.
+    scores = [26000] + [10000] * 12 + [26000]
     engine, saved = _make_engine(
         state_init,
         scores,
@@ -444,8 +445,8 @@ def test_ceiling_confirmation_rejects_fluke_and_accepts_verified_high():
     # Warmup uses confirm_fn -> 12000 (calibrates hurdle to 12600).
     # Batch 1: raw fluke 37402 (> 12000 & >= hero 21000) -> confirm returns 11808 (REJECTED!)
     # Batch 2: genuine 25000 -> confirm returns 24200 (ACCEPTED! Ceiling=24200, doom resets to 0)
-    # Batch 3-5: plateau 10000 -> doom exceeds 8 -> HERO INSTANTIATED with verified 24200!
-    confirm_responses = [12000, 11808, 24200]
+    # Batch 3-5: plateau 10000 -> doom exceeds 8 -> final check confirms 24200 -> HERO INSTANTIATED!
+    confirm_responses = [12000, 11808, 24200, 24200]
     confirm_idx = {"i": 0}
 
     def confirm_fn(dna):
@@ -472,7 +473,7 @@ def test_ceiling_confirmation_rejects_fluke_and_accepts_verified_high():
         engine.run()
 
     assert exc.value.code == 0
-    assert confirm_idx["i"] == 3
+    assert confirm_idx["i"] == 4
     # The 37402 fluke must NEVER appear as a saved ceiling or champion
     assert all(s["absolute_ceiling_score"] != 37402 for s in saved)
     assert saved[-1]["absolute_ceiling_score"] == 24200

@@ -2274,6 +2274,118 @@ def test_heroic_winner_dot_emission_and_parsing():
     print("  PASS")
 
 
+def test_final_tournament_heroic_confirmation_option_b_and_strict():
+    """
+    Verify Option B + Strict Heroic Confirmation at Global Doomsday:
+    1. Undefeated vault with fresh tournament score >= hero_threshold -> HERO exit (code 0) + DOT hero node.
+    2. Challenger island beats vault in final tournament (Option B) -> bonus era (no exit, vault replaced, doom reset).
+    3. Vault wins but fresh score < hero_threshold (Strict) -> confirmation deferred (no exit, doom reset).
+    """
+    print("Running test_final_tournament_heroic_confirmation_option_b_and_strict...")
+    import copy
+
+    class _StopAfterBonusEra(Exception):
+        pass
+
+    def _run_scenario(vault_tourney_score, challenger_tourney_score, max_waves_after_doom=2):
+        dna_v = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        dna_c = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float64)
+        state = _make_legacy_state(dna_v, target=24000, ceiling=26000)
+        state["generation"] = 100
+        state["doom_counter"] = 10  # Exceeds max_doom_patience=8 on first wave
+        state["islands"] = [
+            {
+                "id": 0, "role": "elite", "dna": dna_v.copy(),
+                "local_target_score": 24000, "local_best_score": 24000,
+                "stagnation_counter": 0.0, "rollback_count": 0, "age": 10,
+                "node_id": "start_0", "lineage_total": 0.0, "lineage_count": 0,
+                "dieoff_strikes": 0, "ancestry_stack": [(dna_v.copy(), "start_0", 0.0, 24000, 24000, 0)],
+                "anchor_dna": dna_v.copy(),
+            },
+            {
+                "id": 1, "role": "branch_a", "dna": dna_c.copy(),
+                "local_target_score": 22000, "local_best_score": 22000,
+                "stagnation_counter": 0.0, "rollback_count": 0, "age": 10,
+                "node_id": "start_0", "lineage_total": 0.0, "lineage_count": 0,
+                "dieoff_strikes": 0, "ancestry_stack": [(dna_c.copy(), "start_0", 0.0, 22000, 22000, 0)],
+                "anchor_dna": dna_c.copy(),
+            },
+        ]
+        saved = []
+        tourney_calls = [0]
+        eval_calls = [0]
+
+        def eval_fn(dna, life_seeds=None):
+            eval_calls[0] += 1
+            if tourney_calls[0] > 0 and eval_calls[0] > 20 + max_waves_after_doom * 4:
+                raise _StopAfterBonusEra()
+            return 10000
+
+        def confirm_fn(dna, life_seeds=None):
+            tourney_calls[0] += 1
+            is_challenger = bool(dna[1] > 0.5)
+            return int(challenger_tourney_score if is_challenger else vault_tourney_score)
+
+        eng = UniversalEvolutionEngine(
+            evaluate_fn=eval_fn,
+            confirm_evaluate_fn=confirm_fn,
+            mutate_fn=lambda d, scale="standard": d.copy(),
+            crossover_fn=lambda a, b, mode="domain_block": a.copy(),
+            load_state_fn=lambda: state,
+            save_state_fn=lambda p: saved.append(copy.deepcopy(p)),
+            population_size=4,
+            base_patience=100,
+            max_doom_patience=8,
+            hero_threshold=25000,
+            score_threshold=10**9,
+            calibrate_initial_hurdle=False,
+            num_islands=2,
+            tournament_lives=10,
+            vault_confirm_lives=10,
+            vault_se_margin=0.0,
+            use_multifidelity_racing=False,
+        )
+        exited_code = None
+        try:
+            eng.run()
+        except SystemExit as e:
+            exited_code = e.code
+        except _StopAfterBonusEra:
+            pass
+        return exited_code, saved, tourney_calls[0]
+
+    # Case 1: Vault undefeated (26500) >= hero_threshold (25000) -> exits with code 0 after running final tournament
+    code1, saved1, t1 = _run_scenario(vault_tourney_score=26500, challenger_tourney_score=22000)
+    assert code1 == 0, f"Case 1 should exit with code 0, got {code1}"
+    assert t1 >= 2, f"Case 1 must run final tournament before hero exit (got {t1} confirm calls)"
+    assert saved1[-1]["event_op"] == "hero_winner"
+    assert any('"hero_' in n and "HEROIC WINNER" in n for n in saved1[-1]["dot_nodes"])
+    assert any('"doom_' in n for n in saved1[-1]["dot_nodes"])
+
+    # Case 2 (Option B): Challenger beats vault at Gen 100 (29000 vs 26000) -> NO exit at Gen 100,
+    # vault replaced & doom reset for a bonus era; then undefeated new vault (29000) confirms hero at Gen 109!
+    code2, saved2, t2 = _run_scenario(vault_tourney_score=26000, challenger_tourney_score=29000)
+    assert code2 == 0, f"Case 2 (Option B) should confirm new hero after bonus era, got exit {code2}"
+    assert t2 >= 3, f"Case 2 must run breakthrough tournament + post-bonus-era confirmation (got {t2})"
+    tourney_saves2 = [s for s in saved2 if str(s.get("event_op", "")).startswith("tournament:")]
+    assert len(tourney_saves2) >= 1, "Case 2 must persist Gen 100 tournament breakthrough instead of exiting early"
+    assert tourney_saves2[0]["doom_counter"] == 0
+    assert tourney_saves2[0]["absolute_ceiling_score"] >= 29000
+    assert saved2[-1]["event_op"] == "hero_winner"
+    assert saved2[-1]["generation"] > tourney_saves2[0]["generation"], "Hero exit must occur only after the bonus era"
+    assert saved2[-1]["absolute_ceiling_score"] >= 29000
+
+    # Case 3 (Strict): Vault wins (23000 vs 20000) but < hero_threshold (25000) -> NO exit, deferred, doom reset
+    code3, saved3, t3 = _run_scenario(vault_tourney_score=23000, challenger_tourney_score=20000)
+    assert code3 is None, f"Case 3 (Strict) must NOT exit when vault fresh score < hero_threshold, got exit {code3}"
+    assert t3 >= 2
+    tourney_saves3 = [s for s in saved3 if str(s.get("event_op", "")).startswith("tournament:")]
+    assert len(tourney_saves3) >= 1
+    assert tourney_saves3[0]["doom_counter"] == 0
+    assert not any(s.get("event_op") == "hero_winner" for s in saved3)
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_multiscale_mutation_scaling_and_masks()
     test_domain_block_and_wasteland_graft_crossover()
@@ -2295,4 +2407,5 @@ if __name__ == "__main__":
     test_elite_soft_stagnation_hurdle_decay_and_default_no_dethrone()
     test_drift_prevention_margins_fluke_clamp_and_option_a_watchdog()
     test_heroic_winner_dot_emission_and_parsing()
-    print("\nALL 20 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")
+    test_final_tournament_heroic_confirmation_option_b_and_strict()
+    print("\nALL 21 ISLAND EVOLUTION & CROSSOVER TESTS PASSED!")
