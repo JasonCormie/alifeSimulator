@@ -47,6 +47,8 @@ def _load_history_csv(csv_file):
                 ceiling = float(parts[6]) if len(parts) >= 7 and parts[6] != "" else np.nan
             except ValueError:
                 continue
+            if rows and gen < rows[-1]["gen"]:
+                rows = []
             rows.append({
                 "gen": gen,
                 "score": score,
@@ -70,7 +72,7 @@ def _load_benchmark_csv(csv_file):
             if len(parts) < 9 or parts[0].lower() == "gen":
                 continue
             try:
-                rows.append({
+                row = {
                     "gen": float(parts[0]),
                     "event": parts[1],
                     "vault_mean": float(parts[2]),
@@ -80,9 +82,12 @@ def _load_benchmark_csv(csv_file):
                     "vault_eggs": int(float(parts[6])),
                     "best_isl_id": int(float(parts[7])),
                     "best_isl_tm": float(parts[8]),
-                })
+                }
             except ValueError:
                 continue
+            if rows and row["gen"] < rows[-1]["gen"]:
+                rows = []
+            rows.append(row)
     rows.sort(key=lambda r: r["gen"])
     return rows
 

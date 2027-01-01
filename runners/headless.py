@@ -289,6 +289,8 @@ def crossover_wrapper(dna_a, dna_b, mode="domain_block"):
     return crossover_dna(dna_a, dna_b, blueprint, curriculum, TARGET_TIER, mode=mode)
 
 def load_wrapper():
+    state_pkl = os.path.join("champions", f"tier_{TARGET_TIER}_state.pkl")
+    is_fresh_tier = not os.path.exists(state_pkl)
     loaded = load_or_initialize_state(
         lambda: generate_dna(blueprint, curriculum, TARGET_TIER, seed=LINEAGE_SEED),
         blueprint,
@@ -298,7 +300,13 @@ def load_wrapper():
         return_dict=True
     )
     bench_csv = os.path.join("history", f"benchmark_tier_{TARGET_TIER}.csv")
-    if (not os.path.exists(bench_csv)) or os.path.getsize(bench_csv) == 0:
+    hist_csv = os.path.join("history", f"history_tier_{TARGET_TIER}.csv")
+    if is_fresh_tier and int(loaded.get("generation", 1)) <= 1:
+        for stale_csv in (bench_csv, hist_csv):
+            if os.path.exists(stale_csv):
+                os.remove(stale_csv)
+        loaded['last_benchmark_gen'] = 0
+    elif (not os.path.exists(bench_csv)) or os.path.getsize(bench_csv) == 0:
         loaded['last_benchmark_gen'] = 0
     return loaded
 
