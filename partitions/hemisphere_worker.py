@@ -457,6 +457,8 @@ class HemisphereWorker:
             cog_state=self.cog_state,
             node_in_domain_pos=getattr(bp, 'node_in_domain_pos', None),
             hipp_pfc_nodes=getattr(bp, 'hipp_pfc_nodes', None),
+            chemosensory_domains_mask=getattr(bp, 'chemosensory_domains_mask', None),
+            node_subtype_id=getattr(bp, 'node_subtype_id', None),
         )
 
         # Zero non-local activations so this hemisphere stays strictly partitioned

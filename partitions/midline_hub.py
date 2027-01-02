@@ -360,6 +360,8 @@ class MidlineHubWorker:
             cog_state=self.cog_state,
             node_in_domain_pos=getattr(bp, 'node_in_domain_pos', None),
             hipp_pfc_nodes=getattr(bp, 'hipp_pfc_nodes', None),
+            chemosensory_domains_mask=getattr(bp, 'chemosensory_domains_mask', None),
+            node_subtype_id=getattr(bp, 'node_subtype_id', None),
         )
         self.frames_lived += 1
         brain_atp_burned = max(0.0, stomach_before - float(self.stomach[0]))

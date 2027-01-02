@@ -421,6 +421,16 @@ def evaluate_life_configurable(
             env.env_objects,
             env.foods_meta,
             getattr(env.blueprint, "sensor_meta", None),
+            getattr(env.blueprint, "pos_hd_exc_nodes", None),
+            getattr(env.blueprint, "mec_grid_exc_nodes", None),
+            getattr(env.blueprint, "node_in_domain_pos", None),
+            getattr(env.blueprint, "hipp_pfc_nodes", None),
+            getattr(env.blueprint, "syncytium_edges", None),
+            True,
+            env.oestrous_state,
+            env.bots_oestrous_phase,
+            getattr(env.blueprint, "chemosensory_domains_mask", None),
+            getattr(env.blueprint, "node_subtype_id", None),
         )
 
         env.frames_lived += steps_done
@@ -1242,8 +1252,10 @@ def run_assay_5_delayed_visceral_cta(subject):
                     if w2[s, d_n] == 0.0:
                         w2[s, d_n] = 0.08
         env.compile_sparse_matrices()
-        # Ingestive bout at t=0: single food right at the worm's mouth evokes real olfactory input;
-        # novel food evokes high ACh novelty stamping, familiar food is habituated (low ACh)
+        # Ingestive bout at t=0: unrewarded novel toxic berry vs rewarded familiar safe berry
+        env.satiety_cck[0] = 0.0
+        env.dopamine[:] = 0.0
+        env.foods_meta[0, 0] = 1.0 if tag_novel else 0.0
         for _ in range(12):
             env.inputs.fill(0.0)
             env.foods_active[:] = False
@@ -1256,10 +1268,13 @@ def run_assay_5_delayed_visceral_cta(subject):
             for s in flavor_nodes:
                 env.inputs[s] = 0.95
             env.acetylcholine[:] = 0.90 if tag_novel else 0.02
-            env.stomach[0] = env.max_stomach
+            env.stomach[0] = 0.50 * env.max_stomach
             env.worm_health[0] = 100.0
             env.vlpo_state[:] = 0
             env.step(fast_mode=True)
+        # Keep manual 1,200f gap clean (delay malaise until the explicit cramp block below)
+        env.env_objects[26:30, 2] = 0.0
+        env.env_objects[25, 2] = 0.0
         # 20s (1,200f) delay gap (isolated quiet wake: no stray food smells or bites)
         env.foods_active[:] = False
         env.inputs.fill(0.0)

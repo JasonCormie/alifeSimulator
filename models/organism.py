@@ -703,6 +703,18 @@ class OrganismBlueprint:
             for d_idx in dg_domain_indices[1:]:
                 self.abgc_domains_mask[d_idx] = True
 
+        # Physical chemosensory domain mask for anatomically localized visceral CTA flavor_tag (cog_state[5])
+        # Strictly OLFACTORY_* and INSULA_PBN_* (never TEMP, TOUCH, PAIN, SCN, CPG, or VISUAL).
+        id_ic_cta = PROFILE_MAP.get("INSULA_PBN_CTA", 25)
+        self.chemosensory_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            d_label = self.domain_labels[d] if d < len(self.domain_labels) else ""
+            d_up = d_label.upper()
+            if d_up.startswith("OLFACTORY") or d_up.startswith("INSULA_PBN"):
+                self.chemosensory_domains_mask[d] = True
+            elif any(self.node_biophysics_type[n] == id_ic_cta for n in d_nodes):
+                self.chemosensory_domains_mask[d] = True
+
         self.visual_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
         vis_bounds = species_data.get("microservice_partitions", {}).get("VISUAL_CORTEX", {}).get("nodes", None)
         if vis_bounds is not None and len(vis_bounds) >= 2:

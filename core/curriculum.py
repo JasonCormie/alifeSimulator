@@ -221,6 +221,19 @@ class Curriculum:
                 gm_exc = [n for n in pool if bp.neuron_type[n] == 0 and bp.node_signs[n] > 0.0]
                 self.domain_hidden_pools["PULSE"] = _round_robin([wm_inh, wm_exc, gm_inh, gm_exc])
 
+            # 6. INSULA_PBN_L: [AIC_GUST_a, ELPBN_CGRP, Local GABA Inh, AIC_GUST_b]
+            # Ensures Tier 4's 0..50% slice unlocks balanced gustatory + visceral + inhibitory cells
+            # (mirrored onto INSULA_PBN_R by bilateral_mirror below; Tiers 0-3 remain unchanged).
+            if "INSULA_PBN_L" in self.domain_hidden_pools and hasattr(bp, "node_subtype_id"):
+                pool = self.domain_hidden_pools["INSULA_PBN_L"]
+                aic = [n for n in pool if int(bp.node_subtype_id[n]) == 13]
+                pbn = [n for n in pool if int(bp.node_subtype_id[n]) == 14]
+                inh = [n for n in pool if bp.node_signs[n] < 0.0]
+                assigned = set(aic) | set(pbn) | set(inh)
+                other = [n for n in pool if n not in assigned]
+                aic_a, aic_b = aic[0::2], aic[1::2]
+                self.domain_hidden_pools["INSULA_PBN_L"] = _round_robin([aic_a, pbn, inh, aic_b]) + other
+
         # Preserve bilateral genetic mirroring across incremental tier unlocks:
         # When the blueprint mirrors L <-> R homologous pairs (e.g. v11), mirror each
         # _L domain's shuffled unlock order onto its paired _R domain so every tier
@@ -553,7 +566,7 @@ class Curriculum:
              + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
-            hero_threshold=20000
+            hero_threshold=55000
         )
         
         # Tier 1: Oscillators (The CPG & Circadian Pacemaker)
@@ -568,7 +581,7 @@ class Curriculum:
              + self._get_hidden_slice(["HIPP_LOOP"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
-            hero_threshold=21000,
+            hero_threshold=50000,
             num_thermal_zones=2
         )
     
@@ -590,7 +603,7 @@ class Curriculum:
             + self._get_hidden_slice(["TRIGEMINAL_GRIP"], 0.00, 0.40),
             spawn_predators=False,
             num_birds=0,
-            hero_threshold=22000,
+            hero_threshold=45000,
             wind_strength=0.5,
             num_thermal_zones=2,
             num_rocks=3,
@@ -608,7 +621,7 @@ class Curriculum:
             + self._get_hidden_slice(["PFC_BG"], 0.00, 0.40),
             spawn_predators=True,
             num_birds=3,
-            hero_threshold=23500,
+            hero_threshold=40000,
             wind_strength=1.0,
             num_thermal_zones=2,
             num_rocks=4,
@@ -633,12 +646,12 @@ class Curriculum:
             + self._get_hidden_slice(["INSULA_PBN"], 0.00, 0.50),
             spawn_predators=True,
             num_birds=4,
-            hero_threshold=25000,
+            hero_threshold=35000,
             wind_strength=1.0,
             num_thermal_zones=2,
             num_rocks=4,
             num_food_patches=4,
-            toxic_food_fraction=0.24,
+            toxic_food_fraction=0.0,
             num_burrows=2
         )
         
@@ -662,12 +675,12 @@ class Curriculum:
             + self._get_hidden_slice(["STRIATUM_TS"], 0.00, 0.60),
             spawn_predators=True,
             num_birds=10,
-            hero_threshold=30000,
+            hero_threshold=35000,
             wind_strength=1.0,
             num_thermal_zones=3,
             num_rocks=4,
             num_food_patches=4,
-            toxic_food_fraction=0.28,
+            toxic_food_fraction=0.24,
             num_burrows=2,
             num_pebbles=4,
             hard_nut_fraction=0.16
@@ -693,7 +706,7 @@ class Curriculum:
             + self._get_hidden_slice(["STRIATUM_TS"], 0.60, 1.00),
             spawn_predators=True,
             num_birds=10,
-            hero_threshold=40000,
+            hero_threshold=35000,
             wind_strength=1.0,
             num_thermal_zones=4,
             num_rocks=4,

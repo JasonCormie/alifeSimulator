@@ -199,15 +199,20 @@ def test_3_rock_collision_occlusion_odor_shadow_and_patch_regen():
 
 
 def test_4_randomized_flavor_morphs_dual_odor_and_delayed_cta():
-    # Confirm per-life morph randomization flips between 1 and 2 across seeds
+    # Confirm Tier 4 cleanly defers toxic mimics to Tier 5 (where AMYGDALA & STRIATUM_TS unlock)
+    _, _, e_t4 = _make_env(tier=4, life_seed=500)
+    assert e_t4.curriculum.get_tier(4).toxic_food_fraction == 0.0
+    assert e_t4.curriculum.get_tier(5).toxic_food_fraction == 0.24
+
+    # Confirm per-life morph randomization flips between 1 and 2 across seeds on Tier 5
     morphs = set()
     for s in range(20):
-        _, _, e = _make_env(tier=4, life_seed=500 + s)
+        _, _, e = _make_env(tier=5, life_seed=500 + s)
         morphs.add(e.life_toxic_morph)
     assert morphs == {1, 2}, f"Expected both toxic flavor morphs {1, 2} across seeds, got {morphs}"
 
     # Verify dual-channel OR1 vs OR2 separation
-    bp, _, env = _make_env(tier=4, life_seed=77)
+    bp, _, env = _make_env(tier=5, life_seed=77)
     env.env_objects.fill(0.0)
     env.env_objects[25, 0] = -1.0
     env.foods_active[:] = False

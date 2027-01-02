@@ -326,7 +326,9 @@ def fast_physics_step(
     mec_grid_exc_nodes=None,
     node_in_domain_pos=None,
     hipp_pfc_nodes=None,
-    gm_rmax_enforced=False
+    gm_rmax_enforced=False,
+    chemosensory_domains_mask=None,
+    node_subtype_id=None
 ):
     if active_mask_buf is not None:
         active_mask = active_mask_buf
@@ -768,7 +770,9 @@ def fast_physics_step(
         cog_state,
         node_in_domain_pos,
         hipp_pfc_nodes,
-        gm_rmax_enforced
+        gm_rmax_enforced,
+        chemosensory_domains_mask,
+        node_subtype_id
     )
 
     if vlpo_state[0] == 1:
@@ -1038,7 +1042,9 @@ def run_amortized_headless_kernel(
     syncytium_edges=None,
     gm_rmax_enforced=False,
     oestrous_state=None,
-    bots_oestrous_phase=None
+    bots_oestrous_phase=None,
+    chemosensory_domains_mask=None,
+    node_subtype_id=None
 ):
     steps_executed = 0
     is_dead = False
@@ -1181,7 +1187,9 @@ def run_amortized_headless_kernel(
             mec_grid_exc_nodes,
             node_in_domain_pos,
             hipp_pfc_nodes,
-            gm_rmax_enforced
+            gm_rmax_enforced,
+            chemosensory_domains_mask,
+            node_subtype_id
         )
 
         step_gain = food_yield if meal_triggered else 0.0
@@ -2450,7 +2458,9 @@ class WormEnvironment:
                 getattr(self.blueprint, "syncytium_edges", None),
                 True,
                 self.oestrous_state,
-                self.bots_oestrous_phase
+                self.bots_oestrous_phase,
+                getattr(self.blueprint, "chemosensory_domains_mask", None),
+                getattr(self.blueprint, "node_subtype_id", None)
             )
 
             self.frames_lived += steps_done
@@ -2677,7 +2687,9 @@ class WormEnvironment:
             getattr(self.blueprint, "mec_grid_exc_nodes", None),
             getattr(self.blueprint, "node_in_domain_pos", None),
             getattr(self.blueprint, "hipp_pfc_nodes", None),
-            True
+            True,
+            getattr(self.blueprint, "chemosensory_domains_mask", None),
+            getattr(self.blueprint, "node_subtype_id", None)
         )
 
         step_gain = self.food_yield if meal_triggered else 0.0

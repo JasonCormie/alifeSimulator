@@ -724,7 +724,9 @@ class MMOClient:
                 self.p_struct, self.cog_state,
                 getattr(bp, 'node_in_domain_pos', None),
                 getattr(bp, 'hipp_pfc_nodes', None),
-                True
+                True,
+                getattr(bp, 'chemosensory_domains_mask', None),
+                getattr(bp, 'node_subtype_id', None)
             )
 
             # Stage 1 & Heterochronous Stage 2 Harrowing
@@ -7130,6 +7132,19 @@ class Curriculum:
                 gm_exc = [n for n in pool if bp.neuron_type[n] == 0 and bp.node_signs[n] > 0.0]
                 self.domain_hidden_pools["PULSE"] = _round_robin([wm_inh, wm_exc, gm_inh, gm_exc])
 
+            # 6. INSULA_PBN_L: [AIC_GUST_a, ELPBN_CGRP, Local GABA Inh, AIC_GUST_b]
+            # Ensures Tier 4's 0..50% slice unlocks balanced gustatory + visceral + inhibitory cells
+            # (mirrored onto INSULA_PBN_R by bilateral_mirror below; Tiers 0-3 remain unchanged).
+            if "INSULA_PBN_L" in self.domain_hidden_pools and hasattr(bp, "node_subtype_id"):
+                pool = self.domain_hidden_pools["INSULA_PBN_L"]
+                aic = [n for n in pool if int(bp.node_subtype_id[n]) == 13]
+                pbn = [n for n in pool if int(bp.node_subtype_id[n]) == 14]
+                inh = [n for n in pool if bp.node_signs[n] < 0.0]
+                assigned = set(aic) | set(pbn) | set(inh)
+                other = [n for n in pool if n not in assigned]
+                aic_a, aic_b = aic[0::2], aic[1::2]
+                self.domain_hidden_pools["INSULA_PBN_L"] = _round_robin([aic_a, pbn, inh, aic_b]) + other
+
         # Preserve bilateral genetic mirroring across incremental tier unlocks:
         # When the blueprint mirrors L <-> R homologous pairs (e.g. v11), mirror each
         # _L domain's shuffled unlock order onto its paired _R domain so every tier
@@ -7462,7 +7477,7 @@ class Curriculum:
              + self._get_hidden_slice(["OLFACTORY_L","OLFACTORY_R","GEN3_L", "GEN3_R","OUT_L","OUT_M","OUT_R","SPINAL_REFLEX_L", "SPINAL_REFLEX_M", "SPINAL_REFLEX_R"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
-            hero_threshold=20000
+            hero_threshold=55000
         )
         
         # Tier 1: Oscillators (The CPG & Circadian Pacemaker)
@@ -7477,7 +7492,7 @@ class Curriculum:
              + self._get_hidden_slice(["HIPP_LOOP"], 0.00, 0.30),
             spawn_predators=False,
             num_birds=0,
-            hero_threshold=21000,
+            hero_threshold=50000,
             num_thermal_zones=2
         )
     
@@ -7499,7 +7514,7 @@ class Curriculum:
             + self._get_hidden_slice(["TRIGEMINAL_GRIP"], 0.00, 0.40),
             spawn_predators=False,
             num_birds=0,
-            hero_threshold=22000,
+            hero_threshold=45000,
             wind_strength=0.5,
             num_thermal_zones=2,
             num_rocks=3,
@@ -7517,7 +7532,7 @@ class Curriculum:
             + self._get_hidden_slice(["PFC_BG"], 0.00, 0.40),
             spawn_predators=True,
             num_birds=3,
-            hero_threshold=23500,
+            hero_threshold=40000,
             wind_strength=1.0,
             num_thermal_zones=2,
             num_rocks=4,
@@ -7542,12 +7557,12 @@ class Curriculum:
             + self._get_hidden_slice(["INSULA_PBN"], 0.00, 0.50),
             spawn_predators=True,
             num_birds=4,
-            hero_threshold=25000,
+            hero_threshold=35000,
             wind_strength=1.0,
             num_thermal_zones=2,
             num_rocks=4,
             num_food_patches=4,
-            toxic_food_fraction=0.24,
+            toxic_food_fraction=0.0,
             num_burrows=2
         )
         
@@ -7571,12 +7586,12 @@ class Curriculum:
             + self._get_hidden_slice(["STRIATUM_TS"], 0.00, 0.60),
             spawn_predators=True,
             num_birds=10,
-            hero_threshold=30000,
+            hero_threshold=35000,
             wind_strength=1.0,
             num_thermal_zones=3,
             num_rocks=4,
             num_food_patches=4,
-            toxic_food_fraction=0.28,
+            toxic_food_fraction=0.24,
             num_burrows=2,
             num_pebbles=4,
             hard_nut_fraction=0.16
@@ -7602,7 +7617,7 @@ class Curriculum:
             + self._get_hidden_slice(["STRIATUM_TS"], 0.60, 1.00),
             spawn_predators=True,
             num_birds=10,
-            hero_threshold=40000,
+            hero_threshold=35000,
             wind_strength=1.0,
             num_thermal_zones=4,
             num_rocks=4,
@@ -11028,7 +11043,9 @@ def _plasticity_capture_step(
     p_struct=None, cog_state=None, cb_state=None, norepinephrine=None,
     is_amygdala_domain=None, pain_signal=0.0, lhb_burst_active=False, cramp_active=False,
     p_btsp_m4_gain=1.0, p_aversion_cta_gain=1.0, node_hemisphere=None,
-    idx_amygdala_bla=-1, idx_amygdala_bla_r=-1, idx_amygdala_cea=-1, idx_amygdala_cea_r=-1
+    idx_amygdala_bla=-1, idx_amygdala_bla_r=-1, idx_amygdala_cea=-1, idx_amygdala_cea_r=-1,
+    chemosensory_domains_mask=None, node_subtype_id=None,
+    elpbn_cgrp_l_active=False, elpbn_cgrp_r_active=False
 ):
     """Section 4: Synaptic Tagging, Neo-Hebbian Capture, PF-PC LTD, and Vogels Homeostatic iSTDP."""
     for i in range(num_neurons):
@@ -11050,8 +11067,15 @@ def _plasticity_capture_step(
             if resurrected_nodes[i] or (is_juvenile and is_abgc_domain[d_i]):
                 is_abgc_i = True
 
+        d_i_cta = node_to_domain[i]
+        in_chemo_i = chemosensory_domains_mask[d_i_cta] if chemosensory_domains_mask is not None else ((not motor_domain_mask[d_i_cta]) and (not is_vis_domain[d_i_cta]))
+        if node_subtype_id is not None:
+            h_i_cta = node_hemisphere[i] if node_hemisphere is not None else 0
+            cgrp_teach_i = elpbn_cgrp_l_active if h_i_cta < 0 else (elpbn_cgrp_r_active if h_i_cta > 0 else (elpbn_cgrp_l_active or elpbn_cgrp_r_active))
+        else:
+            cgrp_teach_i = cramp_active
         has_btsp_i = (not is_asleep) and (cog_state is not None) and (cog_state[0, i] > 0.15)
-        has_cta_i = (not is_asleep) and cramp_active and (cog_state is not None) and (cog_state[5, i] > 0.10)
+        has_cta_i = (not is_asleep) and in_chemo_i and cgrp_teach_i and (cog_state is not None) and (cog_state[5, i] > 0.10)
         is_quiet_pre_exc = (
             sign_i > 0.0
             and (b_type_i != 3 or act_i <= 0.0 or ca_i <= 0.15)
@@ -11288,18 +11312,21 @@ def _plasticity_capture_step(
                         elif b_type_j == 21 and eff_da < 0.20:
                             w = max(0.01, w - (0.65 * eta_av))
 
-                # Delayed visceral CTA (PBN CGRP+ reactivation selectively onto ingestive flavor_tag > 0.10)
-                if (not is_asleep) and cramp_active and cog_state is not None and sign_i > 0.0:
+                # Delayed visceral CTA (ipsilateral elPBN CGRP+ reactivation strictly onto chemosensory flavor_tag > 0.10)
+                if (not is_asleep) and in_chemo_i and cgrp_teach_i and cog_state is not None and sign_i > 0.0:
                     f_tag = cog_state[5, i]
                     if f_tag > 0.10:
+                        sub_j_cta = node_subtype_id[j] if node_subtype_id is not None else 0
+                        is_aic_gust_j = (b_type_j == 25 and sub_j_cta != 14 and node_signs[j] > 0.0)
                         is_cta_dst = (
                             j == idx_amygdala_bla or j == idx_amygdala_bla_r
                             or j == idx_amygdala_cea or j == idx_amygdala_cea_r
                             or b_type_j == 22 or b_type_j == 23
+                            or is_aic_gust_j
                             or (is_amygdala_domain is not None and is_amygdala_domain[d] and node_signs[j] > 0.0)
                         )
                         if is_cta_dst:
-                            w += 0.30 * p_aversion_cta_gain * f_tag
+                            w = min(1.25, w + (0.30 * p_aversion_cta_gain * f_tag))
                             synaptic_tags[w_idx] = min(1.0, synaptic_tags[w_idx] + 0.35)
                         elif b_type_j == 21:
                             w = max(0.01, w - (0.20 * p_aversion_cta_gain * f_tag))
@@ -11459,7 +11486,9 @@ def brain_step(
     cog_state=None,
     node_in_domain_pos=None,
     hipp_pfc_nodes=None,
-    gm_rmax_enforced=False
+    gm_rmax_enforced=False,
+    chemosensory_domains_mask=None,
+    node_subtype_id=None
 ):
     """
     SINGLE SOURCE OF TRUTH FOR NEUROCHEMISTRY AND CELLULAR PHYSIOLOGY.
@@ -13244,6 +13273,13 @@ def brain_step(
     new_ht_med_sum = 0.0
     new_ht_med_cnt = 0
 
+    # Innate NTS / vagal visceral malaise US drive into physical SUBTYPE_ELPBN_CGRP (subtype 14)
+    vagal_cramp_us = 0.0
+    if 0 <= idx_stomach_cramp < num_neurons and allowed_node_mask[idx_stomach_cramp] and neuron_health[idx_stomach_cramp] > 0.0:
+        vagal_cramp_us = max(cramp_drive, max(0.0, min(1.0, inputs[idx_stomach_cramp])))
+    elpbn_cgrp_l_now = False
+    elpbn_cgrp_r_now = False
+
     # Precompute 3 Endogenous Domain Metabolic Brakes (Loop 1 Divisive Norm, Loop 2 A1R, Loop 3 K_ATP)
     has_metab_brakes = (domain_metab_state is not None and len(domain_metab_state) >= num_domains)
     dom_div_norm.fill(1.0)
@@ -14183,6 +14219,10 @@ def brain_step(
                 if is_nrem and cog_state[1, i] > 0.25:
                     tot_drive += 0.20 * cog_state[1, i]
 
+            if b_type == 25 and node_subtype_id is not None and node_subtype_id[i] == 14 and vagal_cramp_us > 0.20:
+                # Innate vagal/NTS visceral US drive excites physical elPBN CGRP+ projection neurons
+                tot_drive += 0.85 * vagal_cramp_us
+
             if b_type == 26 and cb_state is not None and len(cb_state) >= 16:
                 # MesV jaw-load carry latch (5-HT2A/alpha1 PIC) + Su5 overload brake
                 jaw_load = cb_state[14]
@@ -14208,8 +14248,21 @@ def brain_step(
                     if (b_type == 19 or b_type == 20) and (not is_zone3_crisis) and (not is_asleep):
                         cog_state[3, i] = min(1.2, cog_state[3, i] + (0.28 * p_wm_glun2b_gain))
                         cog_state[4, i] = min(1.0, cog_state[4, i] + 0.18)
-                    if b_type == 25 and (not is_asleep) and (0 <= idx_bite < num_neurons) and activations[idx_bite] > 0.20:
-                        cog_state[5, i] = min(1.0, cog_state[5, i] + (0.85 * acetylcholine[d]))
+                    if b_type == 25:
+                        sub_i_25 = node_subtype_id[i] if node_subtype_id is not None else 0
+                        if sub_i_25 == 14:
+                            h_pbn = node_hemisphere[i] if node_hemisphere is not None else 0
+                            if h_pbn <= 0:
+                                elpbn_cgrp_l_now = True
+                            if h_pbn >= 0:
+                                elpbn_cgrp_r_now = True
+                        elif node_signs[i] > 0.0 and (not is_asleep) and (0 <= idx_bite < num_neurons) and activations[idx_bite] > 0.20:
+                            cck_now_25 = satiety_cck[0] if satiety_cck is not None else 0.0
+                            nutr_conf_25 = min(1.0, cck_now_25 * 3.0) * min(1.0, max(0.0, dopamine[d]) * 25.0)
+                            if nutr_conf_25 > 0.50:
+                                cog_state[5, i] *= max(0.10, 1.0 - (0.85 * nutr_conf_25))
+                            nov_gate_25 = max(0.005, 1.0 - (0.995 * nutr_conf_25))
+                            cog_state[5, i] = min(1.0, cog_state[5, i] + (0.85 * acetylcholine[d] * nov_gate_25))
                 if b_type == 26 and cb_state is not None and len(cb_state) >= 16 and cb_state[14] > 0.05:
                     if node_signs[i] > 0.0 and (not is_zone3_crisis) and 0 <= idx_bite < num_neurons and cb_state[14] <= 0.85:
                         inputs[idx_bite] = max(inputs[idx_bite], 0.45)
@@ -14219,9 +14272,6 @@ def brain_step(
                     cog_state[0, i] *= 0.9934
                 if has_cog_v12 and (b_type == 16 or b_type == 17):
                     cog_state[1, i] *= 0.9992
-
-            if has_cog_v12:
-                cog_state[5, i] *= 0.99963
 
         else:
             # --- CANONICAL LEAKY INTEGRATE-AND-FIRE (b_type == 0) ---
@@ -14270,6 +14320,12 @@ def brain_step(
         if new_ht_med_cnt > 0:
             lhb_state[5] = new_ht_med_sum / float(new_ht_med_cnt)
 
+    # Decay labile flavor_tag (cog_state[5]) uniformly across all chemosensory cell types (b_type 0 & 25)
+    if has_cog_v12:
+        for i_ft in range(num_neurons):
+            if cog_state[5, i_ft] > 0.0:
+                cog_state[5, i_ft] *= 0.99963
+
     # ====================================================================
     # 3.5 DENTATE GYRUS SPARSE PRINCIPAL CODING (Domain-Local PV+ Basket Shunting)
     # ====================================================================
@@ -14284,13 +14340,38 @@ def brain_step(
     # ====================================================================
     # 4. SYNAPTIC TAGGING & NEO-HEBBIAN CAPTURE (3-FACTOR PLASTICITY)
     # ====================================================================
-    # Stamp ingestive-locked flavor_tag strictly onto active OLFACTORY nodes when OUT_BITE fires
+    # Anatomically localized chemosensory flavor_tag (cog_state[5]):
+    # 1. Restricted strictly to physical chemosensory domains (OLFACTORY_L/R, INSULA_PBN_L/R).
+    # 2. Local intra-domain periglomerular lateral inhibition gates out weak distant background plumes.
+    # 3. Local post-ingestive CCK x DA confirmation gates out familiar/nutritive safe berries (Latent Inhibition).
     if has_cog_v12 and (not is_asleep) and (0 <= idx_bite < num_neurons) and next_activations[idx_bite] > 0.20:
-        for i_ol in range(num_neurons):
-            if allowed_node_mask[i_ol] and neuron_health[i_ol] > 0.0 and protected_nodes_mask[i_ol]:
-                d_ol = node_to_domain[i_ol]
-                if (not motor_domain_mask[d_ol]) and (not is_vis_domain[d_ol]) and (not is_intero_domain[d_ol]) and inputs[i_ol] > 0.15:
-                    cog_state[5, i_ol] = min(1.0, cog_state[5, i_ol] + (0.85 * acetylcholine[d_ol] * inputs[i_ol]))
+        cck_now = satiety_cck[0] if satiety_cck is not None else 0.0
+        for d_cs in range(num_domains):
+            if chemosensory_domains_mask is not None:
+                if not chemosensory_domains_mask[d_cs]:
+                    continue
+            elif motor_domain_mask[d_cs] or is_vis_domain[d_cs] or is_intero_domain[d_cs]:
+                continue
+            d_s_cs = domain_offsets[d_cs]
+            d_e_cs = domain_offsets[d_cs + 1] if (d_cs + 1) < len(domain_offsets) else len(flat_domains)
+            dom_max_in = 0.0
+            for k_cs in range(d_s_cs, d_e_cs):
+                n_cs = flat_domains[k_cs]
+                if 0 <= n_cs < num_neurons and allowed_node_mask[n_cs] and neuron_health[n_cs] > 0.0 and protected_nodes_mask[n_cs]:
+                    if inputs[n_cs] > dom_max_in:
+                        dom_max_in = inputs[n_cs]
+            if dom_max_in <= 0.30:
+                continue
+            nutr_conf = min(1.0, cck_now * 3.0) * min(1.0, max(0.0, dopamine[d_cs]) * 25.0)
+            nov_gate = max(0.005, 1.0 - (0.995 * nutr_conf))
+            lat_thresh = max(0.30, 0.72 * dom_max_in)
+            for k_cs in range(d_s_cs, d_e_cs):
+                n_cs = flat_domains[k_cs]
+                if 0 <= n_cs < num_neurons and allowed_node_mask[n_cs] and neuron_health[n_cs] > 0.0 and protected_nodes_mask[n_cs]:
+                    if inputs[n_cs] >= lat_thresh:
+                        if nutr_conf > 0.50:
+                            cog_state[5, n_cs] *= max(0.10, 1.0 - (0.85 * nutr_conf))
+                        cog_state[5, n_cs] = min(1.0, cog_state[5, n_cs] + (1.20 * acetylcholine[d_cs] * inputs[n_cs] * nov_gate))
 
     # Endogenous NREM SO-Spindle-SWR Envelope-Hop Consolidation -> p_struct scaffold
     if is_nrem and has_cog_v12 and p_struct is not None:
@@ -14362,7 +14443,9 @@ def brain_step(
         p_struct, cog_state, cb_state, norepinephrine,
         is_amygdala_domain, pain_signal, lhb_burst_now, cramp_now,
         p_btsp_m4_gain, p_aversion_cta_gain, node_hemisphere,
-        idx_amygdala_bla, idx_amygdala_bla_r, idx_amygdala_cea, idx_amygdala_cea_r
+        idx_amygdala_bla, idx_amygdala_bla_r, idx_amygdala_cea, idx_amygdala_cea_r,
+        chemosensory_domains_mask, node_subtype_id,
+        elpbn_cgrp_l_now, elpbn_cgrp_r_now
     )
 
     # ====================================================================
@@ -16920,6 +17003,18 @@ class OrganismBlueprint:
             # First DG domain is mature cohort (CORE1); subsequent DG domains are juvenile abGC cohorts (CORE2+)
             for d_idx in dg_domain_indices[1:]:
                 self.abgc_domains_mask[d_idx] = True
+
+        # Physical chemosensory domain mask for anatomically localized visceral CTA flavor_tag (cog_state[5])
+        # Strictly OLFACTORY_* and INSULA_PBN_* (never TEMP, TOUCH, PAIN, SCN, CPG, or VISUAL).
+        id_ic_cta = PROFILE_MAP.get("INSULA_PBN_CTA", 25)
+        self.chemosensory_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
+        for d, d_nodes in enumerate(self.astrocyte_domains):
+            d_label = self.domain_labels[d] if d < len(self.domain_labels) else ""
+            d_up = d_label.upper()
+            if d_up.startswith("OLFACTORY") or d_up.startswith("INSULA_PBN"):
+                self.chemosensory_domains_mask[d] = True
+            elif any(self.node_biophysics_type[n] == id_ic_cta for n in d_nodes):
+                self.chemosensory_domains_mask[d] = True
 
         self.visual_domains_mask = np.zeros(len(self.astrocyte_domains), dtype=np.bool_)
         vis_bounds = species_data.get("microservice_partitions", {}).get("VISUAL_CORTEX", {}).get("nodes", None)
@@ -26930,7 +27025,9 @@ def fast_physics_step(
     mec_grid_exc_nodes=None,
     node_in_domain_pos=None,
     hipp_pfc_nodes=None,
-    gm_rmax_enforced=False
+    gm_rmax_enforced=False,
+    chemosensory_domains_mask=None,
+    node_subtype_id=None
 ):
     if active_mask_buf is not None:
         active_mask = active_mask_buf
@@ -27372,7 +27469,9 @@ def fast_physics_step(
         cog_state,
         node_in_domain_pos,
         hipp_pfc_nodes,
-        gm_rmax_enforced
+        gm_rmax_enforced,
+        chemosensory_domains_mask,
+        node_subtype_id
     )
 
     if vlpo_state[0] == 1:
@@ -27642,7 +27741,9 @@ def run_amortized_headless_kernel(
     syncytium_edges=None,
     gm_rmax_enforced=False,
     oestrous_state=None,
-    bots_oestrous_phase=None
+    bots_oestrous_phase=None,
+    chemosensory_domains_mask=None,
+    node_subtype_id=None
 ):
     steps_executed = 0
     is_dead = False
@@ -27785,7 +27886,9 @@ def run_amortized_headless_kernel(
             mec_grid_exc_nodes,
             node_in_domain_pos,
             hipp_pfc_nodes,
-            gm_rmax_enforced
+            gm_rmax_enforced,
+            chemosensory_domains_mask,
+            node_subtype_id
         )
 
         step_gain = food_yield if meal_triggered else 0.0
@@ -29054,7 +29157,9 @@ class WormEnvironment:
                 getattr(self.blueprint, "syncytium_edges", None),
                 True,
                 self.oestrous_state,
-                self.bots_oestrous_phase
+                self.bots_oestrous_phase,
+                getattr(self.blueprint, "chemosensory_domains_mask", None),
+                getattr(self.blueprint, "node_subtype_id", None)
             )
 
             self.frames_lived += steps_done
@@ -29281,7 +29386,9 @@ class WormEnvironment:
             getattr(self.blueprint, "mec_grid_exc_nodes", None),
             getattr(self.blueprint, "node_in_domain_pos", None),
             getattr(self.blueprint, "hipp_pfc_nodes", None),
-            True
+            True,
+            getattr(self.blueprint, "chemosensory_domains_mask", None),
+            getattr(self.blueprint, "node_subtype_id", None)
         )
 
         step_gain = self.food_yield if meal_triggered else 0.0
@@ -31880,6 +31987,8 @@ class HemisphereWorker:
             cog_state=self.cog_state,
             node_in_domain_pos=getattr(bp, 'node_in_domain_pos', None),
             hipp_pfc_nodes=getattr(bp, 'hipp_pfc_nodes', None),
+            chemosensory_domains_mask=getattr(bp, 'chemosensory_domains_mask', None),
+            node_subtype_id=getattr(bp, 'node_subtype_id', None),
         )
 
         # Zero non-local activations so this hemisphere stays strictly partitioned
@@ -32326,6 +32435,8 @@ class MidlineHubWorker:
             cog_state=self.cog_state,
             node_in_domain_pos=getattr(bp, 'node_in_domain_pos', None),
             hipp_pfc_nodes=getattr(bp, 'hipp_pfc_nodes', None),
+            chemosensory_domains_mask=getattr(bp, 'chemosensory_domains_mask', None),
+            node_subtype_id=getattr(bp, 'node_subtype_id', None),
         )
         self.frames_lived += 1
         brain_atp_burned = max(0.0, stomach_before - float(self.stomach[0]))

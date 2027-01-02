@@ -719,7 +719,9 @@ class MMOClient:
                 self.p_struct, self.cog_state,
                 getattr(bp, 'node_in_domain_pos', None),
                 getattr(bp, 'hipp_pfc_nodes', None),
-                True
+                True,
+                getattr(bp, 'chemosensory_domains_mask', None),
+                getattr(bp, 'node_subtype_id', None)
             )
 
             # Stage 1 & Heterochronous Stage 2 Harrowing
